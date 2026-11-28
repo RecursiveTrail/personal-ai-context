@@ -5,6 +5,7 @@ pub mod mcp_connect;
 pub mod pack;
 pub mod store;
 pub mod sync;
+pub mod terminal;
 pub mod watch;
 
 use pack::types::Note;

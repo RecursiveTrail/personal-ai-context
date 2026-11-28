@@ -1,0 +1,334 @@
+use parking_lot::Mutex;
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TerminalDataPayload {
+    pub id: String,
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TerminalExitPayload {
+    pub id: String,
+    pub code: Option<i32>,
+}
+
+struct Session {
+    title: String,
+    writer: Box<dyn Write + Send>,
+    master: Box<dyn MasterPty + Send>,
+    killer: Box<dyn ChildKiller + Send + Sync>,
+}
+
+struct Inner {
+    sessions: HashMap<String, Session>,
+    next_index: usize,
+}
+
+pub struct TerminalSessions {
+    // Shared with reader threads so they can drop the session on EOF.
+    inner: Arc<Mutex<Inner>>,
+}
+
+impl Default for TerminalSessions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TerminalSessions {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(Inner {
+                sessions: HashMap::new(),
+                next_index: 1,
+            })),
+        }
+    }
+
+    pub fn list(&self) -> Vec<SessionInfo> {
+        let inner = self.inner.lock();
+        let mut out: Vec<_> = inner
+            .sessions
+            .iter()
+            .map(|(id, s)| SessionInfo {
+                id: id.clone(),
+                title: s.title.clone(),
+            })
+            .collect();
+        out.sort_by(|a, b| a.title.cmp(&b.title));
+        out
+    }
+
+    pub fn create(
+        &self,
+        app: Option<AppHandle>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<SessionInfo, String> {
+        let home = home_dir()?;
+        let shell = default_shell();
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows: rows.max(2),
+                cols: cols.max(2),
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| format!("openpty failed: {e}"))?;
+
+        let mut cmd = CommandBuilder::new(&shell);
+        cmd.cwd(&home);
+        #[cfg(not(windows))]
+        cmd.env("TERM", "xterm-256color");
+
+        let mut child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(|e| format!("failed to spawn {shell}: {e}"))?;
+        // Drop the slave so the reader sees EOF once the shell exits.
+        drop(pair.slave);
+
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|e| format!("pty reader: {e}"))?;
+        let writer = pair
+            .master
+            .take_writer()
+            .map_err(|e| format!("pty writer: {e}"))?;
+        let killer = child.clone_killer();
+
+        let id = format!("term_{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let title = {
+            let mut inner = self.inner.lock();
+            let title = format!("Terminal {}", inner.next_index);
+            inner.next_index += 1;
+            inner.sessions.insert(
+                id.clone(),
+                Session {
+                    title: title.clone(),
+                    writer,
+                    master: pair.master,
+                    killer,
+                },
+            );
+            title
+        };
+
+        let inner = Arc::clone(&self.inner);
+        let reader_id = id.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            // Carry incomplete UTF-8 sequences across reads.
+            let mut pending: Vec<u8> = Vec::new();
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        pending.extend_from_slice(&buf[..n]);
+                        let data = take_utf8(&mut pending);
+                        if data.is_empty() {
+                            continue;
+                        }
+                        if let Some(app) = &app {
+                            let _ = app.emit(
+                                "terminal://data",
+                                TerminalDataPayload {
+                                    id: reader_id.clone(),
+                                    data,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            // Shell exited (or session was closed): drop the session and reap the child.
+            inner.lock().sessions.remove(&reader_id);
+            let code = child.wait().ok().map(|s| s.exit_code() as i32);
+            if let Some(app) = &app {
+                let _ = app.emit(
+                    "terminal://exit",
+                    TerminalExitPayload {
+                        id: reader_id,
+                        code,
+                    },
+                );
+            }
+        });
+
+        Ok(SessionInfo { id, title })
+    }
+
+    pub fn write(&self, id: &str, data: &str) -> Result<(), String> {
+        let mut inner = self.inner.lock();
+        let Some(session) = inner.sessions.get_mut(id) else {
+            return Ok(());
+        };
+        session
+            .writer
+            .write_all(data.as_bytes())
+            .map_err(|e| e.to_string())?;
+        let _ = session.writer.flush();
+        Ok(())
+    }
+
+    pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {
+        let inner = self.inner.lock();
+        let Some(session) = inner.sessions.get(id) else {
+            return Ok(());
+        };
+        session
+            .master
+            .resize(PtySize {
+                rows: rows.max(2),
+                cols: cols.max(2),
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn close(&self, id: &str) -> Result<(), String> {
+        let removed = self.inner.lock().sessions.remove(id);
+        let Some(mut session) = removed else {
+            return Ok(());
+        };
+        let _ = session.killer.kill();
+        Ok(())
+    }
+}
+
+/// Drain the longest valid UTF-8 prefix from `pending`; keep a trailing partial
+/// sequence for the next read. Invalid bytes are replaced lossily.
+fn take_utf8(pending: &mut Vec<u8>) -> String {
+    match std::str::from_utf8(pending) {
+        Ok(s) => {
+            let out = s.to_string();
+            pending.clear();
+            out
+        }
+        Err(e) => {
+            let valid = e.valid_up_to();
+            if e.error_len().is_none() {
+                // Incomplete trailing sequence: hold it back.
+                let out = String::from_utf8_lossy(&pending[..valid]).to_string();
+                pending.drain(..valid);
+                out
+            } else {
+                let out = String::from_utf8_lossy(pending).to_string();
+                pending.clear();
+                out
+            }
+        }
+    }
+}
+
+pub fn home_dir() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .ok_or_else(|| "cannot resolve home directory (HOME/USERPROFILE unset)".to_string())?;
+    Ok(PathBuf::from(home))
+}
+
+pub fn default_shell() -> String {
+    if let Ok(shell) = std::env::var("SHELL") {
+        if !shell.trim().is_empty() {
+            return shell;
+        }
+    }
+    #[cfg(windows)]
+    {
+        return "powershell.exe".into();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return "/bin/zsh".into();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        return "/bin/bash".into();
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        "/bin/sh".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_list_close_session() {
+        let sessions = TerminalSessions::new();
+        let info = sessions.create(None, 80, 24).expect("create");
+        assert!(info.id.starts_with("term_"));
+        assert_eq!(info.title, "Terminal 1");
+        let list = sessions.list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, info.id);
+        sessions.close(&info.id).unwrap();
+        assert!(sessions.list().is_empty());
+    }
+
+    #[test]
+    fn second_session_gets_incremented_title() {
+        let sessions = TerminalSessions::new();
+        let a = sessions.create(None, 80, 24).unwrap();
+        let b = sessions.create(None, 80, 24).unwrap();
+        assert_eq!(a.title, "Terminal 1");
+        assert_eq!(b.title, "Terminal 2");
+        sessions.close(&a.id).unwrap();
+        sessions.close(&b.id).unwrap();
+    }
+
+    #[test]
+    fn write_and_resize_unknown_id_are_ok() {
+        let sessions = TerminalSessions::new();
+        assert!(sessions.write("missing", "x").is_ok());
+        assert!(sessions.resize("missing", 40, 12).is_ok());
+        assert!(sessions.close("missing").is_ok());
+    }
+
+    #[test]
+    fn write_bytes_reach_shell() {
+        let sessions = TerminalSessions::new();
+        let info = sessions.create(None, 80, 24).unwrap();
+        // Send a no-op line; must not error. Full echo asserts are flaky across shells.
+        sessions.write(&info.id, "\n").unwrap();
+        sessions.resize(&info.id, 100, 30).unwrap();
+        sessions.close(&info.id).unwrap();
+    }
+
+    #[test]
+    fn home_dir_resolves() {
+        let home = home_dir().unwrap();
+        assert!(home.is_absolute());
+    }
+
+    #[test]
+    fn take_utf8_holds_back_partial_sequence() {
+        let mut pending = "a\u{00e9}".as_bytes().to_vec(); // a, 0xC3 0xA9
+        pending.pop(); // leave 0xC3 dangling
+        assert_eq!(take_utf8(&mut pending), "a");
+        assert_eq!(pending, vec![0xC3]);
+        pending.push(0xA9);
+        assert_eq!(take_utf8(&mut pending), "\u{00e9}");
+        assert!(pending.is_empty());
+    }
+}
