@@ -11,6 +11,7 @@ export function XtermPane({ sessionId, active }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
+  const listenReadyRef = useRef(false);
   const activeRef = useRef(active);
   activeRef.current = active;
 
@@ -28,22 +29,28 @@ export function XtermPane({ sessionId, active }: Props) {
     } catch {
       // Container may be hidden (zero size); refit happens when it becomes visible.
     }
-    void terminalResize(sessionId, term.cols, term.rows);
     const subData = term.onData((data) => {
       void terminalWrite(sessionId, data);
     });
     let unlisten: (() => void) | undefined;
     let disposed = false;
+    listenReadyRef.current = false;
     void listenTerminalData((payload) => {
       if (payload.id === sessionId) term.write(payload.data);
     }).then((u) => {
-      if (disposed) u();
-      else unlisten = u;
+      if (disposed) {
+        u();
+        return;
+      }
+      unlisten = u;
+      listenReadyRef.current = true;
+      void terminalResize(sessionId, term.cols, term.rows);
     });
     termRef.current = term;
     fitRef.current = fit;
     return () => {
       disposed = true;
+      listenReadyRef.current = false;
       subData.dispose();
       unlisten?.();
       term.dispose();
@@ -62,7 +69,9 @@ export function XtermPane({ sessionId, active }: Props) {
     } catch {
       /* hidden */
     }
-    void terminalResize(sessionId, term.cols, term.rows);
+    if (listenReadyRef.current) {
+      void terminalResize(sessionId, term.cols, term.rows);
+    }
     term.focus();
   }, [active, sessionId]);
 
@@ -76,7 +85,9 @@ export function XtermPane({ sessionId, active }: Props) {
       } catch {
         return;
       }
-      void terminalResize(sessionId, termRef.current.cols, termRef.current.rows);
+      if (listenReadyRef.current) {
+        void terminalResize(sessionId, termRef.current.cols, termRef.current.rows);
+      }
     };
     window.addEventListener("resize", refit);
     // Also refit when the Terminal page itself is re-shown after being display:none.
