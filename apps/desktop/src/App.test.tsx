@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const invoke = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async () => () => {}),
+}));
 
 import { App } from "./App";
 import type { Note } from "./lib/tauriApi";
@@ -54,6 +57,14 @@ beforeEach(() => {
           mcpBinary: "/bin/personal-os-mcp",
           packPath: "/Users/me/.personal-os/personal-os",
         };
+      case "terminal_list":
+        return [];
+      case "terminal_create":
+        return { id: "term_abc", title: "Terminal 1" };
+      case "terminal_write":
+      case "terminal_resize":
+      case "terminal_close":
+        return undefined;
       default:
         throw new Error(`unexpected ${cmd}`);
     }
@@ -145,6 +156,21 @@ describe("desk", () => {
     expect(screen.queryByText("Morning routine")).toBeNull();
     fireEvent.click(screen.getByRole("link", { name: "Home" }));
     expect(await screen.findByText("Morning routine")).toBeTruthy();
+  });
+
+  it("navigates to Terminal", async () => {
+    renderApp("/");
+    await screen.findByText("Morning routine");
+    fireEvent.click(screen.getByRole("link", { name: "Terminal" }));
+    expect(await screen.findByRole("region", { name: "Terminal" })).toBeTruthy();
+  });
+
+  it("keeps Terminal mounted when leaving the page", async () => {
+    renderApp("/terminal");
+    await screen.findByRole("region", { name: "Terminal" });
+    fireEvent.click(screen.getByRole("link", { name: "Home" }));
+    await screen.findByText("Morning routine");
+    expect(screen.getByRole("region", { name: "Terminal", hidden: true })).toBeTruthy();
   });
 
   it("brand home returns to the desk", async () => {

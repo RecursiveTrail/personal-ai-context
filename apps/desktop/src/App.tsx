@@ -1,11 +1,14 @@
-import { NavLink, Route, Routes, useNavigate } from "react-router-dom";
+import { NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { ConnectMcp } from "./components/ConnectMcp";
 import { Desk } from "./components/Desk";
+import { TerminalPage } from "./components/TerminalPage";
 
 const navClass = ({ isActive }: { isActive: boolean }) => (isActive ? "isActive" : "");
 
 export function App() {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const onTerminal = pathname === "/terminal";
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -29,13 +32,22 @@ export function App() {
             <NavLink to="/connect" className={navClass}>
               Connect MCP
             </NavLink>
+            <NavLink to="/terminal" className={navClass}>
+              Terminal
+            </NavLink>
           </nav>
         </div>
       </header>
-      <Routes>
-        <Route path="/" element={<Desk />} />
-        <Route path="/connect" element={<ConnectMcp />} />
-      </Routes>
+      <div className={onTerminal ? "pageHost" : "pageHost isVisible"}>
+        <Routes>
+          <Route path="/" element={<Desk />} />
+          <Route path="/connect" element={<ConnectMcp />} />
+          <Route path="/terminal" element={null} />
+        </Routes>
+      </div>
+      <div className={onTerminal ? "terminalHost isVisible" : "terminalHost"} aria-hidden={!onTerminal}>
+        <TerminalPage />
+      </div>
     </div>
   );
 }

@@ -37,3 +37,18 @@ export type McpConnectInfo = {
 
 export const mcpConnectInfo = () => invoke<McpConnectInfo>("mcp_connect_info");
 
+
+export type TerminalSessionInfo = { id: string; title: string };
+
+export const terminalList = () => invoke<TerminalSessionInfo[]>("terminal_list");
+
+export const terminalCreate = (cols: number, rows: number) =>
+  invoke<TerminalSessionInfo>("terminal_create", { cols, rows });
+
+export const terminalWrite = (id: string, data: string) =>
+  invoke<void>("terminal_write", { id, data });
+
+export const terminalResize = (id: string, cols: number, rows: number) =>
+  invoke<void>("terminal_resize", { id, cols, rows });
+
+export const terminalClose = (id: string) => invoke<void>("terminal_close", { id });
