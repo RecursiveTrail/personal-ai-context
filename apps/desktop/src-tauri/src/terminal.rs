@@ -225,6 +225,23 @@ impl TerminalSessions {
         let _ = session.killer.kill();
         Ok(())
     }
+
+    /// Kill every remaining child. Idempotent; used on app exit and `Drop`.
+    pub fn shutdown(&self) {
+        let drained: Vec<Session> = {
+            let mut inner = self.inner.lock();
+            inner.sessions.drain().map(|(_, s)| s).collect()
+        };
+        for mut session in drained {
+            let _ = session.killer.kill();
+        }
+    }
+}
+
+impl Drop for TerminalSessions {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
 }
 
 /// Drain the longest valid UTF-8 prefix from `pending`; keep a trailing partial
@@ -357,6 +374,17 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+
+    #[test]
+    fn shutdown_kills_and_clears_all_sessions() {
+        let sessions = TerminalSessions::new();
+        sessions.create(None, 80, 24).unwrap();
+        sessions.create(None, 80, 24).unwrap();
+        assert_eq!(sessions.list().len(), 2);
+        sessions.shutdown();
+        assert!(sessions.list().is_empty());
+        sessions.shutdown(); // idempotent
     }
 
     #[test]

@@ -15,7 +15,8 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use store::{Store, UpsertInput};
-use tauri::{Manager, State};
+use tauri::{AppHandle, Manager, RunEvent, State};
+use terminal::{SessionInfo, TerminalSessions};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
@@ -221,6 +222,52 @@ async fn mcp_connect_info(host: State<'_, Host>) -> Result<mcp_connect::McpConne
     mcp_connect::resolve_mcp_connect_info(dir, &host.status().pack_path)
 }
 
+// Terminal commands are async so they run off the main thread: a blocking PTY
+// write must never freeze the UI.
+#[tauri::command]
+async fn terminal_list(
+    sessions: State<'_, Arc<TerminalSessions>>,
+) -> Result<Vec<SessionInfo>, String> {
+    Ok(sessions.list())
+}
+
+#[tauri::command]
+async fn terminal_create(
+    app: AppHandle,
+    sessions: State<'_, Arc<TerminalSessions>>,
+    cols: u16,
+    rows: u16,
+) -> Result<SessionInfo, String> {
+    sessions.create(Some(app), cols, rows)
+}
+
+#[tauri::command]
+async fn terminal_write(
+    sessions: State<'_, Arc<TerminalSessions>>,
+    id: String,
+    data: String,
+) -> Result<(), String> {
+    sessions.write(&id, &data)
+}
+
+#[tauri::command]
+async fn terminal_resize(
+    sessions: State<'_, Arc<TerminalSessions>>,
+    id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    sessions.resize(&id, cols, rows)
+}
+
+#[tauri::command]
+async fn terminal_close(
+    sessions: State<'_, Arc<TerminalSessions>>,
+    id: String,
+) -> Result<(), String> {
+    sessions.close(&id)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -229,6 +276,7 @@ pub fn run() {
             let pack = default_pack_dir()?;
             let host = tauri::async_runtime::block_on(Host::start(pack, bind))?;
             app.manage(host);
+            app.manage(Arc::new(TerminalSessions::new()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -239,10 +287,23 @@ pub fn run() {
             get_note,
             upsert_note,
             delete_note,
-            mcp_connect_info
+            mcp_connect_info,
+            terminal_list,
+            terminal_create,
+            terminal_write,
+            terminal_resize,
+            terminal_close
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            // Managed state is not guaranteed to drop on exit; kill shells explicitly.
+            if let RunEvent::Exit = event {
+                if let Some(sessions) = app.try_state::<Arc<TerminalSessions>>() {
+                    sessions.shutdown();
+                }
+            }
+        });
 }
 
 #[cfg(test)]
