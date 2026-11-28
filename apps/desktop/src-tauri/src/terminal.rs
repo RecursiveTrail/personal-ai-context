@@ -87,7 +87,6 @@ impl TerminalSessions {
         rows: u16,
     ) -> Result<SessionInfo, String> {
         let home = home_dir()?;
-        let shell = default_shell();
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -98,26 +97,32 @@ impl TerminalSessions {
             })
             .map_err(|e| format!("openpty failed: {e}"))?;
 
-        let mut cmd = CommandBuilder::new(&shell);
-        cmd.cwd(&home);
-        #[cfg(not(windows))]
-        cmd.env("TERM", "xterm-256color");
+        let cmd = build_command(&home);
 
         let mut child = pair
             .slave
             .spawn_command(cmd)
-            .map_err(|e| format!("failed to spawn {shell}: {e}"))?;
+            .map_err(|e| format!("failed to spawn shell: {e}"))?;
         // Drop the slave so the reader sees EOF once the shell exits.
         drop(pair.slave);
 
-        let mut reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|e| format!("pty reader: {e}"))?;
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|e| format!("pty writer: {e}"))?;
+        // If anything fails after spawn, kill and reap the child so it is not leaked.
+        let mut reader = match pair.master.try_clone_reader() {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("pty reader: {e}"));
+            }
+        };
+        let writer = match pair.master.take_writer() {
+            Ok(w) => w,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("pty writer: {e}"));
+            }
+        };
         let killer = child.clone_killer();
 
         let id = format!("term_{}", &Uuid::new_v4().simple().to_string()[..12]);
@@ -276,27 +281,38 @@ pub fn home_dir() -> Result<PathBuf, String> {
     Ok(PathBuf::from(home))
 }
 
-pub fn default_shell() -> String {
-    if let Ok(shell) = std::env::var("SHELL") {
-        if !shell.trim().is_empty() {
-            return shell;
-        }
+/// Build the shell command for a new session.
+///
+/// On Unix this uses `CommandBuilder::new_default_prog()`, which (portable-pty 0.8.1)
+/// resolves the shell from `$SHELL` (if executable) or the passwd database, and starts
+/// it as a *login* shell (argv0 prefixed with `-`) so profile files run and an
+/// installed app launched from Finder/Dock gets the user's normal PATH.
+fn build_command(home: &std::path::Path) -> CommandBuilder {
+    #[cfg(unix)]
+    let mut cmd = CommandBuilder::new_default_prog();
+    #[cfg(not(unix))]
+    let mut cmd = CommandBuilder::new("powershell.exe");
+    cmd.cwd(home);
+    #[cfg(not(windows))]
+    cmd.env("TERM", "xterm-256color");
+    ensure_utf8_lang(&mut cmd);
+    cmd
+}
+
+/// GUI-launched apps often have no `LANG`; shells then fall back to the C locale
+/// and mangle non-ASCII text. Default to a UTF-8 locale when unset or empty.
+fn ensure_utf8_lang(cmd: &mut CommandBuilder) {
+    let unset = cmd.get_env("LANG").map(|v| v.is_empty()).unwrap_or(true);
+    if unset {
+        cmd.env("LANG", default_utf8_lang());
     }
-    #[cfg(windows)]
-    {
-        return "powershell.exe".into();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        return "/bin/zsh".into();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        return "/bin/bash".into();
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        "/bin/sh".into()
+}
+
+fn default_utf8_lang() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "en_US.UTF-8"
+    } else {
+        "C.UTF-8"
     }
 }
 
@@ -402,5 +418,46 @@ mod tests {
         pending.push(0xA9);
         assert_eq!(take_utf8(&mut pending), "\u{00e9}");
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn ensure_utf8_lang_sets_when_unset_and_keeps_existing() {
+        let mut cmd = CommandBuilder::new("sh");
+        cmd.env_remove("LANG");
+        ensure_utf8_lang(&mut cmd);
+        assert_eq!(
+            cmd.get_env("LANG").and_then(|v| v.to_str()),
+            Some(default_utf8_lang())
+        );
+        assert!(default_utf8_lang().ends_with("UTF-8"));
+
+        let mut cmd = CommandBuilder::new("sh");
+        cmd.env("LANG", "fr_FR.UTF-8");
+        ensure_utf8_lang(&mut cmd);
+        assert_eq!(
+            cmd.get_env("LANG").and_then(|v| v.to_str()),
+            Some("fr_FR.UTF-8")
+        );
+
+        let mut cmd = CommandBuilder::new("sh");
+        cmd.env("LANG", "");
+        ensure_utf8_lang(&mut cmd);
+        assert_eq!(
+            cmd.get_env("LANG").and_then(|v| v.to_str()),
+            Some(default_utf8_lang())
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn build_command_uses_login_default_prog() {
+        let cmd = build_command(&home_dir().unwrap());
+        assert!(cmd.is_default_prog());
+        assert_eq!(
+            cmd.get_env("TERM").and_then(|v| v.to_str()),
+            Some("xterm-256color")
+        );
+        let lang = cmd.get_env("LANG").and_then(|v| v.to_str()).unwrap_or("");
+        assert!(lang.to_uppercase().contains("UTF"), "LANG={lang}");
     }
 }

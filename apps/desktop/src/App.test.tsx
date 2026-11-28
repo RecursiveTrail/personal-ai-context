@@ -158,6 +158,17 @@ describe("desk", () => {
     expect(await screen.findByText("Morning routine")).toBeTruthy();
   });
 
+  it("does not create a terminal session until Terminal is first visited", async () => {
+    renderApp("/");
+    await screen.findByText("Morning routine");
+    await new Promise((r) => setTimeout(r, 20));
+    const cmds = () => invoke.mock.calls.map(([cmd]) => cmd);
+    expect(cmds()).not.toContain("terminal_create");
+    expect(cmds()).not.toContain("terminal_list");
+    fireEvent.click(screen.getByRole("link", { name: "Terminal" }));
+    await waitFor(() => expect(cmds()).toContain("terminal_create"));
+  });
+
   it("navigates to Terminal", async () => {
     renderApp("/");
     await screen.findByText("Morning routine");

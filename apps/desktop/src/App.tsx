@@ -46,7 +46,7 @@ export function App() {
         </Routes>
       </div>
       <div className={onTerminal ? "terminalHost isVisible" : "terminalHost"} aria-hidden={!onTerminal}>
-        <TerminalPage />
+        <TerminalPage visible={onTerminal} />
       </div>
     </div>
   );

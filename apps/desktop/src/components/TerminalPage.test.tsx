@@ -52,8 +52,26 @@ const activePane = () =>
 const createCalls = () => invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create");
 
 describe("TerminalPage", () => {
+  it("does not list or create sessions until first visible", async () => {
+    const { rerender } = render(<TerminalPage visible={false} />);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "terminal_list")).toHaveLength(0);
+    expect(createCalls()).toHaveLength(0);
+
+    rerender(<TerminalPage visible />);
+    expect(await screen.findByRole("tab", { name: "Terminal 1" })).toBeTruthy();
+    expect(createCalls()).toHaveLength(1);
+
+    // Hiding and re-showing keeps the session and does not create another.
+    rerender(<TerminalPage visible={false} />);
+    rerender(<TerminalPage visible />);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(createCalls()).toHaveLength(1);
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+  });
+
   it("auto-creates a session when list is empty", async () => {
-    render(<TerminalPage />);
+    render(<TerminalPage visible />);
     expect(await screen.findByRole("tab", { name: "Terminal 1" })).toBeTruthy();
     expect(invoke).toHaveBeenCalledWith("terminal_create", { cols: 80, rows: 24 });
     expect(createCalls()).toHaveLength(1);
@@ -65,13 +83,13 @@ describe("TerminalPage", () => {
       { id: "a", title: "Terminal 1" },
       { id: "b", title: "Terminal 2" },
     ];
-    render(<TerminalPage />);
+    render(<TerminalPage visible />);
     expect(await screen.findByRole("tab", { name: "Terminal 2" })).toBeTruthy();
     expect(createCalls()).toHaveLength(0);
   });
 
   it("creates and closes tabs", async () => {
-    render(<TerminalPage />);
+    render(<TerminalPage visible />);
     await screen.findByRole("tab", { name: "Terminal 1" });
 
     fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
@@ -90,7 +108,7 @@ describe("TerminalPage", () => {
   });
 
   it("shows empty state when all tabs closed", async () => {
-    render(<TerminalPage />);
+    render(<TerminalPage visible />);
     await screen.findByRole("tab", { name: "Terminal 1" });
     fireEvent.click(screen.getByRole("button", { name: "Close Terminal 1" }));
     expect(await screen.findByText("No sessions")).toBeTruthy();
@@ -108,13 +126,13 @@ describe("TerminalPage", () => {
       if (cmd === "terminal_create") throw new Error("pty unavailable");
       return undefined;
     });
-    render(<TerminalPage />);
+    render(<TerminalPage visible />);
     expect((await screen.findByRole("alert")).textContent).toContain("pty unavailable");
     expect(screen.getByText("No sessions")).toBeTruthy();
   });
 
   it("removes a tab and reports when the session exits", async () => {
-    render(<TerminalPage />);
+    render(<TerminalPage visible />);
     await screen.findByRole("tab", { name: "Terminal 1" });
     await waitFor(() => expect(handlers.has("terminal://exit")).toBe(true));
 
@@ -124,7 +142,7 @@ describe("TerminalPage", () => {
   });
 
   it("tolerates exit events for sessions already closed", async () => {
-    render(<TerminalPage />);
+    render(<TerminalPage visible />);
     await screen.findByRole("tab", { name: "Terminal 1" });
     await waitFor(() => expect(handlers.has("terminal://exit")).toBe(true));
 

@@ -10,7 +10,12 @@ import {
 
 type Status = { kind: "info" | "error"; text: string } | null;
 
-export function TerminalPage() {
+type TerminalPageProps = {
+  /** True while the Terminal route is shown. Sessions are first created on the first visit. */
+  visible: boolean;
+};
+
+export function TerminalPage({ visible }: TerminalPageProps) {
   const [tabs, setTabs] = useState<TerminalSessionInfo[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [status, setStatus] = useState<Status>(null);
@@ -51,9 +56,10 @@ export function TerminalPage() {
     }
   }, [addTab]);
 
-  // Restore existing sessions (or auto-create one) exactly once, even under StrictMode.
+  // Restore existing sessions (or auto-create one) exactly once, on the first
+  // time the page becomes visible, even under StrictMode.
   useEffect(() => {
-    if (initStarted.current) return;
+    if (!visible || initStarted.current) return;
     initStarted.current = true;
     void (async () => {
       try {
@@ -72,7 +78,7 @@ export function TerminalPage() {
         setReady(true);
       }
     })();
-  }, [create]);
+  }, [visible, create]);
 
   // Exit events may arrive after an explicit close; ignore unknown ids.
   useEffect(() => {
