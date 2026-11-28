@@ -27,8 +27,10 @@ pub struct TerminalExitPayload {
 }
 
 struct Session {
+    index: usize,
     title: String,
-    writer: Box<dyn Write + Send>,
+    // Per-session lock so a blocking write never holds the global map lock.
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     master: Box<dyn MasterPty + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
 }
@@ -64,13 +66,18 @@ impl TerminalSessions {
         let mut out: Vec<_> = inner
             .sessions
             .iter()
-            .map(|(id, s)| SessionInfo {
-                id: id.clone(),
-                title: s.title.clone(),
+            .map(|(id, s)| {
+                (
+                    s.index,
+                    SessionInfo {
+                        id: id.clone(),
+                        title: s.title.clone(),
+                    },
+                )
             })
             .collect();
-        out.sort_by(|a, b| a.title.cmp(&b.title));
-        out
+        out.sort_by_key(|(index, _)| *index);
+        out.into_iter().map(|(_, info)| info).collect()
     }
 
     pub fn create(
@@ -116,13 +123,15 @@ impl TerminalSessions {
         let id = format!("term_{}", &Uuid::new_v4().simple().to_string()[..12]);
         let title = {
             let mut inner = self.inner.lock();
-            let title = format!("Terminal {}", inner.next_index);
+            let index = inner.next_index;
+            let title = format!("Terminal {index}");
             inner.next_index += 1;
             inner.sessions.insert(
                 id.clone(),
                 Session {
+                    index,
                     title: title.clone(),
-                    writer,
+                    writer: Arc::new(Mutex::new(writer)),
                     master: pair.master,
                     killer,
                 },
@@ -175,15 +184,20 @@ impl TerminalSessions {
     }
 
     pub fn write(&self, id: &str, data: &str) -> Result<(), String> {
-        let mut inner = self.inner.lock();
-        let Some(session) = inner.sessions.get_mut(id) else {
-            return Ok(());
+        // Clone the per-session writer, then release the global lock before
+        // the potentially blocking write.
+        let writer = {
+            let inner = self.inner.lock();
+            let Some(session) = inner.sessions.get(id) else {
+                return Ok(());
+            };
+            Arc::clone(&session.writer)
         };
-        session
-            .writer
+        let mut writer = writer.lock();
+        writer
             .write_all(data.as_bytes())
             .map_err(|e| e.to_string())?;
-        let _ = session.writer.flush();
+        let _ = writer.flush();
         Ok(())
     }
 
@@ -313,6 +327,36 @@ mod tests {
         sessions.write(&info.id, "\n").unwrap();
         sessions.resize(&info.id, 100, 30).unwrap();
         sessions.close(&info.id).unwrap();
+    }
+
+    #[test]
+    fn list_orders_numerically_past_ten() {
+        let sessions = TerminalSessions::new();
+        let infos: Vec<_> = (0..11)
+            .map(|_| sessions.create(None, 80, 24).unwrap())
+            .collect();
+        let listed: Vec<_> = sessions.list().into_iter().map(|s| s.title).collect();
+        let expected: Vec<_> = (1..=11).map(|i| format!("Terminal {i}")).collect();
+        assert_eq!(listed, expected);
+        for i in infos {
+            sessions.close(&i.id).unwrap();
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn natural_shell_exit_removes_session() {
+        let sessions = TerminalSessions::new();
+        let info = sessions.create(None, 80, 24).unwrap();
+        sessions.write(&info.id, "exit\n").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !sessions.list().is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "session not removed after shell exit"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
     #[test]

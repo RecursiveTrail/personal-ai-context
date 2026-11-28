@@ -1,59 +1,32 @@
-# Task 1 Report: MCP handlers write the pack immediately
+# Task 1 report: Rust TerminalSessions
 
-## Status
+Status: DONE
 
-DONE
+Commit: see `git log -1` ("Add Rust PTY session manager for Chit terminal.")
 
-## Commit
+Changes: `Cargo.toml` (+portable-pty 0.8), `Cargo.lock`, `src/terminal.rs` (new), `src/lib.rs` (`pub mod terminal;`).
 
-- `ecb96b0 Apply MCP upsert and delete to the pack immediately.`
+TDD: tests written first; failed to compile (TerminalSessions missing); then implemented. All 6 `terminal::` tests pass; full suite 51 passed, no warnings.
 
-## Implementation
+Implementation-note resolution:
+- Reader cleanup: instead of `Arc<TerminalSessions>` (which would change `new()`/`create` signatures used by the brief's tests), `TerminalSessions` holds `Arc<Mutex<Inner>>`; reader thread clones it and removes the session on EOF. Public API matches the brief exactly.
+- Slave dropped right after `spawn_command`.
+- portable-pty 0.8 trait names `MasterPty`, `ChildKiller` worked as in the brief.
 
-- Replaced pending-queue MCP upsert/delete handlers with immediate `SharedStore` writes.
-- `upsert_note` now returns the saved note.
-- `delete_note` now returns `{"ok":true}` when removed and `{"ok":false}` when absent, and rejects an empty target.
-- Removed `SharedPending`, queued response generation, the MCP `list_pending` handler/tool, and approval language from MCP descriptions/instructions.
-- Changed `PersonalOsMcp::new` to accept only `SharedStore`.
-- Removed `PendingQueue`/`Mutex` setup from the stdio binary.
-- Left `pending.rs` and desktop Host pending APIs unchanged, as required.
+Deviations/additions beyond brief:
+- Reader thread owns the `Child` and calls `wait()` after EOF: reaps the process (no zombies) and gives a real exit code in `terminal://exit` (`code: Some(n)`), rather than always `None`.
+- `take_utf8` helper carries incomplete UTF-8 sequences across 8 KiB reads (avoids U+FFFD splitting multibyte chars); extra unit test added.
+- `Default` impl for `TerminalSessions`.
+- `terminal://exit` is emitted on any EOF, including after explicit `close` (frontend should tolerate that).
 
-## TDD evidence
+Concerns: none blocking. `close` kills but the exit event still fires afterward; Task 2 should handle idempotently.
 
-### RED
+## Review fix (Important findings)
 
-After replacing the pending-oriented tests with the immediate-write tests, ran:
+- `list()` now sorts by numeric `Session.index` (new field) instead of title string; test `list_orders_numerically_past_ten` creates 11 sessions and asserts Terminal 1..11 order.
+- `write()` now clones a per-session `Arc<Mutex<Box<dyn Write + Send>>>` and releases the global map lock before `write_all`/`flush`.
+- Added `natural_shell_exit_removes_session` (unix): writes `exit\n`, polls `list()` until empty (10s timeout).
+- Public API unchanged.
 
-```sh
-CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/personal-os-desktop-target}" \
-  cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml mcp:: -- --nocapture
-```
-
-Result: exit 101. Compilation failed for the expected missing behavior: handlers still required `SharedPending`, and `PersonalOsMcp::new` still required the pending argument (nine type/signature errors).
-
-### GREEN
-
-After the minimal implementation, reran the same command.
-
-Result: exit 0; 8 MCP tests passed, 0 failed.
-
-After scoped formatting and self-review, reran it again.
-
-Result: exit 0; 8 MCP tests passed, 0 failed.
-
-## Additional verification
-
-- `git diff --check`: passed before commit.
-- `rustfmt --edition 2021 --check` on both changed Rust files: passed.
-- IDE lint diagnostics for both changed files: no errors.
-- Searched `mcp.rs` for pending/approval remnants: none found.
-- Searched Rust call sites for `PersonalOsMcp::new`: both call sites use the new store-only signature.
-- Final diff contained only the two task-scoped source files.
-
-## Self-review
-
-- Confirmed returned JSON shapes and exact error message match the brief.
-- Confirmed omitted tags preserve existing tags through the store update path.
-- Confirmed tool routing exposes exactly the six expected tools and no `list_pending`.
-- Confirmed the stdio watcher remains alive and only pending queue construction was removed.
-- No correctness, scope, or compatibility concerns found.
+Command: `CARGO_TARGET_DIR="${TMPDIR:-/tmp}/personal-os-desktop-target" cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml terminal:: -- --nocapture`
+Result: 8 passed; 0 failed (terminal:: tests), ~0.87s.
