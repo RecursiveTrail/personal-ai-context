@@ -43,6 +43,7 @@ Hash routes and a capture-aligned topbar:
 
 - **Home** (`#/`) — full-window three-column desk.
 - **Connect MCP** (`#/connect`) — full page with copyable Cursor `mcpServers` JSON for this install.
+- **Terminal** (`#/terminal`) — multi-tab interactive shell (user home cwd). Sessions survive navigating to Home / Connect MCP; quitting Chit ends them. Same trust model as a local terminal (no command sandbox).
 
 Home has three columns:
 
