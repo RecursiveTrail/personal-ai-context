@@ -1,0 +1,103 @@
+import { useEffect, useRef } from "react";
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import "@xterm/xterm/css/xterm.css";
+import { terminalResize, terminalWrite } from "../lib/tauriApi";
+import { listenTerminalData } from "../lib/terminalEvents";
+
+type Props = { sessionId: string; active: boolean };
+
+export function XtermPane({ sessionId, active }: Props) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const fitRef = useRef<FitAddon | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+
+  useEffect(() => {
+    const term = new Terminal({
+      cursorBlink: true,
+      fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+      theme: { background: "#1e1b19", foreground: "#f5f0eb" },
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open(containerRef.current!);
+    try {
+      fit.fit();
+    } catch {
+      // Container may be hidden (zero size); refit happens when it becomes visible.
+    }
+    void terminalResize(sessionId, term.cols, term.rows);
+    const subData = term.onData((data) => {
+      void terminalWrite(sessionId, data);
+    });
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void listenTerminalData((payload) => {
+      if (payload.id === sessionId) term.write(payload.data);
+    }).then((u) => {
+      if (disposed) u();
+      else unlisten = u;
+    });
+    termRef.current = term;
+    fitRef.current = fit;
+    return () => {
+      disposed = true;
+      subData.dispose();
+      unlisten?.();
+      term.dispose();
+      termRef.current = null;
+      fitRef.current = null;
+    };
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (!active) return;
+    const fit = fitRef.current;
+    const term = termRef.current;
+    if (!fit || !term) return;
+    try {
+      fit.fit();
+    } catch {
+      /* hidden */
+    }
+    void terminalResize(sessionId, term.cols, term.rows);
+    term.focus();
+  }, [active, sessionId]);
+
+  useEffect(() => {
+    const refit = () => {
+      if (!activeRef.current || !fitRef.current || !termRef.current) return;
+      const el = containerRef.current;
+      if (!el || el.clientWidth === 0 || el.clientHeight === 0) return;
+      try {
+        fitRef.current.fit();
+      } catch {
+        return;
+      }
+      void terminalResize(sessionId, termRef.current.cols, termRef.current.rows);
+    };
+    window.addEventListener("resize", refit);
+    // Also refit when the Terminal page itself is re-shown after being display:none.
+    const observer =
+      typeof ResizeObserver !== "undefined" && containerRef.current
+        ? new ResizeObserver(refit)
+        : null;
+    if (observer && containerRef.current) observer.observe(containerRef.current);
+    return () => {
+      window.removeEventListener("resize", refit);
+      observer?.disconnect();
+    };
+  }, [sessionId]);
+
+  return (
+    <div
+      ref={containerRef}
+      className={active ? "xtermPane isActive" : "xtermPane"}
+      data-testid="terminal-pane"
+      data-session={sessionId}
+      hidden={!active}
+    />
+  );
+}

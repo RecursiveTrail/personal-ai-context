@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listenTerminalExit } from "../lib/terminalEvents";
+import { XtermPane } from "./XtermPane";
 import {
   terminalClose,
   terminalCreate,
@@ -15,25 +16,29 @@ export function TerminalPage() {
   const [status, setStatus] = useState<Status>(null);
   const [ready, setReady] = useState(false);
   const tabIds = useRef<Set<string>>(new Set());
+  const tabsRef = useRef<TerminalSessionInfo[]>([]);
   const initStarted = useRef(false);
 
   const addTab = useCallback((session: TerminalSessionInfo) => {
     tabIds.current.add(session.id);
-    setTabs((prev) => (prev.some((t) => t.id === session.id) ? prev : [...prev, session]));
+    if (!tabsRef.current.some((t) => t.id === session.id)) {
+      tabsRef.current = [...tabsRef.current, session];
+      setTabs(tabsRef.current);
+    }
     setActiveId(session.id);
   }, []);
 
   const removeTab = useCallback((id: string) => {
     tabIds.current.delete(id);
-    setTabs((prev) => {
-      const index = prev.findIndex((t) => t.id === id);
-      if (index === -1) return prev;
-      const next = prev.filter((t) => t.id !== id);
-      setActiveId((current) =>
-        current === id ? (next[Math.min(index, next.length - 1)]?.id ?? null) : current,
-      );
-      return next;
-    });
+    const prev = tabsRef.current;
+    const index = prev.findIndex((t) => t.id === id);
+    if (index === -1) return;
+    const next = prev.filter((t) => t.id !== id);
+    tabsRef.current = next;
+    setTabs(next);
+    setActiveId((current) =>
+      current === id ? (next[Math.min(index, next.length - 1)]?.id ?? null) : current,
+    );
   }, []);
 
   const create = useCallback(async () => {
@@ -55,6 +60,7 @@ export function TerminalPage() {
         const existing = await terminalList();
         if (existing.length > 0) {
           existing.forEach((s) => tabIds.current.add(s.id));
+          tabsRef.current = existing;
           setTabs(existing);
           setActiveId(existing[0].id);
         } else {
@@ -138,7 +144,11 @@ export function TerminalPage() {
       </p>
       {activeId ? (
         <div className="terminalBody">
-          <div className="terminalPane" data-testid="terminal-pane" data-session={activeId} />
+          <div className="terminalPanes">
+            {tabs.map((t) => (
+              <XtermPane key={t.id} sessionId={t.id} active={t.id === activeId} />
+            ))}
+          </div>
         </div>
       ) : (
         ready && (

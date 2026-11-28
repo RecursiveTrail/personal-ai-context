@@ -46,6 +46,9 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
+const activePane = () =>
+  screen.getAllByTestId("terminal-pane").find((el) => !(el as HTMLElement).hidden);
+
 const createCalls = () => invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create");
 
 describe("TerminalPage", () => {
@@ -54,7 +57,7 @@ describe("TerminalPage", () => {
     expect(await screen.findByRole("tab", { name: "Terminal 1" })).toBeTruthy();
     expect(invoke).toHaveBeenCalledWith("terminal_create", { cols: 80, rows: 24 });
     expect(createCalls()).toHaveLength(1);
-    expect(screen.getByTestId("terminal-pane").getAttribute("data-session")).toBe("term_1");
+    expect(activePane()?.getAttribute("data-session")).toBe("term_1");
   });
 
   it("restores existing sessions without creating one", async () => {
@@ -73,15 +76,17 @@ describe("TerminalPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
     expect(await screen.findByRole("tab", { name: "Terminal 2" })).toBeTruthy();
-    expect(screen.getByTestId("terminal-pane").getAttribute("data-session")).toBe("term_2");
+    expect(activePane()?.getAttribute("data-session")).toBe("term_2");
+    // Background tabs stay mounted (hidden) so they keep receiving data.
+    expect(screen.getAllByTestId("terminal-pane")).toHaveLength(2);
 
     fireEvent.click(screen.getByRole("tab", { name: "Terminal 1" }));
-    expect(screen.getByTestId("terminal-pane").getAttribute("data-session")).toBe("term_1");
+    expect(activePane()?.getAttribute("data-session")).toBe("term_1");
 
     fireEvent.click(screen.getByRole("button", { name: "Close Terminal 1" }));
     await waitFor(() => expect(screen.queryByRole("tab", { name: "Terminal 1" })).toBeNull());
     expect(invoke).toHaveBeenCalledWith("terminal_close", { id: "term_1" });
-    expect(screen.getByTestId("terminal-pane").getAttribute("data-session")).toBe("term_2");
+    expect(activePane()?.getAttribute("data-session")).toBe("term_2");
   });
 
   it("shows empty state when all tabs closed", async () => {
