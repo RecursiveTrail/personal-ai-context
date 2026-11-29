@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listenTerminalExit, listenTerminalPrefs } from "../lib/terminalEvents";
 import { XtermPane } from "./XtermPane";
+import { TerminalThemePanel } from "./TerminalThemePanel";
+import { DEFAULT_THEME } from "../lib/terminalTheme";
 import {
   clearWorkspaceFolder,
   getTerminalPrefs,
+  setTerminalPrefs,
   terminalClose,
   terminalCreate,
   terminalList,
   type TerminalPrefs,
+  type TerminalTheme,
   type TerminalSessionInfo,
 } from "../lib/tauriApi";
 
@@ -28,6 +32,38 @@ export function TerminalPage({ visible }: TerminalPageProps) {
   const tabIds = useRef<Set<string>>(new Set());
   const tabsRef = useRef<TerminalSessionInfo[]>([]);
   const initStarted = useRef(false);
+  const prefsRef = useRef<TerminalPrefs | null>(null);
+  prefsRef.current = prefs;
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flushSave = useCallback(() => {
+    saveTimer.current = null;
+    const latest = prefsRef.current;
+    if (!latest) return;
+    setTerminalPrefs(latest).catch((e) => setStatus({ kind: "error", text: errorText(e) }));
+  }, []);
+
+  // Apply theme edits instantly; persist after 300ms of quiet.
+  const changeTheme = (theme: TerminalTheme) => {
+    const base = prefsRef.current;
+    if (!base) return;
+    const next = { ...base, theme };
+    prefsRef.current = next;
+    setPrefs(next);
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(flushSave, 300);
+  };
+
+  // Persist any pending edit on unmount.
+  useEffect(
+    () => () => {
+      if (saveTimer.current) {
+        clearTimeout(saveTimer.current);
+        flushSave();
+      }
+    },
+    [flushSave],
+  );
 
   const addTab = useCallback((session: TerminalSessionInfo) => {
     tabIds.current.add(session.id);
@@ -191,7 +227,7 @@ export function TerminalPage({ visible }: TerminalPageProps) {
           Theme
         </button>
       </div>
-      {themeOpen && <div className="terminalThemePanel" role="region" aria-label="Theme" />}
+      {themeOpen && prefs && <TerminalThemePanel theme={prefs.theme} onChange={changeTheme} />}
       <p
         className={status?.kind === "error" ? "terminalStatus error" : "terminalStatus"}
         role={status?.kind === "error" ? "alert" : "status"}
@@ -202,7 +238,12 @@ export function TerminalPage({ visible }: TerminalPageProps) {
         <div className="terminalBody">
           <div className="terminalPanes">
             {tabs.map((t) => (
-              <XtermPane key={t.id} sessionId={t.id} active={t.id === activeId} />
+              <XtermPane
+                key={t.id}
+                sessionId={t.id}
+                active={t.id === activeId}
+                theme={prefs?.theme ?? DEFAULT_THEME}
+              />
             ))}
           </div>
         </div>

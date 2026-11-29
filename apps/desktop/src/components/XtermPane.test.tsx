@@ -11,6 +11,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import { XtermPane } from "./XtermPane";
+import { DEFAULT_THEME, presetTheme } from "../lib/terminalTheme";
 
 beforeEach(() => {
   invoke.mockReset();
@@ -35,7 +36,7 @@ describe("XtermPane", () => {
         }),
     );
 
-    render(<XtermPane sessionId="s1" active={true} />);
+    render(<XtermPane sessionId="s1" active={true} theme={DEFAULT_THEME} />);
 
     expect(onDataSpy).toHaveBeenCalledTimes(1);
     expect(listen).toHaveBeenCalledTimes(1);
@@ -62,7 +63,7 @@ describe("XtermPane", () => {
         }),
     );
 
-    const { unmount } = render(<XtermPane sessionId="s2" active={true} />);
+    const { unmount } = render(<XtermPane sessionId="s2" active={true} theme={DEFAULT_THEME} />);
     unmount();
 
     await act(async () => {
@@ -71,5 +72,22 @@ describe("XtermPane", () => {
 
     expect(unlisten).toHaveBeenCalledTimes(1);
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("applies the theme on mount and updates term.options when it changes", async () => {
+    const onDataSpy = vi.spyOn(Terminal.prototype, "onData");
+    listen.mockResolvedValue(() => {});
+    const { rerender } = render(<XtermPane sessionId="s3" active={true} theme={DEFAULT_THEME} />);
+    const term = onDataSpy.mock.contexts[0] as Terminal;
+    expect(term.options.theme).toMatchObject({ background: "#1e1b19", foreground: "#f5f0eb", cursor: "#f5f0eb" });
+    expect(term.options.fontSize).toBe(14);
+
+    const next = { ...presetTheme("monokai")!, fontFamily: "Fira Code", fontSize: 20 };
+    await act(async () => {
+      rerender(<XtermPane sessionId="s3" active={true} theme={next} />);
+    });
+    expect(term.options.fontFamily).toBe("Fira Code");
+    expect(term.options.fontSize).toBe(20);
+    expect(term.options.theme).toMatchObject({ background: "#272822", foreground: "#f8f8f2", cursor: "#f8f8f0" });
   });
 });

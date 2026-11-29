@@ -208,4 +208,20 @@ describe("TerminalPage", () => {
     expect(invoke).toHaveBeenCalledWith("clear_workspace_folder");
     expect(screen.queryByRole("button", { name: "Clear workspace" })).toBeNull();
   });
+
+  it("Theme panel edits apply live and save once after a 300ms debounce", async () => {
+    render(<TerminalPage visible />);
+    fireEvent.click(await screen.findByRole("button", { name: "Theme" }));
+    const bg = await screen.findByLabelText("Background");
+    const saves = () => invoke.mock.calls.filter(([cmd]) => cmd === "set_terminal_prefs");
+
+    fireEvent.change(screen.getByLabelText("Preset"), { target: { value: "monokai" } });
+    fireEvent.change(bg, { target: { value: "#112233" } });
+    expect((screen.getByLabelText("Preset") as HTMLSelectElement).value).toBe("custom");
+    expect(saves()).toHaveLength(0);
+
+    await waitFor(() => expect(saves()).toHaveLength(1), { timeout: 1500 });
+    expect(saves()[0][1].prefs.theme).toMatchObject({ preset: "custom", background: "#112233", foreground: "#f8f8f2" });
+    expect(saves()[0][1].prefs.workspaceCwd).toBeNull();
+  });
 });

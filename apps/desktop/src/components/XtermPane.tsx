@@ -4,22 +4,27 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { terminalResize, terminalWrite } from "../lib/tauriApi";
 import { listenTerminalData } from "../lib/terminalEvents";
+import type { TerminalTheme } from "../lib/tauriApi";
 
-type Props = { sessionId: string; active: boolean };
+type Props = { sessionId: string; active: boolean; theme: TerminalTheme };
 
-export function XtermPane({ sessionId, active }: Props) {
+export function XtermPane({ sessionId, active, theme }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const listenReadyRef = useRef(false);
   const activeRef = useRef(active);
   activeRef.current = active;
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
 
   useEffect(() => {
+    const t = themeRef.current;
     const term = new Terminal({
       cursorBlink: true,
-      fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-      theme: { background: "#1e1b19", foreground: "#f5f0eb" },
+      fontFamily: t.fontFamily,
+      fontSize: t.fontSize,
+      theme: { foreground: t.foreground, background: t.background, cursor: t.cursor },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -58,6 +63,28 @@ export function XtermPane({ sessionId, active }: Props) {
       fitRef.current = null;
     };
   }, [sessionId]);
+
+  // Apply theme changes live; refit since font metrics may change cell size.
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    term.options.fontFamily = theme.fontFamily;
+    term.options.fontSize = theme.fontSize;
+    term.options.theme = {
+      foreground: theme.foreground,
+      background: theme.background,
+      cursor: theme.cursor,
+    };
+    if (!activeRef.current) return;
+    try {
+      fitRef.current?.fit();
+    } catch {
+      /* hidden */
+    }
+    if (listenReadyRef.current) {
+      void terminalResize(sessionId, term.cols, term.rows);
+    }
+  }, [theme, sessionId]);
 
   useEffect(() => {
     if (!active) return;
