@@ -27,6 +27,27 @@ pub struct TerminalPrefs {
     #[serde(default)]
     pub workspace_cwd: Option<String>,
     pub theme: TerminalTheme,
+    #[serde(default)]
+    pub view: ViewPrefs,
+}
+
+/// Which chrome is visible; all shown by default (also for older prefs files without `view`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ViewPrefs {
+    pub show_app_header: bool,
+    pub show_terminal_header: bool,
+    pub show_explorer_panel: bool,
+}
+
+impl Default for ViewPrefs {
+    fn default() -> Self {
+        Self {
+            show_app_header: true,
+            show_terminal_header: true,
+            show_explorer_panel: true,
+        }
+    }
 }
 
 fn theme(preset: &str, fg: &str, bg: &str, cursor: &str) -> TerminalTheme {
@@ -53,6 +74,7 @@ pub fn default_prefs() -> TerminalPrefs {
     TerminalPrefs {
         workspace_cwd: None,
         theme: preset_theme("default").expect("default preset"),
+        view: ViewPrefs::default(),
     }
 }
 
@@ -154,6 +176,28 @@ mod tests {
         assert_eq!(loaded.workspace_cwd.as_deref(), Some("/tmp/ws"));
         assert_eq!(loaded.theme.preset, "monokai");
         assert_eq!(loaded.theme.background, "#272822");
+    }
+
+    #[test]
+    fn terminal_prefs_default_view_flags_true() {
+        let view = default_prefs().view;
+        assert!(view.show_app_header);
+        assert!(view.show_terminal_header);
+        assert!(view.show_explorer_panel);
+        // Older prefs files without `view` (or with a partial one) keep flags on.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chit-terminal.json");
+        let mut json = serde_json::to_value(default_prefs()).unwrap();
+        json.as_object_mut().unwrap().remove("view");
+        fs::write(&path, json.to_string()).unwrap();
+        assert_eq!(load_prefs_from(&path).view, ViewPrefs::default());
+        json["view"] = serde_json::json!({ "showExplorerPanel": false });
+        fs::write(&path, json.to_string()).unwrap();
+        let view = load_prefs_from(&path).view;
+        assert!(view.show_app_header && view.show_terminal_header);
+        assert!(!view.show_explorer_panel);
+        let wire = serde_json::to_value(default_prefs()).unwrap();
+        assert_eq!(wire["view"]["showAppHeader"], true);
     }
 
     #[test]

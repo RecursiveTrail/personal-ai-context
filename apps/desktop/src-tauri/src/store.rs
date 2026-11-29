@@ -78,7 +78,7 @@ fn scan(pack_root: &Path) -> Result<(HashMap<String, Note>, BTreeSet<String>)> {
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == META_DIR || name.starts_with('.') {
+        if name == META_DIR || name == crate::skills::SKILLS_DIR || name.starts_with('.') {
             continue;
         }
         let shelf_path = entry.path();
@@ -454,6 +454,16 @@ mod tests {
         let store = Store::load(pack).unwrap();
         assert_eq!(store.note_count(), 0);
         assert_eq!(store.list_shelves(), vec!["empty", "preferences"]);
+    }
+
+    #[test]
+    fn load_excludes_skills_folder_from_shelves() {
+        let (_dir, pack) = empty_pack();
+        std::fs::create_dir_all(pack.join("skills")).unwrap();
+        std::fs::write(pack.join("skills/s.md"), "---\nid: skill_x\n---\nbody\n").unwrap();
+        let store = Store::load(pack).unwrap();
+        assert_eq!(store.list_shelves(), vec!["preferences"]);
+        assert_eq!(store.note_count(), 0);
     }
 
     #[test]

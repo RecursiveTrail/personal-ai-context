@@ -16,12 +16,15 @@ use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use skills::{Skill, SkillInput, SkillsStore};
 use store::{Store, UpsertInput};
-use tauri::menu::{Menu, MenuItemBuilder, MenuItemKind, SubmenuBuilder};
+use tauri::menu::{
+    CheckMenuItemBuilder, Menu, MenuItemBuilder, MenuItemKind, Submenu, SubmenuBuilder,
+};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use terminal::{SessionInfo, TerminalSessions};
-use terminal_prefs::TerminalPrefs;
+use terminal_prefs::{TerminalPrefs, ViewPrefs};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
@@ -149,6 +152,11 @@ impl Host {
             .map_err(|e| e.to_string())
     }
 
+    /// Skills store for the active pack (follows `set_pack_path`).
+    pub fn skills(&self) -> SkillsStore {
+        SkillsStore::new(self.pack_path.lock().clone())
+    }
+
     pub fn status(&self) -> Status {
         Status {
             pack_path: self.pack_path.lock().display().to_string(),
@@ -261,6 +269,7 @@ fn normalize_prefs(prefs: TerminalPrefs) -> Result<TerminalPrefs, String> {
     Ok(TerminalPrefs {
         workspace_cwd,
         theme,
+        view: prefs.view,
     })
 }
 
@@ -273,14 +282,80 @@ async fn get_terminal_prefs(
 
 #[tauri::command]
 async fn set_terminal_prefs(
+    app: AppHandle,
     state: State<'_, Arc<Mutex<TerminalPrefs>>>,
     prefs: TerminalPrefs,
 ) -> Result<TerminalPrefs, String> {
     let next = normalize_prefs(prefs)?;
-    let mut guard = state.lock();
-    terminal_prefs::save_prefs(&next)?;
-    *guard = next.clone();
+    {
+        let mut guard = state.lock();
+        terminal_prefs::save_prefs(&next)?;
+        *guard = next.clone();
+    }
+    // Keep the View menu check marks in step with prefs changed from the UI.
+    sync_view_menu(&app, &next.view);
     Ok(next)
+}
+
+#[tauri::command]
+async fn list_skills(host: State<'_, Host>) -> Result<Vec<Skill>, String> {
+    host.skills().list_skills()
+}
+
+#[tauri::command]
+async fn get_skill(host: State<'_, Host>, id_or_path: String) -> Result<Option<Skill>, String> {
+    host.skills().get_skill(&id_or_path)
+}
+
+#[tauri::command]
+async fn upsert_skill(host: State<'_, Host>, input: SkillInput) -> Result<Skill, String> {
+    host.skills().upsert_skill(input)
+}
+
+#[tauri::command]
+async fn delete_skill(host: State<'_, Host>, id_or_path: String) -> Result<bool, String> {
+    host.skills().delete_skill(&id_or_path)
+}
+
+/// Strip control characters that could break out of a paste or run something unintended
+/// (everything except `\n` and `\t`); normalize CRLF/CR to `\n`.
+fn sanitize_insert_text(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
+        .collect()
+}
+
+/// Bytes to write for "insert text at the prompt". The text is typed in without a trailing
+/// Enter; multi-line text is wrapped in bracketed-paste markers so embedded newlines do not
+/// execute line by line.
+fn prepare_insert_text(text: &str) -> String {
+    let clean = sanitize_insert_text(text);
+    if clean.contains('\n') {
+        format!("\u{1b}[200~{clean}\u{1b}[201~")
+    } else {
+        clean
+    }
+}
+
+/// Insert text into a session's input. Contract: an unknown/closed session id is `Ok(())`
+/// (no-op), matching `terminal_write`.
+#[tauri::command]
+async fn terminal_insert_text(
+    sessions: State<'_, Arc<TerminalSessions>>,
+    id: String,
+    text: String,
+) -> Result<(), String> {
+    insert_text(&sessions, &id, &text)
+}
+
+fn insert_text(sessions: &TerminalSessions, id: &str, text: &str) -> Result<(), String> {
+    let data = prepare_insert_text(text);
+    if data.is_empty() {
+        return Ok(());
+    }
+    sessions.write(id, &data)
 }
 
 #[tauri::command]
@@ -405,23 +480,146 @@ async fn pick_workspace_folder(
     pick_workspace_folder_impl(&app, &prefs, Some(&window)).await
 }
 
-/// Default app menu with **Open Folder…** (`CmdOrCtrl+O`) prepended to the File submenu.
+/// View-menu check item ids (also the toggle dispatch keys).
+const MENU_VIEW_APP_HEADER: &str = "view-app-header";
+const MENU_VIEW_TERMINAL_HEADER: &str = "view-terminal-header";
+const MENU_VIEW_EXPLORER_PANEL: &str = "view-explorer-panel";
+const VIEW_MENU_IDS: [&str; 3] = [
+    MENU_VIEW_APP_HEADER,
+    MENU_VIEW_TERMINAL_HEADER,
+    MENU_VIEW_EXPLORER_PANEL,
+];
+/// Event carrying the `ViewPrefs` payload after a View menu toggle.
+const VIEW_PREFS_EVENT: &str = "terminal://view-prefs";
+
+fn view_flag(view: &ViewPrefs, id: &str) -> Option<bool> {
+    match id {
+        MENU_VIEW_APP_HEADER => Some(view.show_app_header),
+        MENU_VIEW_TERMINAL_HEADER => Some(view.show_terminal_header),
+        MENU_VIEW_EXPLORER_PANEL => Some(view.show_explorer_panel),
+        _ => None,
+    }
+}
+
+/// Flip the view flag for menu `id`, persist via `save`, and return the new `ViewPrefs`.
+/// `None` for an unknown id. On save failure the in-memory prefs are not changed.
+fn apply_view_toggle(
+    prefs: &Mutex<TerminalPrefs>,
+    id: &str,
+    save: impl FnOnce(&TerminalPrefs) -> Result<(), String>,
+) -> Result<Option<ViewPrefs>, String> {
+    let mut guard = prefs.lock();
+    let mut next = guard.clone();
+    match id {
+        MENU_VIEW_APP_HEADER => next.view.show_app_header = !next.view.show_app_header,
+        MENU_VIEW_TERMINAL_HEADER => {
+            next.view.show_terminal_header = !next.view.show_terminal_header
+        }
+        MENU_VIEW_EXPLORER_PANEL => {
+            next.view.show_explorer_panel = !next.view.show_explorer_panel
+        }
+        _ => return Ok(None),
+    }
+    save(&next)?;
+    *guard = next.clone();
+    Ok(Some(next.view))
+}
+
+/// Set each View check mark from `view` (best effort; no-op when the menu is absent).
+fn sync_view_menu(app: &AppHandle, view: &ViewPrefs) {
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    for item in items {
+        let MenuItemKind::Submenu(sub) = item else {
+            continue;
+        };
+        for id in VIEW_MENU_IDS {
+            if let Some(MenuItemKind::Check(check)) = sub.get(id) {
+                if let Some(flag) = view_flag(view, id) {
+                    let _ = check.set_checked(flag);
+                }
+            }
+        }
+    }
+}
+
+fn handle_view_toggle(app: &AppHandle, id: &str) {
+    let Some(prefs) = app.try_state::<Arc<Mutex<TerminalPrefs>>>() else {
+        return;
+    };
+    match apply_view_toggle(&prefs, id, terminal_prefs::save_prefs) {
+        Ok(Some(view)) => {
+            let _ = app.emit(VIEW_PREFS_EVENT, view);
+        }
+        Ok(None) => {}
+        Err(error) => eprintln!("view toggle failed: {error}"),
+    }
+    // The native check flips itself on click; re-sync from prefs (also reverts on failure).
+    let view = prefs.lock().view;
+    sync_view_menu(app, &view);
+}
+
+fn add_view_items(app: &AppHandle, view_menu: &Submenu<tauri::Wry>) -> tauri::Result<()> {
+    let view = terminal_prefs::load_prefs().view;
+    let items = [
+        (MENU_VIEW_APP_HEADER, "Show App Header", view.show_app_header),
+        (
+            MENU_VIEW_TERMINAL_HEADER,
+            "Show Terminal Header",
+            view.show_terminal_header,
+        ),
+        (
+            MENU_VIEW_EXPLORER_PANEL,
+            "Show Explorer Panel",
+            view.show_explorer_panel,
+        ),
+    ];
+    for (id, label, checked) in items {
+        let item = CheckMenuItemBuilder::with_id(id, label)
+            .checked(checked)
+            .build(app)?;
+        view_menu.append(&item)?;
+    }
+    Ok(())
+}
+
+/// Default app menu with **Open Folder…** (`CmdOrCtrl+O`) prepended to the File submenu and
+/// view toggles (app header / terminal header / explorer panel) appended to View.
 fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
     let open = MenuItemBuilder::with_id(MENU_OPEN_FOLDER, "Open Folder…")
         .accelerator("CmdOrCtrl+O")
         .build(app)?;
+    let (mut file_done, mut view_done) = (false, false);
     for item in menu.items()? {
         if let MenuItemKind::Submenu(sub) = item {
-            if sub.text()? == "File" {
-                sub.prepend(&open)?;
-                return Ok(menu);
+            match sub.text()?.as_str() {
+                "File" if !file_done => {
+                    sub.prepend(&open)?;
+                    file_done = true;
+                }
+                "View" if !view_done => {
+                    add_view_items(app, &sub)?;
+                    view_done = true;
+                }
+                _ => {}
             }
         }
     }
-    // No File submenu in the default menu on this platform: add one.
-    let file = SubmenuBuilder::new(app, "File").item(&open).build()?;
-    menu.insert(&file, if cfg!(target_os = "macos") { 1 } else { 0 })?;
+    if !file_done {
+        // No File submenu in the default menu on this platform: add one.
+        let file = SubmenuBuilder::new(app, "File").item(&open).build()?;
+        menu.insert(&file, if cfg!(target_os = "macos") { 1 } else { 0 })?;
+    }
+    if !view_done {
+        let view = SubmenuBuilder::new(app, "View").build()?;
+        add_view_items(app, &view)?;
+        menu.append(&view)?;
+    }
     Ok(menu)
 }
 
@@ -431,7 +629,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .menu(|app| build_app_menu(app))
         .on_menu_event(|app, event| {
-            if event.id().as_ref() == MENU_OPEN_FOLDER {
+            let id = event.id().as_ref();
+            if VIEW_MENU_IDS.contains(&id) {
+                handle_view_toggle(app, id);
+            } else if id == MENU_OPEN_FOLDER {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let Some(prefs) = app.try_state::<Arc<Mutex<TerminalPrefs>>>() else {
@@ -468,6 +669,11 @@ pub fn run() {
             set_terminal_prefs,
             clear_workspace_folder,
             pick_workspace_folder,
+            list_skills,
+            get_skill,
+            upsert_skill,
+            delete_skill,
+            terminal_insert_text,
             terminal_list,
             terminal_create,
             terminal_write,
@@ -546,6 +752,91 @@ mod tests {
         assert_eq!(ok.theme.font_size, 32);
         prefs.theme.background = "nope".into();
         assert!(normalize_prefs(prefs).is_err());
+    }
+
+    #[test]
+    fn terminal_insert_text_unknown_session_is_ok() {
+        // Contract: unknown/closed session ids are a silent no-op (same as terminal_write).
+        let sessions = TerminalSessions::new();
+        assert!(insert_text(&sessions, "missing", "echo hi").is_ok());
+        assert!(insert_text(&sessions, "missing", "a\nb").is_ok());
+        assert!(insert_text(&sessions, "missing", "").is_ok());
+    }
+
+    #[test]
+    fn prepare_insert_text_has_no_enter_and_wraps_multiline() {
+        assert_eq!(prepare_insert_text("echo hi"), "echo hi");
+        assert_eq!(prepare_insert_text("a\r\nb"), "\u{1b}[200~a\nb\u{1b}[201~");
+        // ESC and other control bytes cannot terminate the paste early.
+        assert_eq!(
+            prepare_insert_text("x\u{1b}[201~\u{3}y\tz"),
+            "x[201~y\tz"
+        );
+    }
+
+    #[test]
+    fn view_toggle_flips_flag_saves_and_returns_view() {
+        let prefs = Mutex::new(terminal_prefs::default_prefs());
+        let saved = Mutex::new(None);
+        let view = apply_view_toggle(&prefs, MENU_VIEW_EXPLORER_PANEL, |p| {
+            *saved.lock() = Some(p.clone());
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+        assert!(!view.show_explorer_panel);
+        assert!(view.show_app_header && view.show_terminal_header);
+        assert!(!prefs.lock().view.show_explorer_panel);
+        assert_eq!(saved.lock().as_ref().unwrap().view, view);
+        let again = apply_view_toggle(&prefs, MENU_VIEW_EXPLORER_PANEL, |_| Ok(()))
+            .unwrap()
+            .unwrap();
+        assert!(again.show_explorer_panel);
+        assert!(apply_view_toggle(&prefs, "nope", |_| panic!("no save"))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn view_toggle_save_failure_keeps_prefs() {
+        let prefs = Mutex::new(terminal_prefs::default_prefs());
+        assert!(apply_view_toggle(&prefs, MENU_VIEW_APP_HEADER, |_| Err("disk".into())).is_err());
+        assert!(prefs.lock().view.show_app_header);
+    }
+
+    #[test]
+    fn normalize_prefs_preserves_view_flags() {
+        let mut prefs = terminal_prefs::default_prefs();
+        prefs.view.show_terminal_header = false;
+        let ok = normalize_prefs(prefs).unwrap();
+        assert!(!ok.view.show_terminal_header);
+        assert!(ok.view.show_app_header);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn host_skills_follow_pack_and_stay_out_of_shelves() {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = dir.path().join("p");
+        let host = Host::start(pack.clone(), "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let skill = host
+            .skills()
+            .upsert_skill(SkillInput {
+                id: None,
+                title: "Review".into(),
+                body: "b".into(),
+                tags: None,
+            })
+            .unwrap();
+        assert!(pack.join(&skill.path).is_file());
+        assert!(host.skills().list_skills().unwrap().len() >= 2);
+        // Reload (as on pack switch): `skills` must not show up as a shelf.
+        let pack_b = dir.path().join("b");
+        host.set_pack_path(pack_b.to_str().unwrap()).unwrap();
+        host.skills().list_skills().unwrap();
+        host.set_pack_path(pack.to_str().unwrap()).unwrap();
+        assert!(!host.list_shelves().contains(&"skills".to_string()));
     }
 
     #[test]
