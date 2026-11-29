@@ -16,7 +16,9 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use store::{Store, UpsertInput};
-use tauri::{AppHandle, Manager, RunEvent, State};
+use tauri::menu::{Menu, MenuItemBuilder, MenuItemKind, SubmenuBuilder};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
 use terminal::{SessionInfo, TerminalSessions};
 use terminal_prefs::TerminalPrefs;
 use tokio::net::TcpListener;
@@ -331,9 +333,118 @@ async fn terminal_close(
     sessions.close(&id)
 }
 
+/// Menu item id for File → Open Folder….
+const MENU_OPEN_FOLDER: &str = "open-folder";
+/// Event carrying the full `TerminalPrefs` payload after prefs change.
+const PREFS_EVENT: &str = "terminal://prefs";
+
+/// Apply a dialog result: `None` (cancel) leaves prefs untouched; `Some` sets
+/// `workspace_cwd`, persists via `save`, and returns the new snapshot. On save failure
+/// the in-memory prefs are not changed.
+fn apply_picked_folder(
+    prefs: &Mutex<TerminalPrefs>,
+    picked: Option<String>,
+    save: impl FnOnce(&TerminalPrefs) -> Result<(), String>,
+) -> Result<Option<(String, TerminalPrefs)>, String> {
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+    let mut guard = prefs.lock();
+    let mut next = guard.clone();
+    next.workspace_cwd = Some(path.clone());
+    save(&next)?;
+    *guard = next.clone();
+    Ok(Some((path, next)))
+}
+
+/// Show the native folder picker without blocking the caller's thread.
+async fn pick_folder_dialog(
+    app: &AppHandle,
+    parent: Option<&WebviewWindow>,
+) -> Result<Option<String>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut dialog = app.dialog().file().set_title("Open Folder");
+    if let Some(window) = parent {
+        dialog = dialog.set_parent(window);
+    }
+    dialog.pick_folder(move |picked| {
+        let _ = tx.send(picked);
+    });
+    match rx.await.map_err(|e| format!("folder dialog closed: {e}"))? {
+        None => Ok(None),
+        Some(path) => {
+            let path = path.into_path().map_err(|e| e.to_string())?;
+            Ok(Some(path.to_string_lossy().into_owned()))
+        }
+    }
+}
+
+async fn pick_workspace_folder_impl(
+    app: &AppHandle,
+    prefs: &Mutex<TerminalPrefs>,
+    parent: Option<&WebviewWindow>,
+) -> Result<Option<String>, String> {
+    let picked = pick_folder_dialog(app, parent).await?;
+    let Some((path, snapshot)) = apply_picked_folder(prefs, picked, terminal_prefs::save_prefs)?
+    else {
+        return Ok(None);
+    };
+    let _ = app.emit(PREFS_EVENT, snapshot);
+    Ok(Some(path))
+}
+
+/// Open a native folder picker and store the choice as the terminal workspace folder.
+/// Cancel returns `None` and changes nothing.
+#[tauri::command]
+async fn pick_workspace_folder(
+    app: AppHandle,
+    window: WebviewWindow,
+    prefs: State<'_, Arc<Mutex<TerminalPrefs>>>,
+) -> Result<Option<String>, String> {
+    pick_workspace_folder_impl(&app, &prefs, Some(&window)).await
+}
+
+/// Default app menu with **Open Folder…** (`CmdOrCtrl+O`) prepended to the File submenu.
+fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::default(app)?;
+    let open = MenuItemBuilder::with_id(MENU_OPEN_FOLDER, "Open Folder…")
+        .accelerator("CmdOrCtrl+O")
+        .build(app)?;
+    for item in menu.items()? {
+        if let MenuItemKind::Submenu(sub) = item {
+            if sub.text()? == "File" {
+                sub.prepend(&open)?;
+                return Ok(menu);
+            }
+        }
+    }
+    // No File submenu in the default menu on this platform: add one.
+    let file = SubmenuBuilder::new(app, "File").item(&open).build()?;
+    menu.insert(&file, if cfg!(target_os = "macos") { 1 } else { 0 })?;
+    Ok(menu)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .menu(|app| build_app_menu(app))
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == MENU_OPEN_FOLDER {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let Some(prefs) = app.try_state::<Arc<Mutex<TerminalPrefs>>>() else {
+                        return;
+                    };
+                    let window = app.get_webview_window("main");
+                    if let Err(error) =
+                        pick_workspace_folder_impl(&app, &prefs, window.as_ref()).await
+                    {
+                        eprintln!("open folder failed: {error}");
+                    }
+                });
+            }
+        })
         .setup(|app| {
             let bind: SocketAddr = DEFAULT_HTTP_ADDR.parse()?;
             let pack = default_pack_dir()?;
@@ -355,6 +466,7 @@ pub fn run() {
             get_terminal_prefs,
             set_terminal_prefs,
             clear_workspace_folder,
+            pick_workspace_folder,
             terminal_list,
             terminal_create,
             terminal_write,
@@ -389,6 +501,38 @@ mod tests {
         assert_eq!(resolve_create_cwd(&prefs), terminal::home_dir().unwrap());
         prefs.workspace_cwd = Some("relative/dir".into());
         assert_eq!(resolve_create_cwd(&prefs), terminal::home_dir().unwrap());
+    }
+
+    #[test]
+    fn apply_picked_folder_cancel_changes_nothing() {
+        let prefs = Mutex::new(terminal_prefs::default_prefs());
+        let out = apply_picked_folder(&prefs, None, |_| panic!("must not save")).unwrap();
+        assert!(out.is_none());
+        assert!(prefs.lock().workspace_cwd.is_none());
+    }
+
+    #[test]
+    fn apply_picked_folder_sets_cwd_and_saves() {
+        let prefs = Mutex::new(terminal_prefs::default_prefs());
+        let saved = Mutex::new(None);
+        let (path, snap) = apply_picked_folder(&prefs, Some("/tmp/ws".into()), |p| {
+            *saved.lock() = Some(p.clone());
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(path, "/tmp/ws");
+        assert_eq!(snap.workspace_cwd.as_deref(), Some("/tmp/ws"));
+        assert_eq!(prefs.lock().workspace_cwd.as_deref(), Some("/tmp/ws"));
+        assert_eq!(saved.lock().as_ref().unwrap(), &snap);
+    }
+
+    #[test]
+    fn apply_picked_folder_save_failure_keeps_prefs() {
+        let prefs = Mutex::new(terminal_prefs::default_prefs());
+        let err = apply_picked_folder(&prefs, Some("/tmp/ws".into()), |_| Err("disk".into()));
+        assert!(err.is_err());
+        assert!(prefs.lock().workspace_cwd.is_none());
     }
 
     #[test]
