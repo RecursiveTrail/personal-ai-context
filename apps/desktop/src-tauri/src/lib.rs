@@ -6,6 +6,7 @@ pub mod pack;
 pub mod store;
 pub mod sync;
 pub mod terminal;
+pub mod terminal_prefs;
 pub mod watch;
 
 use pack::types::Note;
