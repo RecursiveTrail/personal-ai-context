@@ -3,7 +3,7 @@ use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, Pt
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
@@ -85,8 +85,8 @@ impl TerminalSessions {
         app: Option<AppHandle>,
         cols: u16,
         rows: u16,
+        cwd: &Path,
     ) -> Result<SessionInfo, String> {
-        let home = home_dir()?;
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -97,7 +97,7 @@ impl TerminalSessions {
             })
             .map_err(|e| format!("openpty failed: {e}"))?;
 
-        let cmd = build_command(&home);
+        let cmd = build_command(cwd);
 
         let mut child = pair
             .slave
@@ -287,12 +287,12 @@ pub fn home_dir() -> Result<PathBuf, String> {
 /// resolves the shell from `$SHELL` (if executable) or the passwd database, and starts
 /// it as a *login* shell (argv0 prefixed with `-`) so profile files run and an
 /// installed app launched from Finder/Dock gets the user's normal PATH.
-fn build_command(home: &std::path::Path) -> CommandBuilder {
+fn build_command(cwd: &Path) -> CommandBuilder {
     #[cfg(unix)]
     let mut cmd = CommandBuilder::new_default_prog();
     #[cfg(not(unix))]
     let mut cmd = CommandBuilder::new("powershell.exe");
-    cmd.cwd(home);
+    cmd.cwd(cwd);
     #[cfg(not(windows))]
     cmd.env("TERM", "xterm-256color");
     ensure_utf8_lang(&mut cmd);
@@ -321,9 +321,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn create_uses_provided_cwd() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = TerminalSessions::new();
+        let info = sessions.create(None, 80, 24, dir.path()).unwrap();
+        assert!(sessions.list().iter().any(|s| s.id == info.id));
+        sessions.close(&info.id).unwrap();
+    }
+
+    #[test]
     fn create_list_close_session() {
         let sessions = TerminalSessions::new();
-        let info = sessions.create(None, 80, 24).expect("create");
+        let info = sessions.create(None, 80, 24, &home_dir().unwrap()).expect("create");
         assert!(info.id.starts_with("term_"));
         assert_eq!(info.title, "Terminal 1");
         let list = sessions.list();
@@ -336,8 +345,8 @@ mod tests {
     #[test]
     fn second_session_gets_incremented_title() {
         let sessions = TerminalSessions::new();
-        let a = sessions.create(None, 80, 24).unwrap();
-        let b = sessions.create(None, 80, 24).unwrap();
+        let a = sessions.create(None, 80, 24, &home_dir().unwrap()).unwrap();
+        let b = sessions.create(None, 80, 24, &home_dir().unwrap()).unwrap();
         assert_eq!(a.title, "Terminal 1");
         assert_eq!(b.title, "Terminal 2");
         sessions.close(&a.id).unwrap();
@@ -355,7 +364,7 @@ mod tests {
     #[test]
     fn write_bytes_reach_shell() {
         let sessions = TerminalSessions::new();
-        let info = sessions.create(None, 80, 24).unwrap();
+        let info = sessions.create(None, 80, 24, &home_dir().unwrap()).unwrap();
         // Send a no-op line; must not error. Full echo asserts are flaky across shells.
         sessions.write(&info.id, "\n").unwrap();
         sessions.resize(&info.id, 100, 30).unwrap();
@@ -366,7 +375,7 @@ mod tests {
     fn list_orders_numerically_past_ten() {
         let sessions = TerminalSessions::new();
         let infos: Vec<_> = (0..11)
-            .map(|_| sessions.create(None, 80, 24).unwrap())
+            .map(|_| sessions.create(None, 80, 24, &home_dir().unwrap()).unwrap())
             .collect();
         let listed: Vec<_> = sessions.list().into_iter().map(|s| s.title).collect();
         let expected: Vec<_> = (1..=11).map(|i| format!("Terminal {i}")).collect();
@@ -380,7 +389,7 @@ mod tests {
     #[cfg(unix)]
     fn natural_shell_exit_removes_session() {
         let sessions = TerminalSessions::new();
-        let info = sessions.create(None, 80, 24).unwrap();
+        let info = sessions.create(None, 80, 24, &home_dir().unwrap()).unwrap();
         sessions.write(&info.id, "exit\n").unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !sessions.list().is_empty() {
@@ -395,8 +404,8 @@ mod tests {
     #[test]
     fn shutdown_kills_and_clears_all_sessions() {
         let sessions = TerminalSessions::new();
-        sessions.create(None, 80, 24).unwrap();
-        sessions.create(None, 80, 24).unwrap();
+        sessions.create(None, 80, 24, &home_dir().unwrap()).unwrap();
+        sessions.create(None, 80, 24, &home_dir().unwrap()).unwrap();
         assert_eq!(sessions.list().len(), 2);
         sessions.shutdown();
         assert!(sessions.list().is_empty());

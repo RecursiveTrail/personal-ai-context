@@ -18,6 +18,7 @@ use std::sync::Arc;
 use store::{Store, UpsertInput};
 use tauri::{AppHandle, Manager, RunEvent, State};
 use terminal::{SessionInfo, TerminalSessions};
+use terminal_prefs::TerminalPrefs;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
@@ -232,14 +233,75 @@ async fn terminal_list(
     Ok(sessions.list())
 }
 
+/// Workspace folder from prefs when it is an absolute existing directory; otherwise home.
+fn resolve_create_cwd(prefs: &TerminalPrefs) -> PathBuf {
+    if let Some(ref p) = prefs.workspace_cwd {
+        let path = PathBuf::from(p);
+        if path.is_absolute() && path.is_dir() {
+            return path;
+        }
+        eprintln!(
+            "terminal: workspace folder {} is not an absolute directory; using home",
+            path.display()
+        );
+    }
+    terminal::home_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+/// Validate the theme and normalize a blank workspace folder to `None`.
+fn normalize_prefs(prefs: TerminalPrefs) -> Result<TerminalPrefs, String> {
+    let theme = terminal_prefs::validate_theme(&prefs.theme)?;
+    let workspace_cwd = prefs
+        .workspace_cwd
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty());
+    Ok(TerminalPrefs {
+        workspace_cwd,
+        theme,
+    })
+}
+
+#[tauri::command]
+async fn get_terminal_prefs(
+    prefs: State<'_, Arc<Mutex<TerminalPrefs>>>,
+) -> Result<TerminalPrefs, String> {
+    Ok(prefs.lock().clone())
+}
+
+#[tauri::command]
+async fn set_terminal_prefs(
+    state: State<'_, Arc<Mutex<TerminalPrefs>>>,
+    prefs: TerminalPrefs,
+) -> Result<TerminalPrefs, String> {
+    let next = normalize_prefs(prefs)?;
+    let mut guard = state.lock();
+    terminal_prefs::save_prefs(&next)?;
+    *guard = next.clone();
+    Ok(next)
+}
+
+#[tauri::command]
+async fn clear_workspace_folder(
+    prefs: State<'_, Arc<Mutex<TerminalPrefs>>>,
+) -> Result<TerminalPrefs, String> {
+    let mut guard = prefs.lock();
+    let mut next = guard.clone();
+    next.workspace_cwd = None;
+    terminal_prefs::save_prefs(&next)?;
+    *guard = next.clone();
+    Ok(next)
+}
+
 #[tauri::command]
 async fn terminal_create(
     app: AppHandle,
     sessions: State<'_, Arc<TerminalSessions>>,
+    prefs: State<'_, Arc<Mutex<TerminalPrefs>>>,
     cols: u16,
     rows: u16,
 ) -> Result<SessionInfo, String> {
-    sessions.create(Some(app), cols, rows)
+    let cwd = resolve_create_cwd(&prefs.lock());
+    sessions.create(Some(app), cols, rows, &cwd)
 }
 
 #[tauri::command]
@@ -278,6 +340,7 @@ pub fn run() {
             let host = tauri::async_runtime::block_on(Host::start(pack, bind))?;
             app.manage(host);
             app.manage(Arc::new(TerminalSessions::new()));
+            app.manage(Arc::new(Mutex::new(terminal_prefs::load_prefs())));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -289,6 +352,9 @@ pub fn run() {
             upsert_note,
             delete_note,
             mcp_connect_info,
+            get_terminal_prefs,
+            set_terminal_prefs,
+            clear_workspace_folder,
             terminal_list,
             terminal_create,
             terminal_write,
@@ -311,6 +377,31 @@ pub fn run() {
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    fn resolve_create_cwd_uses_valid_workspace_else_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut prefs = terminal_prefs::default_prefs();
+        assert_eq!(resolve_create_cwd(&prefs), terminal::home_dir().unwrap());
+        prefs.workspace_cwd = Some(dir.path().display().to_string());
+        assert_eq!(resolve_create_cwd(&prefs), dir.path());
+        prefs.workspace_cwd = Some(dir.path().join("missing").display().to_string());
+        assert_eq!(resolve_create_cwd(&prefs), terminal::home_dir().unwrap());
+        prefs.workspace_cwd = Some("relative/dir".into());
+        assert_eq!(resolve_create_cwd(&prefs), terminal::home_dir().unwrap());
+    }
+
+    #[test]
+    fn normalize_prefs_validates_theme_and_blanks_cwd() {
+        let mut prefs = terminal_prefs::default_prefs();
+        prefs.workspace_cwd = Some("  ".into());
+        prefs.theme.font_size = 99;
+        let ok = normalize_prefs(prefs.clone()).unwrap();
+        assert!(ok.workspace_cwd.is_none());
+        assert_eq!(ok.theme.font_size, 32);
+        prefs.theme.background = "nope".into();
+        assert!(normalize_prefs(prefs).is_err());
+    }
 
     #[test]
     fn ensure_pack_creates_default_shelves() {
