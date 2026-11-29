@@ -159,6 +159,20 @@ button:disabled { cursor: default; opacity: 0.55; }
 .explorerTab.isActive { background: var(--surface-container); color: var(--ink); font-weight: 600; }
 .explorerBody { flex: 1; min-height: 0; overflow: auto; }
 .explorerEmpty { margin: 0; padding: 4px; font-size: 0.85rem; color: var(--outline); }
+.skillsPanel { display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; }
+.skillsToolbar { display: flex; gap: 4px; }
+.skillsToolbar input { flex: 1; min-width: 0; }
+.skillsToolbar button, .skillsActions button { border: 1px solid var(--outline-variant, var(--outline)); background: transparent; border-radius: 6px; padding: 2px 8px; font-size: inherit; }
+.skillsList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.skillsItem { display: flex; align-items: center; gap: 2px; }
+.skillsInsert { flex: 1; min-width: 0; text-align: left; border: 0; background: transparent; padding: 3px 4px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: inherit; }
+.skillsInsert:hover { background: var(--surface-container); }
+.skillsAction { flex: none; border: 0; background: transparent; color: var(--outline); font-size: 0.75rem; padding: 2px 4px; }
+.skillsAction:hover { color: var(--ink); }
+.skillsField { display: flex; flex-direction: column; gap: 2px; color: var(--outline); font-size: 0.8rem; }
+.skillsField input, .skillsField textarea { font: inherit; color: var(--ink); resize: vertical; }
+.skillsActions { display: flex; gap: 6px; }
+.skillsError { margin: 0; color: var(--danger); }
 .terminalPanes {
   position: relative;
   flex: 1;

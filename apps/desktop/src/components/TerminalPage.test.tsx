@@ -20,6 +20,7 @@ import { TerminalPage } from "./TerminalPage";
 let sessions: { id: string; title: string }[];
 let counter: number;
 let prefs: any;
+let skills: any[];
 
 const defaultTheme = {
   preset: "default",
@@ -35,6 +36,26 @@ beforeEach(() => {
   sessions = [];
   counter = 0;
   prefs = { workspaceCwd: null, theme: defaultTheme, view: defaultView };
+  skills = [
+    {
+      id: "skill_a",
+      title: "Writing guide",
+      tags: ["writing"],
+      created: "2026-11-29T00:00:00Z",
+      updated: "2026-11-29T00:00:00Z",
+      body: "Be brief.",
+      path: "skills/writing-guide.md",
+    },
+    {
+      id: "skill_b",
+      title: "Code review",
+      tags: ["dev"],
+      created: "2026-11-29T00:00:00Z",
+      updated: "2026-11-29T00:00:00Z",
+      body: "Check tests.",
+      path: "skills/code-review.md",
+    },
+  ];
   handlers.clear();
   invoke.mockReset();
   invoke.mockImplementation(async (cmd: string, args: any) => {
@@ -60,6 +81,30 @@ beforeEach(() => {
         return prefs;
       case "pick_workspace_folder":
         return "/tmp/ws";
+      case "list_skills":
+        return skills;
+      case "get_skill":
+        return skills.find((k) => k.id === args.idOrPath) ?? null;
+      case "upsert_skill": {
+        const input = args.input;
+        const existing = skills.find((k) => k.id === input.id);
+        const saved = {
+          created: "2026-11-29T00:00:00Z",
+          updated: "2026-11-29T01:00:00Z",
+          tags: [],
+          ...existing,
+          ...input,
+          id: input.id ?? `skill_${skills.length + 1}`,
+          path: existing?.path ?? `skills/${String(input.title).toLowerCase().replace(/\s+/g, "-")}.md`,
+        };
+        skills = existing ? skills.map((k) => (k.id === saved.id ? saved : k)) : [...skills, saved];
+        return saved;
+      }
+      case "delete_skill":
+        skills = skills.filter((k) => k.id !== args.idOrPath);
+        return true;
+      case "terminal_insert_text":
+        return undefined;
       default:
         return undefined;
     }
@@ -281,5 +326,114 @@ describe("TerminalPage", () => {
 
     fireEvent.click(skillsTab);
     expect(screen.queryByText(/file browsing is coming soon/i)).toBeNull();
+  });
+
+  describe("Skills panel", () => {
+    const insertCalls = () => invoke.mock.calls.filter(([cmd]) => cmd === "terminal_insert_text");
+
+    it("lists and filters skills", async () => {
+      render(<TerminalPage visible />);
+      expect(await screen.findByRole("button", { name: "Writing guide" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Code review" })).toBeTruthy();
+
+      fireEvent.change(screen.getByLabelText("Filter skills"), { target: { value: "dev" } });
+      expect(screen.queryByRole("button", { name: "Writing guide" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Code review" })).toBeTruthy();
+
+      fireEvent.change(screen.getByLabelText("Filter skills"), { target: { value: "zzz" } });
+      expect(screen.getByText("No matching skills.")).toBeTruthy();
+    });
+
+    it("creates a skill through upsert_skill and refreshes the list", async () => {
+      render(<TerminalPage visible />);
+      fireEvent.click(await screen.findByRole("button", { name: "New skill" }));
+      fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Plan first" } });
+      fireEvent.change(screen.getByLabelText("Tags"), { target: { value: "plan, dev ," } });
+      fireEvent.change(screen.getByLabelText("Body"), { target: { value: "Write a plan." } });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+      expect(await screen.findByRole("button", { name: "Plan first" })).toBeTruthy();
+      expect(invoke).toHaveBeenCalledWith("upsert_skill", {
+        input: { title: "Plan first", body: "Write a plan.", tags: ["plan", "dev"] },
+      });
+    });
+
+    it("requires a title before saving", async () => {
+      render(<TerminalPage visible />);
+      fireEvent.click(await screen.findByRole("button", { name: "New skill" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect((await screen.findByRole("alert")).textContent).toContain("Title is required");
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === "upsert_skill")).toHaveLength(0);
+    });
+
+    it("reads a skill with get_skill and updates it by id", async () => {
+      render(<TerminalPage visible />);
+      fireEvent.click(await screen.findByRole("button", { name: "Edit Writing guide" }));
+      const body = (await screen.findByLabelText("Body")) as HTMLTextAreaElement;
+      expect(invoke).toHaveBeenCalledWith("get_skill", { idOrPath: "skill_a" });
+      expect(body.value).toBe("Be brief.");
+      expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Writing guide");
+      expect((screen.getByLabelText("Tags") as HTMLInputElement).value).toBe("writing");
+
+      fireEvent.change(body, { target: { value: "Be very brief." } });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByRole("button", { name: "Writing guide" });
+      expect(invoke).toHaveBeenCalledWith("upsert_skill", {
+        input: { id: "skill_a", title: "Writing guide", body: "Be very brief.", tags: ["writing"] },
+      });
+      expect(skills.find((k) => k.id === "skill_a").body).toBe("Be very brief.");
+    });
+
+    it("deletes a skill after confirmation", async () => {
+      render(<TerminalPage visible />);
+      fireEvent.click(await screen.findByRole("button", { name: "Delete Code review" }));
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === "delete_skill")).toHaveLength(0);
+      fireEvent.click(screen.getByRole("button", { name: "Confirm delete Code review" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Code review" })).toBeNull());
+      expect(invoke).toHaveBeenCalledWith("delete_skill", { idOrPath: "skill_b" });
+      expect(screen.getByRole("button", { name: "Writing guide" })).toBeTruthy();
+    });
+
+    it("inserts /skill <slug> into the active session", async () => {
+      render(<TerminalPage visible />);
+      await screen.findByRole("tab", { name: "Terminal 1" });
+      fireEvent.click(await screen.findByRole("button", { name: "Code review" }));
+      await waitFor(() => expect(insertCalls()).toHaveLength(1));
+      expect(insertCalls()[0][1]).toEqual({ id: "term_1", text: "/skill code-review\n" });
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("targets the currently active tab", async () => {
+      render(<TerminalPage visible />);
+      await screen.findByRole("tab", { name: "Terminal 1" });
+      fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+      await screen.findByRole("tab", { name: "Terminal 2" });
+      fireEvent.click(await screen.findByRole("button", { name: "Writing guide" }));
+      await waitFor(() => expect(insertCalls()).toHaveLength(1));
+      expect(insertCalls()[0][1]).toEqual({ id: "term_2", text: "/skill writing-guide\n" });
+    });
+
+    it("shows an inline error and does not insert when there is no active session", async () => {
+      render(<TerminalPage visible />);
+      await screen.findByRole("tab", { name: "Terminal 1" });
+      fireEvent.click(screen.getByRole("button", { name: "Close Terminal 1" }));
+      await screen.findByText("No sessions");
+
+      fireEvent.click(await screen.findByRole("button", { name: "Code review" }));
+      expect((await screen.findByRole("alert")).textContent).toContain("No active terminal session");
+      expect(insertCalls()).toHaveLength(0);
+    });
+
+    it("shows an inline error when insertion fails", async () => {
+      const base = invoke.getMockImplementation()!;
+      invoke.mockImplementation(async (cmd: string, args: any) => {
+        if (cmd === "terminal_insert_text") throw new Error("write failed");
+        return base(cmd, args);
+      });
+      render(<TerminalPage visible />);
+      await screen.findByRole("tab", { name: "Terminal 1" });
+      fireEvent.click(await screen.findByRole("button", { name: "Code review" }));
+      expect((await screen.findByRole("alert")).textContent).toContain("write failed");
+    });
   });
 });

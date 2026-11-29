@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listenTerminalExit, listenTerminalPrefs, listenTerminalViewPrefs } from "../lib/terminalEvents";
 import { FilesPanelPlaceholder } from "./FilesPanelPlaceholder";
+import { SkillsPanel } from "./SkillsPanel";
 import { XtermPane } from "./XtermPane";
 import { TerminalThemePanel } from "./TerminalThemePanel";
 import { DEFAULT_THEME } from "../lib/terminalTheme";
@@ -10,6 +11,7 @@ import {
   setTerminalPrefs,
   terminalClose,
   terminalCreate,
+  terminalInsertText,
   terminalList,
   type TerminalPrefs,
   type TerminalTheme,
@@ -292,7 +294,10 @@ export function TerminalPage({ visible }: TerminalPageProps) {
             </div>
             <div className="explorerBody">
               {explorerTab === "skills" ? (
-                <p className="explorerEmpty">Skills</p>
+                <SkillsPanel
+                  activeSessionId={activeId}
+                  onInsert={(text) => (activeId ? terminalInsertText(activeId, text) : Promise.resolve())}
+                />
               ) : (
                 <FilesPanelPlaceholder />
               )}
