@@ -3,6 +3,7 @@ pub mod http;
 pub mod mcp;
 pub mod mcp_connect;
 pub mod pack;
+pub mod skills;
 pub mod store;
 pub mod sync;
 pub mod terminal;
