@@ -11,6 +11,8 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ### Added
 
+- Chit Terminal: minimal app and terminal headers (no brand block), a right-side Explorer panel with **Skills** and a placeholder **Files** tab, and **View → Show App Header / Show Terminal Header / Show Explorer Panel** toggles saved in `~/.personal-os/chit-terminal.json`.
+- Chit skills: Markdown skills live in `<pack>/skills/` (seeded with `writing-skills-guideline.md`) and can be created, edited, searched, and deleted from the Skills tab. Clicking a skill inserts `/skill <slug>` into the active terminal tab.
 - Chit: capture-aligned navigation with Home at `#/` and a full-page **Connect MCP** route at `#/connect`, where Cursor `mcpServers` JSON uses resolved `personal-os-mcp` and pack paths; the full-window desk remains on Home, and MCP writes apply immediately with the approval queue removed.
 
 ## [0.1.3] - 2026-11-29

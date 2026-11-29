@@ -56,7 +56,18 @@ Terminal workspace and theme:
 - **File → Open Folder…** (`⌘O` on macOS, `Ctrl+O` on Windows/Linux) picks a workspace folder for **new** terminal tabs; existing sessions keep their working directory. When no workspace is set (or the saved path is missing), new tabs start in the user home directory.
 - **Clear workspace** on the Terminal status strip clears the saved folder so new tabs start in user home again (the strip shows the active workspace path, or `Home` when unset).
 - **Theme** on the Terminal status strip toggles a panel with presets (**Default**, **Solarized Dark**, **Monokai**; manual edits switch to **Custom**), font family, font size (`10`–`32`), and foreground, background, and cursor colors, applied live to all open tabs.
-- Terminal preferences (workspace folder and theme) persist at `~/.personal-os/chit-terminal.json` (`%USERPROFILE%\.personal-os\chit-terminal.json` on Windows), outside the Personal OS pack.
+- Terminal preferences (workspace folder, theme, and view toggles) persist at `~/.personal-os/chit-terminal.json` (`%USERPROFILE%\.personal-os\chit-terminal.json` on Windows), outside the Personal OS pack.
+
+Minimal chrome and View menu:
+
+- The app header is a compact nav only (Home, Connect MCP, Terminal); the brand block and tagline are gone. The Terminal route uses a compact single-row strip for tabs, the active workspace/cwd, and actions (Theme, Clear workspace).
+- **View** menu checkboxes **Show App Header**, **Show Terminal Header**, and **Show Explorer Panel** toggle each region live. Their state is saved under `view` (`showAppHeader`, `showTerminalHeader`, `showExplorerPanel`) in `chit-terminal.json` and stays in sync with the menu through the `terminal://view-prefs` event.
+
+Explorer and skills:
+
+- The Terminal route has a fixed-width Explorer panel on the right with two tabs: **Skills** and **Files**. **Files** is a placeholder for a future file viewer.
+- **Skills** lists, searches (title, slug, tags), creates, edits, and deletes skills. Skills are Markdown files at `<pack>/skills/<slug>.md` (so they follow the pack path and travel with the pack folder) with `title`, `tags`, `created`, and `updated` frontmatter and the skill guidance as the body. The folder is created on first use with a seed `writing-skills-guideline.md`. Creating a skill whose slug is taken appends a numeric suffix. Unparseable skill files are skipped and the rest still list. `skills/` is not a shelf; its files are not notes and are not served over MCP or HTTP.
+- Clicking a skill inserts `/skill <slug>` plus a newline into the active terminal tab through the same path as typed input (via bracketed paste, so it lands at the prompt and you press Enter to run it). With no active terminal tab, the panel shows an inline error and inserts nothing.
 
 Desk edits and MCP writes both land in the pack immediately. A leftover `_meta/pending/` directory from older builds is ignored; the note scanner skips `_meta/`.
 

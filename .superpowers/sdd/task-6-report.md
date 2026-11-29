@@ -1,50 +1,18 @@
-# Task 6 report — Docs: README, MCP API, changelog
+# Task 6 report: Docs + final verification (minimal terminal, explorer, skills)
 
-**Status:** DONE_WITH_CONCERNS
-
-**Commit:** `04f3ec0` Document immediate MCP writes and Chit hash navigation.
+Status: DONE_WITH_CONCERNS (no manual Tauri smoke; no GUI runtime in this session).
 
 ## Changes
-
-- `apps/desktop/README.md`: dropped four-region / pending-approval desk; documented capture-aligned topbar, `#/` Home (three columns) and `#/connect` Connect MCP; MCP `upsert_note` / `delete_note` apply immediately and return the saved note / `{ ok }`; no `list_pending`; leftover `_meta/pending/` ignored.
-- `docs/mcp-and-api.md` desktop companion: removed pending-queue paragraphs, `list_pending` row, and `{ pending: true }` shapes; documented immediate write return shapes (saved `Note`; `{ "ok": true|false }`; empty `idOrPath` error `{"error":"idOrPath must not be empty"}`); noted leftover `_meta/pending/` is ignored.
-- `CHANGELOG.md` Unreleased: added the required nav + immediate-writes bullet; rewrote contradictory Unreleased items that still described a collapsed Connect panel, `list_pending`, and desk Approve.
-
-Did not edit `AGENTS.md` or `docs/agent-kb/`.
+- `apps/desktop/README.md`: documented minimal app/terminal headers, View menu toggles (`Show App Header`, `Show Terminal Header`, `Show Explorer Panel`) and `view` prefs in `chit-terminal.json` with the `terminal://view-prefs` sync event, the Explorer panel (`Skills` live, `Files` placeholder), `<pack>/skills/<slug>.md` storage (frontmatter, seed `writing-skills-guideline.md`, slug-collision suffix, corrupt files skipped, not a shelf / not served over MCP/HTTP), and `/skill <slug>` insertion behavior (bracketed paste, user presses Enter; inline error with no active tab).
+- `CHANGELOG.md` (`[Unreleased]` → Added): two bullets (minimal UI + View toggles + Explorer; pack skills + insertion).
 
 ## Verification
-
-- Re-read the three files against the Task 6 brief checklist (hash routes, three-column desk, immediate return shapes, no `list_pending`, leftover `_meta/pending/` note).
-- `rg` on the three files: remaining “pending” mentions are only leftover-`_meta/pending/` ignore notes and “there is no `list_pending`”.
-- `git diff --check --cached`: passed.
-- Commit scope: exactly `apps/desktop/README.md`, `docs/mcp-and-api.md`, `CHANGELOG.md` (3 files, +34 / −43). Working tree clean.
-
-## Self-review
-
-- Matches Task 1 return shapes: upsert → saved note object; delete → `{ "ok": true }` / `{ "ok": false }`; no `list_pending`.
-- Hash routes documented as `#/` / `#/connect` (HashRouter); Connect is a full page, not a header `<details>`.
-- Approve/reject instructions removed from README and mcp-and-api.
+- `npm test -w @personal-os/desktop`: 5 files, 52/52 pass.
+- `npm run build -w @personal-os/desktop`: succeeds (only the existing chunk-size warning).
+- `CARGO_TARGET_DIR=$TMPDIR/personal-os-desktop-target cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml`: 82 passed, 0 failed.
 
 ## Concerns
-
-- `apps/capture/README.md` still says HTTP sync does **not** enter Chit’s MCP approval queue (queue is gone). Out of this task’s file list.
-- `docs/architecture.md` still describes the window as a “status host” (pre-desk). Out of this task’s file list.
-
-## Proposed `AGENTS.md` / `docs/agent-kb/` updates (do not apply until yes)
-
-1. `AGENTS.md` repo map — `apps/desktop`: change “desk + MCP approval” to desk, `#/` / `#/connect`, and immediate MCP writes (no approval queue).
-2. `docs/agent-kb/overview.md` Components table — Chit row: drop “MCP write approval” and “Connect MCP panel”; say write-capable MCP and full-page Connect MCP (`#/connect`).
-3. `docs/agent-kb/workflows.md` Capture ↔ Chit sync:
-   - Step 4: MCP `upsert_note` / `delete_note` write the pack immediately (no `_meta/pending/` / desk Approve).
-   - Step 6: “Connect MCP panel” → Connect MCP page (`#/connect`).
-
-## Final-review fixes
-
-**Status:** DONE
-
-- `apps/capture/README.md`: removed the obsolete MCP approval-queue reference while retaining immediate on-disk sync behavior.
-- `CHANGELOG.md`: merged the overlapping Chit navigation and Connect MCP entries into one accurate Unreleased bullet covering `#/`, `#/connect`, the full-page Connect view, immediate MCP writes, and approval removal.
-- `apps/desktop/src/components/Desk.tsx`: preserved the `Note not found` error instead of immediately clearing it.
-- `npm test -w @personal-os/desktop`: passed (2 test files, 11 tests).
-- IDE diagnostics for `Desk.tsx`: no linter errors.
-- `git diff --check`: passed.
+- Manual smoke (Open Folder cwd, View toggles, create/insert skill, Files placeholder) not run; relies on automated tests.
+- This file overwrote a tracked `task-6-report.md` from an earlier plan (same as prior tasks did).
+- Unrelated dirty files (`package-lock.json`, `task-1-report.md`, `task-5-report.md`) left unstaged/untouched.
+- Doc hygiene: not edited `AGENTS.md` / `docs/agent-kb/`; ask user whether to update (AGENTS.md desktop map for explorer/skills; agent-kb terminal workflow notes on `<pack>/skills`).
