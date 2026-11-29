@@ -156,6 +156,10 @@ button:disabled { cursor: default; opacity: 0.55; }
   border-radius: 6px;
   background: var(--surface);
 }
+.terminalStrip { display: flex; align-items: center; gap: 8px; flex: none; font-size: 0.85rem; }
+.terminalCwd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--outline); }
+.terminalStripBtn { border: 1px solid var(--outline-variant, var(--outline)); background: transparent; border-radius: 6px; padding: 2px 10px; font-size: inherit; }
+.terminalThemePanel { flex: none; min-height: 24px; border: 1px solid var(--outline-variant, var(--outline)); border-radius: 8px; padding: 8px; }
 .terminalStatus { flex: none; min-height: 1.4em; margin: 0; font-size: 0.85rem; color: var(--outline); }
 .terminalStatus.error { color: var(--danger); }
 .terminalBody { flex: 1; min-height: 0; display: flex; }

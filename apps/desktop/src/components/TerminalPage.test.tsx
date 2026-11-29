@@ -19,10 +19,21 @@ import { TerminalPage } from "./TerminalPage";
 
 let sessions: { id: string; title: string }[];
 let counter: number;
+let prefs: any;
+
+const defaultTheme = {
+  preset: "default",
+  fontFamily: "monospace",
+  fontSize: 14,
+  foreground: "#f5f0eb",
+  background: "#1e1b19",
+  cursor: "#f5f0eb",
+};
 
 beforeEach(() => {
   sessions = [];
   counter = 0;
+  prefs = { workspaceCwd: null, theme: defaultTheme };
   handlers.clear();
   invoke.mockReset();
   invoke.mockImplementation(async (cmd: string, args: any) => {
@@ -38,6 +49,16 @@ beforeEach(() => {
       case "terminal_close":
         sessions = sessions.filter((s) => s.id !== args.id);
         return undefined;
+      case "get_terminal_prefs":
+        return prefs;
+      case "clear_workspace_folder":
+        prefs = { ...prefs, workspaceCwd: null };
+        return prefs;
+      case "set_terminal_prefs":
+        prefs = args.prefs;
+        return prefs;
+      case "pick_workspace_folder":
+        return "/tmp/ws";
       default:
         return undefined;
     }
@@ -151,5 +172,40 @@ describe("TerminalPage", () => {
     act(() => handlers.get("terminal://exit")!({ payload: { id: "term_1", code: null } }));
     expect(screen.getByText("No sessions")).toBeTruthy();
     expect(screen.queryByText("Session exited")).toBeNull();
+  });
+
+  it("shows Home, then the workspace path after prefs load", async () => {
+    const { unmount } = render(<TerminalPage visible />);
+    expect((await screen.findByTestId("terminal-cwd")).textContent).toBe("Home");
+    expect(screen.queryByRole("button", { name: "Clear workspace" })).toBeNull();
+    unmount();
+
+    prefs = { workspaceCwd: "/Users/me/proj", theme: defaultTheme };
+    render(<TerminalPage visible />);
+    await waitFor(() =>
+      expect(screen.getByTestId("terminal-cwd").textContent).toBe("/Users/me/proj"),
+    );
+    expect(screen.getByRole("button", { name: "Clear workspace" })).toBeTruthy();
+  });
+
+  it("updates the path from terminal://prefs events", async () => {
+    render(<TerminalPage visible />);
+    await waitFor(() => expect(handlers.has("terminal://prefs")).toBe(true));
+    act(() =>
+      handlers.get("terminal://prefs")!({
+        payload: { workspaceCwd: "/tmp/ws", theme: defaultTheme },
+      }),
+    );
+    await waitFor(() => expect(screen.getByTestId("terminal-cwd").textContent).toBe("/tmp/ws"));
+  });
+
+  it("Clear workspace calls clear_workspace_folder and shows Home", async () => {
+    prefs = { workspaceCwd: "/Users/me/proj", theme: defaultTheme };
+    render(<TerminalPage visible />);
+    const clear = await screen.findByRole("button", { name: "Clear workspace" });
+    fireEvent.click(clear);
+    await waitFor(() => expect(screen.getByTestId("terminal-cwd").textContent).toBe("Home"));
+    expect(invoke).toHaveBeenCalledWith("clear_workspace_folder");
+    expect(screen.queryByRole("button", { name: "Clear workspace" })).toBeNull();
   });
 });

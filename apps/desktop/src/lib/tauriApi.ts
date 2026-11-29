@@ -52,3 +52,27 @@ export const terminalResize = (id: string, cols: number, rows: number) =>
   invoke<void>("terminal_resize", { id, cols, rows });
 
 export const terminalClose = (id: string) => invoke<void>("terminal_close", { id });
+
+export type TerminalTheme = {
+  preset: string;
+  fontFamily: string;
+  fontSize: number;
+  foreground: string;
+  background: string;
+  cursor: string;
+};
+
+export type TerminalPrefs = {
+  workspaceCwd: string | null;
+  theme: TerminalTheme;
+};
+
+export const getTerminalPrefs = () => invoke<TerminalPrefs>("get_terminal_prefs");
+
+export const setTerminalPrefs = (prefs: TerminalPrefs) =>
+  invoke<TerminalPrefs>("set_terminal_prefs", { prefs });
+
+/** Resolves to the picked path, or null if the dialog was cancelled. */
+export const pickWorkspaceFolder = () => invoke<string | null>("pick_workspace_folder");
+
+export const clearWorkspaceFolder = () => invoke<TerminalPrefs>("clear_workspace_folder");

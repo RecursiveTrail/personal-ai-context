@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { listenTerminalExit } from "../lib/terminalEvents";
+import { listenTerminalExit, listenTerminalPrefs } from "../lib/terminalEvents";
 import { XtermPane } from "./XtermPane";
 import {
+  clearWorkspaceFolder,
+  getTerminalPrefs,
   terminalClose,
   terminalCreate,
   terminalList,
+  type TerminalPrefs,
   type TerminalSessionInfo,
 } from "../lib/tauriApi";
 
@@ -20,6 +23,8 @@ export function TerminalPage({ visible }: TerminalPageProps) {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [status, setStatus] = useState<Status>(null);
   const [ready, setReady] = useState(false);
+  const [prefs, setPrefs] = useState<TerminalPrefs | null>(null);
+  const [themeOpen, setThemeOpen] = useState(false);
   const tabIds = useRef<Set<string>>(new Set());
   const tabsRef = useRef<TerminalSessionInfo[]>([]);
   const initStarted = useRef(false);
@@ -61,6 +66,9 @@ export function TerminalPage({ visible }: TerminalPageProps) {
   useEffect(() => {
     if (!visible || initStarted.current) return;
     initStarted.current = true;
+    void getTerminalPrefs()
+      .then(setPrefs)
+      .catch((e) => setStatus({ kind: "error", text: errorText(e) }));
     void (async () => {
       try {
         const existing = await terminalList();
@@ -97,6 +105,29 @@ export function TerminalPage({ visible }: TerminalPageProps) {
       unlisten?.();
     };
   }, [removeTab]);
+
+  // Prefs changes pushed from the backend (e.g. File → Open Folder…).
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void listenTerminalPrefs(setPrefs).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const clearWorkspace = async () => {
+    try {
+      // Use the returned prefs: the backend may not emit an event on clear.
+      setPrefs(await clearWorkspaceFolder());
+    } catch (e) {
+      setStatus({ kind: "error", text: errorText(e) });
+    }
+  };
 
   const close = async (id: string) => {
     removeTab(id);
@@ -142,6 +173,25 @@ export function TerminalPage({ visible }: TerminalPageProps) {
           </button>
         )}
       </div>
+      <div className="terminalStrip">
+        <span className="terminalCwd" data-testid="terminal-cwd" title={prefs?.workspaceCwd ?? undefined}>
+          {prefs?.workspaceCwd ?? "Home"}
+        </span>
+        {prefs?.workspaceCwd && (
+          <button type="button" className="terminalStripBtn" onClick={() => void clearWorkspace()}>
+            Clear workspace
+          </button>
+        )}
+        <button
+          type="button"
+          className="terminalStripBtn"
+          aria-expanded={themeOpen}
+          onClick={() => setThemeOpen((o) => !o)}
+        >
+          Theme
+        </button>
+      </div>
+      {themeOpen && <div className="terminalThemePanel" role="region" aria-label="Theme" />}
       <p
         className={status?.kind === "error" ? "terminalStatus error" : "terminalStatus"}
         role={status?.kind === "error" ? "alert" : "status"}

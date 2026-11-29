@@ -61,6 +61,23 @@ beforeEach(() => {
         return [];
       case "terminal_create":
         return { id: "term_abc", title: "Terminal 1" };
+      case "get_terminal_prefs":
+      case "clear_workspace_folder":
+        return {
+          workspaceCwd: null,
+          theme: {
+            preset: "default",
+            fontFamily: "monospace",
+            fontSize: 14,
+            foreground: "#f5f0eb",
+            background: "#1e1b19",
+            cursor: "#f5f0eb",
+          },
+        };
+      case "set_terminal_prefs":
+        return args.prefs;
+      case "pick_workspace_folder":
+        return "/tmp/ws";
       case "terminal_write":
       case "terminal_resize":
       case "terminal_close":
