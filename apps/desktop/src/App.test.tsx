@@ -4,12 +4,40 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const invoke = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
+const listen = vi.fn(async (_event: string, _cb: (e: { payload: unknown }) => void) => () => {});
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async () => () => {}),
+  listen: (event: string, cb: (e: { payload: unknown }) => void) => listen(event, cb),
 }));
 
 import { App } from "./App";
-import type { Note } from "./lib/tauriApi";
+import { listenTerminalViewPrefs } from "./lib/terminalEvents";
+import {
+  deleteSkill,
+  getSkill,
+  listSkills,
+  terminalInsertText,
+  upsertSkill,
+  type Note,
+  type Skill,
+  type ViewPrefs,
+} from "./lib/tauriApi";
+
+const skill = (over: Partial<Skill> = {}): Skill => ({
+  id: "skill_1",
+  title: "Code review",
+  tags: ["review"],
+  created: "2026-01-01T00:00:00Z",
+  updated: "2026-01-01T00:00:00Z",
+  body: "Review carefully.",
+  path: "skills/code-review.md",
+  ...over,
+});
+
+const defaultView: ViewPrefs = {
+  showAppHeader: true,
+  showTerminalHeader: true,
+  showExplorerPanel: true,
+};
 
 const note = (over: Partial<Note>): Note => ({
   id: "n1",
@@ -32,9 +60,12 @@ function renderApp(initialPath = "/") {
 }
 
 let notes: Note[];
+let skills: Skill[];
 
 beforeEach(() => {
   notes = [note({}), note({ id: "n2", title: "Goals 2026", shelf: "goals", path: "goals/g.md" })];
+  skills = [skill()];
+  listen.mockClear();
   invoke.mockReset();
   invoke.mockImplementation(async (cmd: string, args: any) => {
     switch (cmd) {
@@ -73,6 +104,7 @@ beforeEach(() => {
             background: "#1e1b19",
             cursor: "#f5f0eb",
           },
+          view: defaultView,
         };
       case "set_terminal_prefs":
         return args.prefs;
@@ -81,7 +113,20 @@ beforeEach(() => {
       case "terminal_write":
       case "terminal_resize":
       case "terminal_close":
+      case "terminal_insert_text":
         return undefined;
+      case "list_skills":
+        return skills;
+      case "get_skill":
+        return skills.find((k) => k.id === args.idOrPath || k.path === args.idOrPath) ?? null;
+      case "upsert_skill": {
+        const saved = skill({ ...args.input, id: args.input.id ?? "skill_2", path: "skills/x.md" });
+        skills = [...skills.filter((k) => k.id !== saved.id), saved];
+        return saved;
+      }
+      case "delete_skill":
+        skills = skills.filter((k) => k.id !== args.idOrPath);
+        return true;
       default:
         throw new Error(`unexpected ${cmd}`);
     }
@@ -205,5 +250,40 @@ describe("desk", () => {
     renderApp("/connect");
     fireEvent.click(screen.getByRole("button", { name: "Home" }));
     expect(await screen.findByText("Morning routine")).toBeTruthy();
+  });
+});
+
+describe("skills and view prefs bindings", () => {
+  it("invokes the skills commands with the expected arguments", async () => {
+    expect(await listSkills()).toEqual([skill()]);
+    expect(invoke).toHaveBeenCalledWith("list_skills");
+
+    expect((await getSkill("skill_1"))?.title).toBe("Code review");
+    expect(invoke).toHaveBeenCalledWith("get_skill", { idOrPath: "skill_1" });
+    expect(await getSkill("missing")).toBeNull();
+
+    const saved = await upsertSkill({ title: "New", body: "b", tags: ["t"] });
+    expect(saved.id).toBe("skill_2");
+    expect(invoke).toHaveBeenCalledWith("upsert_skill", {
+      input: { title: "New", body: "b", tags: ["t"] },
+    });
+
+    expect(await deleteSkill("skill_2")).toBe(true);
+    expect(invoke).toHaveBeenCalledWith("delete_skill", { idOrPath: "skill_2" });
+  });
+
+  it("invokes terminal_insert_text with id and text", async () => {
+    await terminalInsertText("term_abc", "echo hi");
+    expect(invoke).toHaveBeenCalledWith("terminal_insert_text", { id: "term_abc", text: "echo hi" });
+  });
+
+  it("listens on terminal://view-prefs and forwards the payload", async () => {
+    const cb = vi.fn();
+    await listenTerminalViewPrefs(cb);
+    expect(listen).toHaveBeenCalledWith("terminal://view-prefs", expect.any(Function));
+    const handler = listen.mock.calls.find(([name]) => name === "terminal://view-prefs")![1];
+    const next = { ...defaultView, showExplorerPanel: false };
+    handler({ payload: next });
+    expect(cb).toHaveBeenCalledWith(next);
   });
 });

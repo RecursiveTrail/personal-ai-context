@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import type { TerminalPrefs } from "./tauriApi";
+import type { TerminalPrefs, ViewPrefs } from "./tauriApi";
 
 export type TerminalDataEvent = { id: string; data: string };
 export type TerminalExitEvent = { id: string; code?: number | null };
@@ -12,3 +12,6 @@ export const listenTerminalExit = (cb: (e: TerminalExitEvent) => void) =>
 
 export const listenTerminalPrefs = (cb: (prefs: TerminalPrefs) => void) =>
   listen<TerminalPrefs>("terminal://prefs", (event) => cb(event.payload));
+
+export const listenTerminalViewPrefs = (cb: (view: ViewPrefs) => void) =>
+  listen<ViewPrefs>("terminal://view-prefs", (event) => cb(event.payload));

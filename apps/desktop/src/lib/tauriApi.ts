@@ -53,6 +53,10 @@ export const terminalResize = (id: string, cols: number, rows: number) =>
 
 export const terminalClose = (id: string) => invoke<void>("terminal_close", { id });
 
+/** Inserts text into the session's input without pressing Enter. Unknown session ids are a no-op. */
+export const terminalInsertText = (id: string, text: string) =>
+  invoke<void>("terminal_insert_text", { id, text });
+
 export type TerminalTheme = {
   preset: string;
   fontFamily: string;
@@ -62,9 +66,16 @@ export type TerminalTheme = {
   cursor: string;
 };
 
+export type ViewPrefs = {
+  showAppHeader: boolean;
+  showTerminalHeader: boolean;
+  showExplorerPanel: boolean;
+};
+
 export type TerminalPrefs = {
   workspaceCwd: string | null;
   theme: TerminalTheme;
+  view: ViewPrefs;
 };
 
 export const getTerminalPrefs = () => invoke<TerminalPrefs>("get_terminal_prefs");
@@ -76,3 +87,28 @@ export const setTerminalPrefs = (prefs: TerminalPrefs) =>
 export const pickWorkspaceFolder = () => invoke<string | null>("pick_workspace_folder");
 
 export const clearWorkspaceFolder = () => invoke<TerminalPrefs>("clear_workspace_folder");
+
+export type Skill = {
+  id: string;
+  title: string;
+  tags: string[];
+  created: string;
+  updated: string;
+  body: string;
+  path: string;
+};
+
+export type SkillInput = {
+  id?: string;
+  title: string;
+  body: string;
+  tags?: string[];
+};
+
+export const listSkills = () => invoke<Skill[]>("list_skills");
+
+export const getSkill = (idOrPath: string) => invoke<Skill | null>("get_skill", { idOrPath });
+
+export const upsertSkill = (input: SkillInput) => invoke<Skill>("upsert_skill", { input });
+
+export const deleteSkill = (idOrPath: string) => invoke<boolean>("delete_skill", { idOrPath });
