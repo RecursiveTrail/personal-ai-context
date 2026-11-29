@@ -43,13 +43,20 @@ Hash routes and a capture-aligned topbar:
 
 - **Home** (`#/`) — full-window three-column desk.
 - **Connect MCP** (`#/connect`) — full page with copyable Cursor `mcpServers` JSON for this install.
-- **Terminal** (`#/terminal`) — multi-tab interactive shell (user home cwd). Sessions survive navigating to Home / Connect MCP; quitting Chit ends them. Same trust model as a local terminal (no command sandbox).
+- **Terminal** (`#/terminal`) — multi-tab interactive shell (defaults to user home cwd, or the selected workspace folder for new tabs). Sessions survive navigating to Home / Connect MCP; quitting Chit ends them. Same trust model as a local terminal (no command sandbox).
 
 Home has three columns:
 
 - **Shelves.** “All notes” plus one entry per shelf.
 - **Notes.** Titles in the selected shelf, and **New note**.
 - **Editor.** Title, shelf, comma-separated tags, and Markdown body. **Save** writes the pack immediately. **Delete** asks for confirmation, then removes the note immediately. An empty title or shelf cannot be saved.
+
+Terminal workspace and theme:
+
+- **File → Open Folder…** (`⌘O` on macOS, `Ctrl+O` on Windows/Linux) picks a workspace folder for **new** terminal tabs; existing sessions keep their working directory. When no workspace is set (or the saved path is missing), new tabs start in the user home directory.
+- **Clear workspace** on the Terminal status strip clears the saved folder so new tabs start in user home again (the strip shows the active workspace path, or `Home` when unset).
+- **Theme** on the Terminal status strip toggles a panel with presets (**Default**, **Solarized Dark**, **Monokai**; manual edits switch to **Custom**), font family, font size (`10`–`32`), and foreground, background, and cursor colors, applied live to all open tabs.
+- Terminal preferences (workspace folder and theme) persist at `~/.personal-os/chit-terminal.json` (`%USERPROFILE%\.personal-os\chit-terminal.json` on Windows), outside the Personal OS pack.
 
 Desk edits and MCP writes both land in the pack immediately. A leftover `_meta/pending/` directory from older builds is ignored; the note scanner skips `_meta/`.
 
