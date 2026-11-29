@@ -123,6 +123,19 @@ impl TerminalSessions {
                 return Err(format!("pty writer: {e}"));
             }
         };
+        let mut writer = writer;
+        #[cfg(not(windows))]
+        {
+            // Some login-shell flows can end up at $HOME. Force the requested
+            // working directory for each new session.
+            let bootstrap = format!("cd '{}'\n", shell_single_quoted(cwd));
+            if writer.write_all(bootstrap.as_bytes()).is_err() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("pty bootstrap write failed".into());
+            }
+            let _ = writer.flush();
+        }
         let killer = child.clone_killer();
 
         let id = format!("term_{}", &Uuid::new_v4().simple().to_string()[..12]);
@@ -308,6 +321,11 @@ fn ensure_utf8_lang(cmd: &mut CommandBuilder) {
     }
 }
 
+#[cfg(not(windows))]
+fn shell_single_quoted(path: &Path) -> String {
+    path.to_string_lossy().replace('\'', "'\\''")
+}
+
 fn default_utf8_lang() -> &'static str {
     if cfg!(target_os = "macos") {
         "en_US.UTF-8"
@@ -319,6 +337,7 @@ fn default_utf8_lang() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn create_uses_provided_cwd() {
@@ -327,6 +346,27 @@ mod tests {
         let info = sessions.create(None, 80, 24, dir.path()).unwrap();
         assert!(sessions.list().iter().any(|s| s.id == info.id));
         sessions.close(&info.id).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn new_session_runs_in_requested_cwd() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join(".cwd-check");
+        let sessions = TerminalSessions::new();
+        let info = sessions.create(None, 80, 24, dir.path()).unwrap();
+        let cmd = format!("pwd > '{}'\nexit\n", marker.display());
+        sessions.write(&info.id, &cmd).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !marker.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "marker file not created in time"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let pwd = fs::read_to_string(&marker).unwrap();
+        assert_eq!(pwd.trim_end(), dir.path().display().to_string());
     }
 
     #[test]
