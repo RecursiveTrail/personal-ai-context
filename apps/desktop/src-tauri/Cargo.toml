@@ -1,6 +1,6 @@
 [package]
 name = "personal-os-desktop"
-version = "0.1.2"
+version = "0.1.3"
 description = "Chit: The local consciousness layer and MCP runtime for personal AI agents."
 authors = ["Chit"]
 edition = "2021"

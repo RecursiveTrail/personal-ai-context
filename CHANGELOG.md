@@ -11,8 +11,13 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ### Added
 
-- Chit: **File → Open Folder…** (`⌘O` / `Ctrl+O`) sets the working directory for new `#/terminal` tabs (with **Clear workspace** on the status strip to return to user home), plus a live **Theme** panel (Default, Solarized Dark, and Monokai presets, font family/size, and foreground/background/cursor colors), persisted at `~/.personal-os/chit-terminal.json`.
 - Chit: capture-aligned navigation with Home at `#/` and a full-page **Connect MCP** route at `#/connect`, where Cursor `mcpServers` JSON uses resolved `personal-os-mcp` and pack paths; the full-window desk remains on Home, and MCP writes apply immediately with the approval queue removed.
+
+## [0.1.3] - 2026-11-29
+
+### Added
+
+- Chit Terminal: **File → Open Folder…** (⌘O / Ctrl+O) sets the workspace cwd for new tabs; **Clear workspace** returns new tabs to home. Theme panel with presets (Default, Solarized Dark, Monokai) plus font/size/colors, persisted at `~/.personal-os/chit-terminal.json`.
 
 ## [0.1.2] - 2026-11-29
 
