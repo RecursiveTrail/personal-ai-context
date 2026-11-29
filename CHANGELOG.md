@@ -11,8 +11,13 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ### Added
 
-- Chit: embedded multi-tab terminal at `#/terminal` (xterm.js + Rust PTY) starting in the user home directory; sessions persist across in-app navigation.
 - Chit: capture-aligned navigation with Home at `#/` and a full-page **Connect MCP** route at `#/connect`, where Cursor `mcpServers` JSON uses resolved `personal-os-mcp` and pack paths; the full-window desk remains on Home, and MCP writes apply immediately with the approval queue removed.
+
+## [0.1.2] - 2026-11-29
+
+### Added
+
+- Chit: embedded multi-tab terminal at `#/terminal` (xterm.js + Rust PTY) starting in the user home directory; sessions persist across in-app navigation.
 - Desktop app branded as **Chit** — the local consciousness layer and MCP runtime for personal AI agents — with a new app icon.
 - Tauri desktop companion (`apps/desktop`) serves a local pack at `~/.personal-os/personal-os` over HTTP on `127.0.0.1:8787` and reloads that folder when files change. Pack format stays version 1. The window is a desk for browsing shelves, editing Markdown, and creating or deleting notes; those saves and deletes write the pack immediately.
 - `personal-os-mcp` exposes the read tools plus `upsert_note` and `delete_note`. MCP writes apply immediately: `upsert_note` returns the saved note; `delete_note` returns `{ "ok": true }` or `{ "ok": false }`. There is no `list_pending` tool.
