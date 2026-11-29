@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -61,10 +61,12 @@ function renderApp(initialPath = "/") {
 
 let notes: Note[];
 let skills: Skill[];
+let viewPrefs: ViewPrefs;
 
 beforeEach(() => {
   notes = [note({}), note({ id: "n2", title: "Goals 2026", shelf: "goals", path: "goals/g.md" })];
   skills = [skill()];
+  viewPrefs = defaultView;
   listen.mockClear();
   invoke.mockReset();
   invoke.mockImplementation(async (cmd: string, args: any) => {
@@ -104,7 +106,7 @@ beforeEach(() => {
             background: "#1e1b19",
             cursor: "#f5f0eb",
           },
-          view: defaultView,
+          view: viewPrefs,
         };
       case "set_terminal_prefs":
         return args.prefs;
@@ -246,10 +248,30 @@ describe("desk", () => {
     expect(screen.getByRole("region", { name: "Terminal", hidden: true })).toBeTruthy();
   });
 
-  it("brand home returns to the desk", async () => {
-    renderApp("/connect");
-    fireEvent.click(screen.getByRole("button", { name: "Home" }));
-    expect(await screen.findByText("Morning routine")).toBeTruthy();
+  it("has no branding block in the top header", async () => {
+    renderApp("/");
+    await screen.findByText("Morning routine");
+    expect(screen.queryByRole("heading", { name: "Chit" })).toBeNull();
+    expect(screen.queryByText(/local consciousness layer/i)).toBeNull();
+    expect(screen.getByRole("navigation", { name: "Desk" })).toBeTruthy();
+  });
+
+  it("hides the app header when showAppHeader is false", async () => {
+    viewPrefs = { ...defaultView, showAppHeader: false };
+    renderApp("/");
+    await screen.findByText("Morning routine");
+    await waitFor(() => expect(screen.queryByRole("navigation", { name: "Desk" })).toBeNull());
+  });
+
+  it("toggles the app header from terminal://view-prefs events", async () => {
+    renderApp("/");
+    await screen.findByText("Morning routine");
+    await waitFor(() => expect(listen.mock.calls.some(([n]) => n === "terminal://view-prefs")).toBe(true));
+    const handler = listen.mock.calls.filter(([n]) => n === "terminal://view-prefs").at(-1)![1];
+    act(() => handler({ payload: { ...defaultView, showAppHeader: false } }));
+    await waitFor(() => expect(screen.queryByRole("navigation", { name: "Desk" })).toBeNull());
+    act(() => handler({ payload: defaultView }));
+    expect(await screen.findByRole("navigation", { name: "Desk" })).toBeTruthy();
   });
 });
 

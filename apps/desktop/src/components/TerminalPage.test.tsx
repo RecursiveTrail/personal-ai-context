@@ -29,11 +29,12 @@ const defaultTheme = {
   background: "#1e1b19",
   cursor: "#f5f0eb",
 };
+const defaultView = { showAppHeader: true, showTerminalHeader: true, showExplorerPanel: true };
 
 beforeEach(() => {
   sessions = [];
   counter = 0;
-  prefs = { workspaceCwd: null, theme: defaultTheme };
+  prefs = { workspaceCwd: null, theme: defaultTheme, view: defaultView };
   handlers.clear();
   invoke.mockReset();
   invoke.mockImplementation(async (cmd: string, args: any) => {
@@ -180,7 +181,7 @@ describe("TerminalPage", () => {
     expect(screen.queryByRole("button", { name: "Clear workspace" })).toBeNull();
     unmount();
 
-    prefs = { workspaceCwd: "/Users/me/proj", theme: defaultTheme };
+    prefs = { workspaceCwd: "/Users/me/proj", theme: defaultTheme, view: defaultView };
     render(<TerminalPage visible />);
     await waitFor(() =>
       expect(screen.getByTestId("terminal-cwd").textContent).toBe("/Users/me/proj"),
@@ -193,14 +194,14 @@ describe("TerminalPage", () => {
     await waitFor(() => expect(handlers.has("terminal://prefs")).toBe(true));
     act(() =>
       handlers.get("terminal://prefs")!({
-        payload: { workspaceCwd: "/tmp/ws", theme: defaultTheme },
+        payload: { workspaceCwd: "/tmp/ws", theme: defaultTheme, view: defaultView },
       }),
     );
     await waitFor(() => expect(screen.getByTestId("terminal-cwd").textContent).toBe("/tmp/ws"));
   });
 
   it("Clear workspace calls clear_workspace_folder and shows Home", async () => {
-    prefs = { workspaceCwd: "/Users/me/proj", theme: defaultTheme };
+    prefs = { workspaceCwd: "/Users/me/proj", theme: defaultTheme, view: defaultView };
     render(<TerminalPage visible />);
     const clear = await screen.findByRole("button", { name: "Clear workspace" });
     fireEvent.click(clear);
@@ -223,5 +224,62 @@ describe("TerminalPage", () => {
     await waitFor(() => expect(saves()).toHaveLength(1), { timeout: 1500 });
     expect(saves()[0][1].prefs.theme).toMatchObject({ preset: "custom", background: "#112233", foreground: "#f8f8f2" });
     expect(saves()[0][1].prefs.workspaceCwd).toBeNull();
+  });
+
+  it("shows the terminal strip and explorer by default", async () => {
+    render(<TerminalPage visible />);
+    await screen.findByRole("tab", { name: "Terminal 1" });
+    expect(await screen.findByTestId("terminal-cwd")).toBeTruthy();
+    expect(screen.getByRole("complementary", { name: "Explorer" })).toBeTruthy();
+  });
+
+  it("hides the terminal strip when showTerminalHeader is false", async () => {
+    prefs = { ...prefs, view: { ...defaultView, showTerminalHeader: false } };
+    render(<TerminalPage visible />);
+    await screen.findByRole("tab", { name: "Terminal 1" });
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_terminal_prefs"));
+    await waitFor(() => expect(screen.queryByTestId("terminal-cwd")).toBeNull());
+    expect(screen.queryByRole("button", { name: "Theme" })).toBeNull();
+    // Tabs and explorer are unaffected.
+    expect(screen.getByRole("complementary", { name: "Explorer" })).toBeTruthy();
+  });
+
+  it("hides the explorer when showExplorerPanel is false", async () => {
+    prefs = { ...prefs, view: { ...defaultView, showExplorerPanel: false } };
+    render(<TerminalPage visible />);
+    await screen.findByRole("tab", { name: "Terminal 1" });
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Explorer" })).toBeNull());
+    expect(screen.getByTestId("terminal-cwd")).toBeTruthy();
+  });
+
+  it("applies terminal://view-prefs events live", async () => {
+    render(<TerminalPage visible />);
+    await screen.findByTestId("terminal-cwd");
+    await waitFor(() => expect(handlers.has("terminal://view-prefs")).toBe(true));
+    act(() =>
+      handlers.get("terminal://view-prefs")!({
+        payload: { showAppHeader: true, showTerminalHeader: false, showExplorerPanel: false },
+      }),
+    );
+    await waitFor(() => expect(screen.queryByTestId("terminal-cwd")).toBeNull());
+    expect(screen.queryByRole("complementary", { name: "Explorer" })).toBeNull();
+    act(() => handlers.get("terminal://view-prefs")!({ payload: defaultView }));
+    expect(await screen.findByTestId("terminal-cwd")).toBeTruthy();
+    expect(screen.getByRole("complementary", { name: "Explorer" })).toBeTruthy();
+  });
+
+  it("explorer switches between Skills and a Files placeholder", async () => {
+    render(<TerminalPage visible />);
+    const skillsTab = await screen.findByRole("button", { name: "Skills" });
+    const filesTab = screen.getByRole("button", { name: "Files" });
+    expect(skillsTab.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByText(/file browsing is coming soon/i)).toBeNull();
+
+    fireEvent.click(filesTab);
+    expect(filesTab.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText(/file browsing is coming soon/i)).toBeTruthy();
+
+    fireEvent.click(skillsTab);
+    expect(screen.queryByText(/file browsing is coming soon/i)).toBeNull();
   });
 });

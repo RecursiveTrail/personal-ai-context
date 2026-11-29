@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { listenTerminalExit, listenTerminalPrefs } from "../lib/terminalEvents";
+import { listenTerminalExit, listenTerminalPrefs, listenTerminalViewPrefs } from "../lib/terminalEvents";
+import { FilesPanelPlaceholder } from "./FilesPanelPlaceholder";
 import { XtermPane } from "./XtermPane";
 import { TerminalThemePanel } from "./TerminalThemePanel";
 import { DEFAULT_THEME } from "../lib/terminalTheme";
@@ -12,8 +13,17 @@ import {
   terminalList,
   type TerminalPrefs,
   type TerminalTheme,
+  type ViewPrefs,
   type TerminalSessionInfo,
 } from "../lib/tauriApi";
+
+const DEFAULT_VIEW: ViewPrefs = {
+  showAppHeader: true,
+  showTerminalHeader: true,
+  showExplorerPanel: true,
+};
+
+type ExplorerTab = "skills" | "files";
 
 type Status = { kind: "info" | "error"; text: string } | null;
 
@@ -29,6 +39,7 @@ export function TerminalPage({ visible }: TerminalPageProps) {
   const [ready, setReady] = useState(false);
   const [prefs, setPrefs] = useState<TerminalPrefs | null>(null);
   const [themeOpen, setThemeOpen] = useState(false);
+  const [explorerTab, setExplorerTab] = useState<ExplorerTab>("skills");
   const tabIds = useRef<Set<string>>(new Set());
   const tabsRef = useRef<TerminalSessionInfo[]>([]);
   const initStarted = useRef(false);
@@ -156,6 +167,22 @@ export function TerminalPage({ visible }: TerminalPageProps) {
     };
   }, []);
 
+  // View-menu toggles pushed from the backend.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void listenTerminalViewPrefs((view) =>
+      setPrefs((current) => (current ? { ...current, view } : current)),
+    ).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
   const clearWorkspace = async () => {
     try {
       // Use the returned prefs: the backend may not emit an event on clear.
@@ -173,6 +200,8 @@ export function TerminalPage({ visible }: TerminalPageProps) {
       setStatus({ kind: "error", text: errorText(e) });
     }
   };
+
+  const view = prefs?.view ?? DEFAULT_VIEW;
 
   return (
     <section className="terminalPage" aria-label="Terminal">
@@ -209,54 +238,91 @@ export function TerminalPage({ visible }: TerminalPageProps) {
           </button>
         )}
       </div>
-      <div className="terminalStrip">
-        <span className="terminalCwd" data-testid="terminal-cwd" title={prefs?.workspaceCwd ?? undefined}>
-          {prefs?.workspaceCwd ?? "Home"}
-        </span>
-        {prefs?.workspaceCwd && (
-          <button type="button" className="terminalStripBtn" onClick={() => void clearWorkspace()}>
-            Clear workspace
-          </button>
-        )}
-        <button
-          type="button"
-          className="terminalStripBtn"
-          aria-expanded={themeOpen}
-          onClick={() => setThemeOpen((o) => !o)}
-        >
-          Theme
-        </button>
-      </div>
-      {themeOpen && prefs && <TerminalThemePanel theme={prefs.theme} onChange={changeTheme} />}
-      <p
-        className={status?.kind === "error" ? "terminalStatus error" : "terminalStatus"}
-        role={status?.kind === "error" ? "alert" : "status"}
-      >
-        {status?.text ?? ""}
-      </p>
-      {activeId ? (
-        <div className="terminalBody">
-          <div className="terminalPanes">
-            {tabs.map((t) => (
-              <XtermPane
-                key={t.id}
-                sessionId={t.id}
-                active={t.id === activeId}
-                theme={prefs?.theme ?? DEFAULT_THEME}
-              />
-            ))}
-          </div>
-        </div>
-      ) : (
-        ready && (
-          <div className="terminalEmpty">
-            <p>No sessions</p>
-            <button type="button" onClick={() => void create()}>
-              New terminal
+      {view.showTerminalHeader && (
+        <div className="terminalStrip">
+          <span className="terminalCwd" data-testid="terminal-cwd" title={prefs?.workspaceCwd ?? undefined}>
+            {prefs?.workspaceCwd ?? "Home"}
+          </span>
+          {prefs?.workspaceCwd && (
+            <button type="button" className="terminalStripBtn" onClick={() => void clearWorkspace()}>
+              Clear workspace
             </button>
-          </div>
-        )
+          )}
+          <button
+            type="button"
+            className="terminalStripBtn"
+            aria-expanded={themeOpen}
+            onClick={() => setThemeOpen((o) => !o)}
+          >
+            Theme
+          </button>
+        </div>
       )}
+      {view.showTerminalHeader && themeOpen && prefs && (
+        <TerminalThemePanel theme={prefs.theme} onChange={changeTheme} />
+      )}
+      {status && (
+        <p
+          className={status.kind === "error" ? "terminalStatus error" : "terminalStatus"}
+          role={status.kind === "error" ? "alert" : "status"}
+        >
+          {status.text}
+        </p>
+      )}
+      <div className="terminalBody">
+        {view.showExplorerPanel && (
+          <aside className="explorer" aria-label="Explorer">
+            <div className="explorerTabs">
+              <button
+                type="button"
+                className={explorerTab === "skills" ? "explorerTab isActive" : "explorerTab"}
+                aria-pressed={explorerTab === "skills"}
+                onClick={() => setExplorerTab("skills")}
+              >
+                Skills
+              </button>
+              <button
+                type="button"
+                className={explorerTab === "files" ? "explorerTab isActive" : "explorerTab"}
+                aria-pressed={explorerTab === "files"}
+                onClick={() => setExplorerTab("files")}
+              >
+                Files
+              </button>
+            </div>
+            <div className="explorerBody">
+              {explorerTab === "skills" ? (
+                <p className="explorerEmpty">Skills</p>
+              ) : (
+                <FilesPanelPlaceholder />
+              )}
+            </div>
+          </aside>
+        )}
+        <div className="terminalMain">
+          {activeId ? (
+            <div className="terminalPanes">
+              {tabs.map((t) => (
+                <XtermPane
+                  key={t.id}
+                  sessionId={t.id}
+                  active={t.id === activeId}
+                  theme={prefs?.theme ?? DEFAULT_THEME}
+                />
+              ))}
+            </div>
+          ) : (
+            ready && (
+              <div className="terminalEmpty">
+                <p>No sessions</p>
+                <button type="button" onClick={() => void create()}>
+                  New terminal
+                </button>
+              </div>
+            )
+          )}
+        </div>
+      </div>
     </section>
   );
 }
