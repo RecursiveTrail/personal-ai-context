@@ -27,6 +27,13 @@ pub struct TerminalPrefs {
     #[serde(default)]
     pub workspace_cwd: Option<String>,
     pub theme: TerminalTheme,
+    /// Whether the Terminal file tree sidebar is expanded.
+    #[serde(default = "default_true")]
+    pub file_tree_open: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn theme(preset: &str, fg: &str, bg: &str, cursor: &str) -> TerminalTheme {
@@ -53,6 +60,7 @@ pub fn default_prefs() -> TerminalPrefs {
     TerminalPrefs {
         workspace_cwd: None,
         theme: preset_theme("default").expect("default preset"),
+        file_tree_open: true,
     }
 }
 

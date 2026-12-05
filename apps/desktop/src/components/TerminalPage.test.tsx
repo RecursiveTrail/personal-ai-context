@@ -59,6 +59,21 @@ beforeEach(() => {
         return prefs;
       case "pick_workspace_folder":
         return "/tmp/ws";
+      case "terminal_cd":
+        return undefined;
+      case "list_workspace_dir":
+        return args?.relativePath === "src"
+          ? [{ name: "main.rs", path: "src/main.rs", kind: "file" }]
+          : [
+              { name: "readme.md", path: "readme.md", kind: "file" },
+              { name: "src", path: "src", kind: "dir" },
+            ];
+      case "read_workspace_file":
+        return {
+          kind: "text",
+          path: args.relativePath,
+          content: args.relativePath.endsWith(".md") ? "# Hello\n" : "fn main() {}\n",
+        };
       default:
         return undefined;
     }
@@ -199,6 +214,39 @@ describe("TerminalPage", () => {
     await waitFor(() => expect(screen.getByTestId("terminal-cwd").textContent).toBe("/tmp/ws"));
   });
 
+  it("cds only the active tab when workspace folder changes via prefs", async () => {
+    render(<TerminalPage visible />);
+    await screen.findByRole("tab", { name: "Terminal 1" });
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    await screen.findByRole("tab", { name: "Terminal 2" });
+    // Active is Terminal 2; switch back so Terminal 1 is active.
+    fireEvent.click(screen.getByRole("tab", { name: "Terminal 1" }));
+    await waitFor(() => expect(handlers.has("terminal://prefs")).toBe(true));
+
+    act(() =>
+      handlers.get("terminal://prefs")!({
+        payload: { workspaceCwd: "/tmp/ws", theme: defaultTheme },
+      }),
+    );
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("terminal_cd", { id: "term_1", path: "/tmp/ws" }),
+    );
+    const cds = invoke.mock.calls.filter(([cmd]) => cmd === "terminal_cd");
+    expect(cds).toHaveLength(1);
+  });
+
+  it("cds active tab to home when Clear workspace is clicked", async () => {
+    prefs = { workspaceCwd: "/Users/me/proj", theme: defaultTheme };
+    render(<TerminalPage visible />);
+    await screen.findByRole("tab", { name: "Terminal 1" });
+    const clear = await screen.findByRole("button", { name: "Clear workspace" });
+    fireEvent.click(clear);
+    await waitFor(() => expect(screen.getByTestId("terminal-cwd").textContent).toBe("Home"));
+    expect(invoke).toHaveBeenCalledWith("clear_workspace_folder");
+    expect(invoke).toHaveBeenCalledWith("terminal_cd", { id: "term_1", path: null });
+    expect(screen.queryByRole("button", { name: "Clear workspace" })).toBeNull();
+  });
+
   it("Clear workspace calls clear_workspace_folder and shows Home", async () => {
     prefs = { workspaceCwd: "/Users/me/proj", theme: defaultTheme };
     render(<TerminalPage visible />);
@@ -207,6 +255,17 @@ describe("TerminalPage", () => {
     await waitFor(() => expect(screen.getByTestId("terminal-cwd").textContent).toBe("Home"));
     expect(invoke).toHaveBeenCalledWith("clear_workspace_folder");
     expect(screen.queryByRole("button", { name: "Clear workspace" })).toBeNull();
+  });
+
+  it("shows a file tree for the workspace and opens a markdown preview", async () => {
+    prefs = { workspaceCwd: "/tmp/ws", theme: defaultTheme, fileTreeOpen: true };
+    render(<TerminalPage visible />);
+    await screen.findByRole("complementary", { name: "Workspace files" });
+    fireEvent.click(await screen.findByRole("button", { name: "readme.md" }));
+    expect(await screen.findByRole("region", { name: "File preview" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Hello" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "File preview" })).toBeNull());
   });
 
   it("Theme panel edits apply live and save once after a 300ms debounce", async () => {

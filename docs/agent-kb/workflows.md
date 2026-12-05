@@ -35,6 +35,12 @@ When Chit is running (`npm run tauri:dev -w @personal-os/desktop` or an installe
 
 Details: [`apps/capture/README.md`](../../apps/capture/README.md#chit-companion-sync), [`apps/desktop/README.md`](../../apps/desktop/README.md), [`docs/mcp-and-api.md`](../mcp-and-api.md#desktop-companion).
 
+## Chit Skills and Terminal workspace
+
+1. **Skills** (`#/skills`): Markdown skills in `<pack>/skills/*.md` (frontmatter + body). Create, edit, delete, and preview like desk notes. Skills are not shelves and are not part of the pack-format contract for MCP notes.
+2. **Terminal** (`#/terminal`): **File → Open Folder…** sets the workspace. The **active** tab receives a shell `cd`; new tabs start in that folder. **Clear workspace** returns the active tab to home for future/new tabs.
+3. With a workspace open, the Terminal left sidebar lists files (skipping heavy dirs like `node_modules` / `.git`). Click a file for a read-only split preview; `.md` uses the shared Markdown viewer.
+
 ## Change the pack contract
 
 1. Start with a failing focused test in `pack-core`

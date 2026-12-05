@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listenTerminalExit, listenTerminalPrefs } from "../lib/terminalEvents";
+import { FilePreview } from "./FilePreview";
+import { FileTree } from "./FileTree";
 import { XtermPane } from "./XtermPane";
 import { TerminalThemePanel } from "./TerminalThemePanel";
 import { DEFAULT_THEME } from "../lib/terminalTheme";
@@ -7,6 +9,7 @@ import {
   clearWorkspaceFolder,
   getTerminalPrefs,
   setTerminalPrefs,
+  terminalCd,
   terminalClose,
   terminalCreate,
   terminalList,
@@ -29,12 +32,40 @@ export function TerminalPage({ visible }: TerminalPageProps) {
   const [ready, setReady] = useState(false);
   const [prefs, setPrefs] = useState<TerminalPrefs | null>(null);
   const [themeOpen, setThemeOpen] = useState(false);
+  const [previewPath, setPreviewPath] = useState<string | null>(null);
   const tabIds = useRef<Set<string>>(new Set());
   const tabsRef = useRef<TerminalSessionInfo[]>([]);
   const initStarted = useRef(false);
   const prefsRef = useRef<TerminalPrefs | null>(null);
   prefsRef.current = prefs;
+  const activeIdRef = useRef<string | null>(null);
+  activeIdRef.current = activeId;
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  /** Apply prefs and `cd` the active tab when workspace folder changes. */
+  const applyPrefs = useCallback((next: TerminalPrefs) => {
+    const prev = prefsRef.current;
+    prefsRef.current = next;
+    setPrefs(next);
+    if (prev && prev.workspaceCwd !== next.workspaceCwd) {
+      setPreviewPath(null);
+      const id = activeIdRef.current;
+      if (id) {
+        void terminalCd(id, next.workspaceCwd).catch((e) =>
+          setStatus({ kind: "error", text: errorText(e) }),
+        );
+      }
+    }
+  }, []);
+
+  const toggleFileTree = () => {
+    const base = prefsRef.current;
+    if (!base) return;
+    const next = { ...base, fileTreeOpen: !(base.fileTreeOpen ?? true) };
+    prefsRef.current = next;
+    setPrefs(next);
+    void setTerminalPrefs(next).catch((e) => setStatus({ kind: "error", text: errorText(e) }));
+  };
 
   const flushSave = useCallback(() => {
     saveTimer.current = null;
@@ -103,7 +134,10 @@ export function TerminalPage({ visible }: TerminalPageProps) {
     if (!visible || initStarted.current) return;
     initStarted.current = true;
     void getTerminalPrefs()
-      .then(setPrefs)
+      .then((p) => {
+        prefsRef.current = p;
+        setPrefs(p);
+      })
       .catch((e) => setStatus({ kind: "error", text: errorText(e) }));
     void (async () => {
       try {
@@ -146,7 +180,7 @@ export function TerminalPage({ visible }: TerminalPageProps) {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let disposed = false;
-    void listenTerminalPrefs(setPrefs).then((fn) => {
+    void listenTerminalPrefs(applyPrefs).then((fn) => {
       if (disposed) fn();
       else unlisten = fn;
     });
@@ -154,12 +188,12 @@ export function TerminalPage({ visible }: TerminalPageProps) {
       disposed = true;
       unlisten?.();
     };
-  }, []);
+  }, [applyPrefs]);
 
   const clearWorkspace = async () => {
     try {
-      // Use the returned prefs: the backend may not emit an event on clear.
-      setPrefs(await clearWorkspaceFolder());
+      // Apply returned prefs so tests (and UI) update even if the emit is missed.
+      applyPrefs(await clearWorkspaceFolder());
     } catch (e) {
       setStatus({ kind: "error", text: errorText(e) });
     }
@@ -234,29 +268,43 @@ export function TerminalPage({ visible }: TerminalPageProps) {
       >
         {status?.text ?? ""}
       </p>
-      {activeId ? (
-        <div className="terminalBody">
-          <div className="terminalPanes">
-            {tabs.map((t) => (
-              <XtermPane
-                key={t.id}
-                sessionId={t.id}
-                active={t.id === activeId}
-                theme={prefs?.theme ?? DEFAULT_THEME}
-              />
-            ))}
-          </div>
+      <div className="terminalWorkspace">
+        <FileTree
+          workspaceCwd={prefs?.workspaceCwd ?? null}
+          open={prefs?.fileTreeOpen ?? true}
+          onToggleOpen={toggleFileTree}
+          selectedPath={previewPath}
+          onSelectFile={setPreviewPath}
+        />
+        {previewPath ? (
+          <FilePreview relativePath={previewPath} onClose={() => setPreviewPath(null)} />
+        ) : null}
+        <div className="terminalMainColumn">
+          {activeId ? (
+            <div className="terminalBody">
+              <div className="terminalPanes">
+                {tabs.map((t) => (
+                  <XtermPane
+                    key={t.id}
+                    sessionId={t.id}
+                    active={t.id === activeId}
+                    theme={prefs?.theme ?? DEFAULT_THEME}
+                  />
+                ))}
+              </div>
+            </div>
+          ) : (
+            ready && (
+              <div className="terminalEmpty">
+                <p>No sessions</p>
+                <button type="button" onClick={() => void create()}>
+                  New terminal
+                </button>
+              </div>
+            )
+          )}
         </div>
-      ) : (
-        ready && (
-          <div className="terminalEmpty">
-            <p>No sessions</p>
-            <button type="button" onClick={() => void create()}>
-              New terminal
-            </button>
-          </div>
-        )
-      )}
+      </div>
     </section>
   );
 }

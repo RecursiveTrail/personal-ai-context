@@ -13,6 +13,15 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 - Chit: capture-aligned navigation with Home at `#/` and a full-page **Connect MCP** route at `#/connect`, where Cursor `mcpServers` JSON uses resolved `personal-os-mcp` and pack paths; the full-window desk remains on Home, and MCP writes apply immediately with the approval queue removed.
 
+## [0.1.5] - 2026-12-06
+
+### Added
+
+- Chit **Skills** route (`#/skills`): browse, create, edit, delete, and Markdown-preview skills stored in `<pack>/skills/*.md`.
+- Chit Terminal: collapsible workspace **file tree** with split read-only file preview (Markdown rendered for `.md`).
+- Chit Terminal: changing **Open Folder** / **Clear workspace** runs `cd` in the **active** terminal tab (new tabs already used the workspace cwd).
+- Desk note delete uses an in-app confirm dialog instead of `window.confirm`.
+
 ## [0.1.3] - 2026-11-29
 
 ### Added

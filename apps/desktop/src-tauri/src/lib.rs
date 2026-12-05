@@ -3,11 +3,13 @@ pub mod http;
 pub mod mcp;
 pub mod mcp_connect;
 pub mod pack;
+pub mod skills;
 pub mod store;
 pub mod sync;
 pub mod terminal;
 pub mod terminal_prefs;
 pub mod watch;
+pub mod workspace_fs;
 
 use pack::types::Note;
 use parking_lot::{Mutex, RwLock};
@@ -19,8 +21,10 @@ use store::{Store, UpsertInput};
 use tauri::menu::{Menu, MenuItemBuilder, MenuItemKind, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
+use skills::{Skill, SkillInput, SkillsStore};
 use terminal::{SessionInfo, TerminalSessions};
 use terminal_prefs::TerminalPrefs;
+use workspace_fs::{DirEntry, FileContent};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
@@ -148,6 +152,26 @@ impl Host {
             .map_err(|e| e.to_string())
     }
 
+    fn skills_store(&self) -> SkillsStore {
+        SkillsStore::new(self.pack_path.lock().clone())
+    }
+
+    pub fn list_skills(&self) -> Result<Vec<Skill>, String> {
+        self.skills_store().list_skills()
+    }
+
+    pub fn get_skill(&self, id_or_path: &str) -> Result<Option<Skill>, String> {
+        self.skills_store().get_skill(id_or_path)
+    }
+
+    pub fn upsert_skill(&self, input: SkillInput) -> Result<Skill, String> {
+        self.skills_store().upsert_skill(input)
+    }
+
+    pub fn delete_skill(&self, id_or_path: &str) -> Result<bool, String> {
+        self.skills_store().delete_skill(id_or_path)
+    }
+
     pub fn status(&self) -> Status {
         Status {
             pack_path: self.pack_path.lock().display().to_string(),
@@ -218,6 +242,26 @@ async fn delete_note(host: State<'_, Host>, id_or_path: String) -> Result<bool, 
 }
 
 #[tauri::command]
+async fn list_skills(host: State<'_, Host>) -> Result<Vec<Skill>, String> {
+    host.list_skills()
+}
+
+#[tauri::command]
+async fn get_skill(host: State<'_, Host>, id_or_path: String) -> Result<Option<Skill>, String> {
+    host.get_skill(&id_or_path)
+}
+
+#[tauri::command]
+async fn upsert_skill(host: State<'_, Host>, input: SkillInput) -> Result<Skill, String> {
+    host.upsert_skill(input)
+}
+
+#[tauri::command]
+async fn delete_skill(host: State<'_, Host>, id_or_path: String) -> Result<bool, String> {
+    host.delete_skill(&id_or_path)
+}
+
+#[tauri::command]
 async fn mcp_connect_info(host: State<'_, Host>) -> Result<mcp_connect::McpConnectInfo, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = exe
@@ -260,7 +304,38 @@ fn normalize_prefs(prefs: TerminalPrefs) -> Result<TerminalPrefs, String> {
     Ok(TerminalPrefs {
         workspace_cwd,
         theme,
+        file_tree_open: prefs.file_tree_open,
     })
+}
+
+fn require_workspace_root(prefs: &TerminalPrefs) -> Result<PathBuf, String> {
+    let Some(ref p) = prefs.workspace_cwd else {
+        return Err("no workspace folder open".into());
+    };
+    let path = PathBuf::from(p);
+    if path.is_absolute() && path.is_dir() {
+        Ok(path)
+    } else {
+        Err(format!("workspace folder is not a directory: {p}"))
+    }
+}
+
+#[tauri::command]
+async fn list_workspace_dir(
+    prefs: State<'_, Arc<Mutex<TerminalPrefs>>>,
+    relative_path: String,
+) -> Result<Vec<DirEntry>, String> {
+    let root = require_workspace_root(&prefs.lock())?;
+    workspace_fs::list_dir(&root, &relative_path)
+}
+
+#[tauri::command]
+async fn read_workspace_file(
+    prefs: State<'_, Arc<Mutex<TerminalPrefs>>>,
+    relative_path: String,
+) -> Result<FileContent, String> {
+    let root = require_workspace_root(&prefs.lock())?;
+    workspace_fs::read_file(&root, &relative_path)
 }
 
 #[tauri::command]
@@ -284,6 +359,7 @@ async fn set_terminal_prefs(
 
 #[tauri::command]
 async fn clear_workspace_folder(
+    app: AppHandle,
     prefs: State<'_, Arc<Mutex<TerminalPrefs>>>,
 ) -> Result<TerminalPrefs, String> {
     let mut guard = prefs.lock();
@@ -291,7 +367,20 @@ async fn clear_workspace_folder(
     next.workspace_cwd = None;
     terminal_prefs::save_prefs(&next)?;
     *guard = next.clone();
-    Ok(next)
+    let snapshot = next.clone();
+    drop(guard);
+    let _ = app.emit(PREFS_EVENT, snapshot.clone());
+    Ok(snapshot)
+}
+
+#[tauri::command]
+async fn terminal_cd(
+    sessions: State<'_, Arc<TerminalSessions>>,
+    id: String,
+    path: Option<String>,
+) -> Result<(), String> {
+    let path_buf = path.as_ref().map(PathBuf::from);
+    sessions.cd(&id, path_buf.as_deref())
 }
 
 #[tauri::command]
@@ -462,6 +551,10 @@ pub fn run() {
             get_note,
             upsert_note,
             delete_note,
+            list_skills,
+            get_skill,
+            upsert_skill,
+            delete_skill,
             mcp_connect_info,
             get_terminal_prefs,
             set_terminal_prefs,
@@ -469,9 +562,12 @@ pub fn run() {
             pick_workspace_folder,
             terminal_list,
             terminal_create,
+            terminal_cd,
             terminal_write,
             terminal_resize,
-            terminal_close
+            terminal_close,
+            list_workspace_dir,
+            read_workspace_file
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

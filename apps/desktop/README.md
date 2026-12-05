@@ -41,9 +41,17 @@ The debug binary is under `$TMPDIR/personal-os-desktop-target/debug/personal-os-
 
 Hash routes and a capture-aligned topbar:
 
+| Route | Purpose |
+|-------|---------|
+| `#/` | Shelves and notes desk |
+| `#/skills` | Pack-backed skills under `<pack>/skills` (create/edit/preview Markdown) |
+| `#/terminal` | Multi-tab PTY; workspace file tree + read-only preview when a folder is open |
+| `#/connect` | Cursor MCP snippet with resolved `personal-os-mcp` + pack path |
+
 - **Home** (`#/`) — full-window three-column desk.
+- **Skills** (`#/skills`) — list/create/edit/delete Markdown skills with Edit | Preview. Skills are not shelves and do not change the pack-format contract for notes.
 - **Connect MCP** (`#/connect`) — full page with copyable Cursor `mcpServers` JSON for this install.
-- **Terminal** (`#/terminal`) — multi-tab interactive shell (defaults to user home cwd, or the selected workspace folder for new tabs). Sessions survive navigating to Home / Connect MCP; quitting Chit ends them. Same trust model as a local terminal (no command sandbox).
+- **Terminal** (`#/terminal`) — multi-tab interactive shell. Sessions survive navigating away; quitting Chit ends them. Same trust model as a local terminal (no command sandbox).
 
 Home has three columns:
 
@@ -53,10 +61,11 @@ Home has three columns:
 
 Terminal workspace and theme:
 
-- **File → Open Folder…** (`⌘O` on macOS, `Ctrl+O` on Windows/Linux) picks a workspace folder for **new** terminal tabs; existing sessions keep their working directory. When no workspace is set (or the saved path is missing), new tabs start in the user home directory.
-- **Clear workspace** on the Terminal status strip clears the saved folder so new tabs start in user home again (the strip shows the active workspace path, or `Home` when unset).
+- **File → Open Folder…** (`⌘O` on macOS, `Ctrl+O` on Windows/Linux) sets the workspace folder. The **active** tab receives a shell `cd`; **new** tabs start in that folder. When no workspace is set (or the saved path is missing), new tabs start in the user home directory.
+- **Clear workspace** on the Terminal status strip clears the saved folder, `cd`s the active tab to home, and makes new tabs start in user home (the strip shows the path, or `Home` when unset).
+- With a workspace open, the left **file tree** lists files and folders (skipping heavy dirs such as `node_modules` and `.git`). Click a file for a split read-only preview; `.md` is rendered as Markdown.
 - **Theme** on the Terminal status strip toggles a panel with presets (**Default**, **Solarized Dark**, **Monokai**; manual edits switch to **Custom**), font family, font size (`10`–`32`), and foreground, background, and cursor colors, applied live to all open tabs.
-- Terminal preferences (workspace folder and theme) persist at `~/.personal-os/chit-terminal.json` (`%USERPROFILE%\.personal-os\chit-terminal.json` on Windows), outside the Personal OS pack.
+- Terminal preferences (workspace folder, theme, file-tree open state) persist at `~/.personal-os/chit-terminal.json` (`%USERPROFILE%\.personal-os\chit-terminal.json` on Windows), outside the Personal OS pack.
 
 Desk edits and MCP writes both land in the pack immediately. A leftover `_meta/pending/` directory from older builds is ignored; the note scanner skips `_meta/`.
 

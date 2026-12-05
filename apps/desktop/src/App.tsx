@@ -1,6 +1,7 @@
 import { NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { ConnectMcp } from "./components/ConnectMcp";
 import { Desk } from "./components/Desk";
+import { SkillsPage } from "./components/SkillsPage";
 import { TerminalPage } from "./components/TerminalPage";
 
 const navClass = ({ isActive }: { isActive: boolean }) => (isActive ? "isActive" : "");
@@ -29,6 +30,9 @@ export function App() {
             <NavLink to="/" end className={navClass}>
               Home
             </NavLink>
+            <NavLink to="/skills" className={navClass}>
+              Skills
+            </NavLink>
             <NavLink to="/connect" className={navClass}>
               Connect MCP
             </NavLink>
@@ -41,6 +45,7 @@ export function App() {
       <div className={onTerminal ? "pageHost" : "pageHost isVisible"}>
         <Routes>
           <Route path="/" element={<Desk />} />
+          <Route path="/skills" element={<SkillsPage />} />
           <Route path="/connect" element={<ConnectMcp />} />
           <Route path="/terminal" element={null} />
         </Routes>

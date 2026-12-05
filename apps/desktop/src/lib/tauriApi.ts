@@ -30,6 +30,31 @@ export const upsertNote = (input: NoteInput) => invoke<Note>("upsert_note", { in
 
 export const deleteNote = (idOrPath: string) => invoke<boolean>("delete_note", { idOrPath });
 
+export type Skill = {
+  id: string;
+  title: string;
+  tags: string[];
+  created: string;
+  updated: string;
+  body: string;
+  path: string;
+};
+
+export type SkillInput = {
+  id?: string;
+  title: string;
+  body: string;
+  tags?: string[];
+};
+
+export const listSkills = () => invoke<Skill[]>("list_skills");
+
+export const getSkill = (idOrPath: string) => invoke<Skill | null>("get_skill", { idOrPath });
+
+export const upsertSkill = (input: SkillInput) => invoke<Skill>("upsert_skill", { input });
+
+export const deleteSkill = (idOrPath: string) => invoke<boolean>("delete_skill", { idOrPath });
+
 export type McpConnectInfo = {
   mcpBinary: string;
   packPath: string;
@@ -48,6 +73,10 @@ export const terminalCreate = (cols: number, rows: number) =>
 export const terminalWrite = (id: string, data: string) =>
   invoke<void>("terminal_write", { id, data });
 
+/** Change cwd of an existing session. Pass `null` for home (`~`). */
+export const terminalCd = (id: string, path: string | null) =>
+  invoke<void>("terminal_cd", { id, path });
+
 export const terminalResize = (id: string, cols: number, rows: number) =>
   invoke<void>("terminal_resize", { id, cols, rows });
 
@@ -65,7 +94,25 @@ export type TerminalTheme = {
 export type TerminalPrefs = {
   workspaceCwd: string | null;
   theme: TerminalTheme;
+  fileTreeOpen?: boolean;
 };
+
+export type WorkspaceDirEntry = {
+  name: string;
+  path: string;
+  kind: "file" | "dir";
+};
+
+export type WorkspaceFileContent =
+  | { kind: "text"; path: string; content: string }
+  | { kind: "binary"; path: string; message: string }
+  | { kind: "tooLarge"; path: string; message: string };
+
+export const listWorkspaceDir = (relativePath = "") =>
+  invoke<WorkspaceDirEntry[]>("list_workspace_dir", { relativePath });
+
+export const readWorkspaceFile = (relativePath: string) =>
+  invoke<WorkspaceFileContent>("read_workspace_file", { relativePath });
 
 export const getTerminalPrefs = () => invoke<TerminalPrefs>("get_terminal_prefs");
 

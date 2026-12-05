@@ -106,8 +106,66 @@ button:disabled { cursor: default; opacity: 0.55; }
 .connect-actions button:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
 
 .desk { display: grid; grid-template-columns: 180px 280px 1fr; flex: 1; min-height: 0; }
+.desk.skillsDesk { grid-template-columns: 280px 1fr; }
 .desk > * { padding: 12px; overflow-y: auto; border-right: 1px solid var(--line); }
 .desk > .detail { border-right: 0; display: flex; flex-direction: column; gap: 12px; }
+
+.skillModeToggle { display: flex; gap: 6px; }
+.skillModeToggle button {
+  padding: 4px 12px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.skillModeToggle button.isActive {
+  border-color: var(--primary);
+  background: var(--surface-container);
+  font-weight: 600;
+}
+.skillPreviewPane {
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--outline-variant);
+  border-radius: 6px;
+  padding: 12px;
+  background: var(--surface);
+}
+.markdownViewer {
+  font-size: 0.95rem;
+  line-height: 1.55;
+  color: var(--ink);
+}
+.markdownViewer > *:first-child { margin-top: 0; }
+.markdownViewer > *:last-child { margin-bottom: 0; }
+.markdownViewer h1, .markdownViewer h2, .markdownViewer h3 {
+  font-family: var(--font-display);
+  text-transform: none;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  margin: 1em 0 0.4em;
+}
+.markdownViewer h1 { font-size: 1.4rem; }
+.markdownViewer h2 { font-size: 1.15rem; }
+.markdownViewer h3 { font-size: 1rem; }
+.markdownViewer pre {
+  overflow: auto;
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--surface-low);
+  font-family: ui-monospace, monospace;
+  font-size: 0.85rem;
+}
+.markdownViewer code {
+  font-family: ui-monospace, monospace;
+  font-size: 0.88em;
+}
+.markdownViewer p code, .markdownViewer li code {
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background: var(--surface-container);
+}
+.markdownViewer ul, .markdownViewer ol { padding-left: 1.4em; list-style: revert; }
+.markdownViewer a { color: var(--primary); }
 
 .shelves h2, .notes header { margin-bottom: 8px; }
 .notes header { display: flex; justify-content: space-between; align-items: center; }
@@ -187,4 +245,148 @@ button:disabled { cursor: default; opacity: 0.55; }
   border: 1px solid var(--primary);
   background: var(--primary);
   color: var(--on-primary);
+}
+
+.modalBackdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(28, 25, 23, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 40;
+}
+.modal {
+  width: min(24rem, calc(100% - 32px));
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 16px;
+  box-shadow: var(--shadow);
+}
+.modal h2 {
+  margin: 0 0 8px;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 1.1rem;
+  color: var(--ink);
+  font-family: var(--font-display);
+}
+.modalCopy { margin: 0 0 14px; color: var(--ink-muted); }
+.modalActions { display: flex; justify-content: flex-end; gap: 8px; }
+.modalActions button {
+  padding: 6px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--outline-variant);
+  background: var(--surface);
+}
+.modalActions .danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--on-danger);
+}
+
+.terminalWorkspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 8px;
+}
+.fileTreeSidebar {
+  flex: none;
+  width: 220px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.fileTreeSidebar.isCollapsed { width: 36px; }
+.fileTreeHeader {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.8rem;
+  color: var(--outline);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.fileTreeHeader button {
+  border: 0;
+  background: transparent;
+  padding: 2px 6px;
+  color: var(--outline);
+}
+.fileTreeBody { flex: 1; min-height: 0; overflow: auto; padding: 6px; }
+.fileTreeEmpty { margin: 8px; font-size: 0.85rem; color: var(--outline); }
+.fileTreeList { list-style: none; margin: 0; padding: 0; }
+.fileTreeList ul { list-style: none; margin: 0; padding-left: 12px; }
+.fileTreeRow {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 0.85rem;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.fileTreeRow:hover { background: var(--surface-container); }
+.fileTreeRow.isSelected { background: var(--surface-container); font-weight: 600; }
+.fileTreeChevron { width: 1rem; color: var(--outline); flex: none; }
+.filePreviewPane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.filePreviewHeader {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.85rem;
+}
+.filePreviewPath {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--outline);
+}
+.filePreviewBody {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+}
+.filePreviewBody pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, monospace;
+  font-size: 0.85rem;
+}
+.terminalMainColumn {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }

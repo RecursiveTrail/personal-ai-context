@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Note, NoteInput } from "../lib/tauriApi";
 
 type Props = {
@@ -23,8 +23,18 @@ export function NoteEditor({ note, shelves, defaultShelf, busy, onSave, onDelete
   const [shelf, setShelf] = useState(note?.shelf ?? defaultShelf);
   const [tags, setTags] = useState((note?.tags ?? []).join(", "));
   const [body, setBody] = useState(note?.body ?? "");
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const canSave = !busy && title.trim() !== "" && shelf.trim() !== "";
+
+  useEffect(() => {
+    if (!confirmDelete) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setConfirmDelete(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [confirmDelete]);
 
   return (
     <form
@@ -72,14 +82,47 @@ export function NoteEditor({ note, shelves, defaultShelf, busy, onSave, onDelete
             type="button"
             className="danger"
             disabled={busy}
-            onClick={() => {
-              if (window.confirm(`Delete "${note.title}"?`)) onDelete(note);
-            }}
+            onClick={() => setConfirmDelete(true)}
           >
             Delete
           </button>
         ) : null}
       </div>
+      {note && confirmDelete ? (
+        <div
+          className="modalBackdrop"
+          onClick={() => setConfirmDelete(false)}
+        >
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-note-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h2 id="delete-note-title">Delete note</h2>
+            <p className="modalCopy">
+              Delete &ldquo;{note.title}&rdquo;? This cannot be undone.
+            </p>
+            <div className="modalActions">
+              <button type="button" onClick={() => setConfirmDelete(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="danger"
+                disabled={busy}
+                onClick={() => {
+                  setConfirmDelete(false);
+                  onDelete(note);
+                }}
+              >
+                Confirm delete
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </form>
   );
 }

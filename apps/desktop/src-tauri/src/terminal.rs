@@ -128,8 +128,7 @@ impl TerminalSessions {
         {
             // Some login-shell flows can end up at $HOME. Force the requested
             // working directory for each new session.
-            let bootstrap = format!("cd '{}'\n", shell_single_quoted(cwd));
-            if writer.write_all(bootstrap.as_bytes()).is_err() {
+            if writer.write_all(cd_command(Some(cwd)).as_bytes()).is_err() {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err("pty bootstrap write failed".into());
@@ -217,6 +216,11 @@ impl TerminalSessions {
             .map_err(|e| e.to_string())?;
         let _ = writer.flush();
         Ok(())
+    }
+
+    /// Send a shell `cd` into an existing session. `None` means the user's home (`~`).
+    pub fn cd(&self, id: &str, path: Option<&Path>) -> Result<(), String> {
+        self.write(id, &cd_command(path))
     }
 
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {
@@ -322,8 +326,29 @@ fn ensure_utf8_lang(cmd: &mut CommandBuilder) {
 }
 
 #[cfg(not(windows))]
-fn shell_single_quoted(path: &Path) -> String {
+pub(crate) fn shell_single_quoted(path: &Path) -> String {
     path.to_string_lossy().replace('\'', "'\\''")
+}
+
+/// Shell command that changes directory; `None` uses home (`~`).
+pub(crate) fn cd_command(path: Option<&Path>) -> String {
+    #[cfg(windows)]
+    {
+        match path {
+            Some(p) => {
+                let escaped = p.to_string_lossy().replace('\'', "''");
+                format!("Set-Location -LiteralPath '{escaped}'\r\n")
+            }
+            None => "Set-Location ~\r\n".into(),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        match path {
+            Some(p) => format!("cd '{}'\n", shell_single_quoted(p)),
+            None => "cd ~\n".into(),
+        }
+    }
 }
 
 fn default_utf8_lang() -> &'static str {
@@ -456,6 +481,14 @@ mod tests {
     fn home_dir_resolves() {
         let home = home_dir().unwrap();
         assert!(home.is_absolute());
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn cd_command_quotes_path_and_home() {
+        assert_eq!(cd_command(None), "cd ~\n");
+        let path = PathBuf::from("/tmp/my project's");
+        assert_eq!(cd_command(Some(&path)), "cd '/tmp/my project'\\''s'\n");
     }
 
     #[test]

@@ -52,6 +52,10 @@ beforeEach(() => {
       case "delete_note":
         notes = notes.filter((n) => n.id !== args.idOrPath);
         return true;
+      case "list_skills":
+        return [];
+      case "get_skill":
+        return null;
       case "mcp_connect_info":
         return {
           mcpBinary: "/bin/personal-os-mcp",
@@ -65,6 +69,7 @@ beforeEach(() => {
       case "clear_workspace_folder":
         return {
           workspaceCwd: null,
+          fileTreeOpen: true,
           theme: {
             preset: "default",
             fontFamily: "monospace",
@@ -79,9 +84,13 @@ beforeEach(() => {
       case "pick_workspace_folder":
         return "/tmp/ws";
       case "terminal_write":
+      case "terminal_cd":
       case "terminal_resize":
       case "terminal_close":
-        return undefined;
+      case "list_workspace_dir":
+        return [];
+      case "read_workspace_file":
+        return { kind: "text", path: "", content: "" };
       default:
         throw new Error(`unexpected ${cmd}`);
     }
@@ -133,10 +142,11 @@ describe("desk", () => {
   });
 
   it("deletes a note after confirmation", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     renderApp();
     fireEvent.click(await screen.findByText("Morning routine"));
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    expect(await screen.findByRole("dialog", { name: /delete note/i })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
 
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("delete_note", { idOrPath: "n1" }));
     await waitFor(() => expect(screen.queryByText("Morning routine")).toBeNull());
@@ -173,6 +183,14 @@ describe("desk", () => {
     expect(screen.queryByText("Morning routine")).toBeNull();
     fireEvent.click(screen.getByRole("link", { name: "Home" }));
     expect(await screen.findByText("Morning routine")).toBeTruthy();
+  });
+
+  it("navigates to Skills", async () => {
+    renderApp("/");
+    await screen.findByText("Morning routine");
+    fireEvent.click(screen.getByRole("link", { name: "Skills" }));
+    expect(await screen.findByRole("region", { name: "Skills" })).toBeTruthy();
+    expect(screen.getByText(/select a skill or create a new one/i)).toBeTruthy();
   });
 
   it("does not create a terminal session until Terminal is first visited", async () => {
