@@ -5,6 +5,7 @@ import "@xterm/xterm/css/xterm.css";
 import { terminalResize, terminalWrite } from "../lib/tauriApi";
 import { listenTerminalData } from "../lib/terminalEvents";
 import type { TerminalTheme } from "../lib/tauriApi";
+import { toXtermTheme } from "../lib/terminalTheme";
 
 type Props = { sessionId: string; active: boolean; theme: TerminalTheme };
 
@@ -24,7 +25,8 @@ export function XtermPane({ sessionId, active, theme }: Props) {
       cursorBlink: true,
       fontFamily: t.fontFamily,
       fontSize: t.fontSize,
-      theme: { foreground: t.foreground, background: t.background, cursor: t.cursor },
+      lineHeight: 1.25,
+      theme: toXtermTheme(t),
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -70,11 +72,7 @@ export function XtermPane({ sessionId, active, theme }: Props) {
     if (!term) return;
     term.options.fontFamily = theme.fontFamily;
     term.options.fontSize = theme.fontSize;
-    term.options.theme = {
-      foreground: theme.foreground,
-      background: theme.background,
-      cursor: theme.cursor,
-    };
+    term.options.theme = toXtermTheme(theme);
     if (!activeRef.current) return;
     try {
       fitRef.current?.fit();

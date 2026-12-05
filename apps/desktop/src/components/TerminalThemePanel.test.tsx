@@ -21,9 +21,22 @@ describe("TerminalThemePanel", () => {
   });
 
   it("matches Rust preset colors", () => {
-    expect(presetTheme("default")).toMatchObject({ foreground: "#f5f0eb", background: "#1e1b19", cursor: "#f5f0eb" });
-    expect(presetTheme("solarized-dark")).toMatchObject({ foreground: "#839496", background: "#002b36", cursor: "#93a1a1" });
-    expect(presetTheme("monokai")).toMatchObject({ foreground: "#f8f8f2", background: "#272822", cursor: "#f8f8f0" });
+    expect(presetTheme("default")).toMatchObject({
+      foreground: "#cdd6f4",
+      background: "#1e1e2e",
+      cursor: "#f5e0dc",
+      fontSize: 15,
+    });
+    expect(presetTheme("solarized-dark")).toMatchObject({
+      foreground: "#839496",
+      background: "#002b36",
+      cursor: "#93a1a1",
+    });
+    expect(presetTheme("monokai")).toMatchObject({
+      foreground: "#f8f8f2",
+      background: "#272822",
+      cursor: "#f8f8f0",
+    });
   });
 
   it("switches to custom on manual edits", () => {

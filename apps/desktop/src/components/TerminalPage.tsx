@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { listenTerminalExit, listenTerminalPrefs } from "../lib/terminalEvents";
 import { FilePreview } from "./FilePreview";
 import { FileTree } from "./FileTree";
@@ -23,9 +24,11 @@ type Status = { kind: "info" | "error"; text: string } | null;
 type TerminalPageProps = {
   /** True while the Terminal route is shown. Sessions are first created on the first visit. */
   visible: boolean;
+  /** When set, workspace label + tabs render into the app topbar instead of the page. */
+  headerSlot?: HTMLElement | null;
 };
 
-export function TerminalPage({ visible }: TerminalPageProps) {
+export function TerminalPage({ visible, headerSlot = null }: TerminalPageProps) {
   const [tabs, setTabs] = useState<TerminalSessionInfo[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [status, setStatus] = useState<Status>(null);
@@ -208,8 +211,24 @@ export function TerminalPage({ visible }: TerminalPageProps) {
     }
   };
 
-  return (
-    <section className="terminalPage" aria-label="Terminal">
+  const workspaceLabel = folderDisplayName(prefs?.workspaceCwd ?? null);
+
+  const headerChrome = (
+    <div className="terminalHeaderChrome">
+      <div className="terminalWorkspaceLabel">
+        <span
+          className="terminalCwd"
+          data-testid="terminal-cwd"
+          title={prefs?.workspaceCwd ?? "Home"}
+        >
+          {workspaceLabel}
+        </span>
+        {prefs?.workspaceCwd ? (
+          <button type="button" className="terminalStripBtn" onClick={() => void clearWorkspace()}>
+            Clear
+          </button>
+        ) : null}
+      </div>
       <div className="terminalTabs" role="tablist" aria-label="Terminal sessions">
         {tabs.map((tab) => (
           <div key={tab.id} className={tab.id === activeId ? "terminalTab isActive" : "terminalTab"}>
@@ -243,70 +262,84 @@ export function TerminalPage({ visible }: TerminalPageProps) {
           </button>
         )}
       </div>
-      <div className="terminalStrip">
-        <span className="terminalCwd" data-testid="terminal-cwd" title={prefs?.workspaceCwd ?? undefined}>
-          {prefs?.workspaceCwd ?? "Home"}
-        </span>
-        {prefs?.workspaceCwd && (
-          <button type="button" className="terminalStripBtn" onClick={() => void clearWorkspace()}>
-            Clear workspace
-          </button>
-        )}
-        <button
-          type="button"
-          className="terminalStripBtn"
-          aria-expanded={themeOpen}
-          onClick={() => setThemeOpen((o) => !o)}
-        >
-          Theme
-        </button>
-      </div>
-      {themeOpen && prefs && <TerminalThemePanel theme={prefs.theme} onChange={changeTheme} />}
-      <p
-        className={status?.kind === "error" ? "terminalStatus error" : "terminalStatus"}
-        role={status?.kind === "error" ? "alert" : "status"}
-      >
-        {status?.text ?? ""}
-      </p>
-      <div className="terminalWorkspace">
-        <FileTree
-          workspaceCwd={prefs?.workspaceCwd ?? null}
-          open={prefs?.fileTreeOpen ?? true}
-          onToggleOpen={toggleFileTree}
-          selectedPath={previewPath}
-          onSelectFile={setPreviewPath}
-        />
-        {previewPath ? (
-          <FilePreview relativePath={previewPath} onClose={() => setPreviewPath(null)} />
-        ) : null}
-        <div className="terminalMainColumn">
-          {activeId ? (
-            <div className="terminalBody">
-              <div className="terminalPanes">
-                {tabs.map((t) => (
-                  <XtermPane
-                    key={t.id}
-                    sessionId={t.id}
-                    active={t.id === activeId}
-                    theme={prefs?.theme ?? DEFAULT_THEME}
-                  />
-                ))}
-              </div>
-            </div>
-          ) : (
-            ready && (
-              <div className="terminalEmpty">
-                <p>No sessions</p>
-                <button type="button" onClick={() => void create()}>
-                  New terminal
-                </button>
-              </div>
-            )
-          )}
-        </div>
-      </div>
-    </section>
+    </div>
   );
+
+  const useAppHeader = Boolean(headerSlot);
+  let headerPortal: ReactNode = null;
+  if (useAppHeader && visible && headerSlot) {
+    headerPortal = createPortal(headerChrome, headerSlot);
+  }
+
+  return (
+    <>
+      {headerPortal}
+      <section className="terminalPage" aria-label="Terminal">
+        {!useAppHeader ? headerChrome : null}
+        <div className="terminalStrip">
+          <button
+            type="button"
+            className="terminalStripBtn"
+            aria-expanded={themeOpen}
+            onClick={() => setThemeOpen((o) => !o)}
+          >
+            Theme
+          </button>
+        </div>
+        {themeOpen && prefs && <TerminalThemePanel theme={prefs.theme} onChange={changeTheme} />}
+        <p
+          className={status?.kind === "error" ? "terminalStatus error" : "terminalStatus"}
+          role={status?.kind === "error" ? "alert" : "status"}
+        >
+          {status?.text ?? ""}
+        </p>
+        <div className="terminalWorkspace">
+          <FileTree
+            workspaceCwd={prefs?.workspaceCwd ?? null}
+            open={prefs?.fileTreeOpen ?? true}
+            onToggleOpen={toggleFileTree}
+            selectedPath={previewPath}
+            onSelectFile={setPreviewPath}
+          />
+          {previewPath ? (
+            <FilePreview relativePath={previewPath} onClose={() => setPreviewPath(null)} />
+          ) : null}
+          <div className="terminalMainColumn">
+            {activeId ? (
+              <div className="terminalBody">
+                <div className="terminalPanes">
+                  {tabs.map((t) => (
+                    <XtermPane
+                      key={t.id}
+                      sessionId={t.id}
+                      active={t.id === activeId}
+                      theme={prefs?.theme ?? DEFAULT_THEME}
+                    />
+                  ))}
+                </div>
+              </div>
+            ) : (
+              ready && (
+                <div className="terminalEmpty">
+                  <p>No sessions</p>
+                  <button type="button" onClick={() => void create()}>
+                    New terminal
+                  </button>
+                </div>
+              )
+            )}
+          </div>
+        </div>
+      </section>
+    </>
+  );
+}
+
+/** Basename of a workspace path, or `Home` when unset. */
+export function folderDisplayName(cwd: string | null): string {
+  if (!cwd) return "Home";
+  const parts = cwd.replace(/\\/g, "/").split("/").filter(Boolean);
+  return parts[parts.length - 1] || cwd;
 }
 
 function errorText(e: unknown): string {

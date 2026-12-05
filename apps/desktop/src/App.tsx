@@ -1,4 +1,5 @@
-import { NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { useState } from "react";
+import { NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { ConnectMcp } from "./components/ConnectMcp";
 import { Desk } from "./components/Desk";
 import { SkillsPage } from "./components/SkillsPage";
@@ -7,25 +8,20 @@ import { TerminalPage } from "./components/TerminalPage";
 const navClass = ({ isActive }: { isActive: boolean }) => (isActive ? "isActive" : "");
 
 export function App() {
-  const navigate = useNavigate();
   const { pathname } = useLocation();
   const onTerminal = pathname === "/terminal";
+  const [headerLeading, setHeaderLeading] = useState<HTMLDivElement | null>(null);
+
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="topbarInner">
-          <div className="brand">
-            <h1>Chit</h1>
-            <p className="tagline">
-              The local consciousness layer and MCP runtime for personal AI agents.
-            </p>
-            <button
-              type="button"
-              className="brandHome"
-              aria-label="Home"
-              onClick={() => navigate("/")}
-            />
-          </div>
+          <div
+            className="topbarLeading"
+            ref={setHeaderLeading}
+            data-testid="app-header-leading"
+            aria-hidden={!onTerminal}
+          />
           <nav className="deskNav" aria-label="Desk">
             <NavLink to="/" end className={navClass}>
               Home
@@ -51,7 +47,7 @@ export function App() {
         </Routes>
       </div>
       <div className={onTerminal ? "terminalHost isVisible" : "terminalHost"} aria-hidden={!onTerminal}>
-        <TerminalPage visible={onTerminal} />
+        <TerminalPage visible={onTerminal} headerSlot={headerLeading} />
       </div>
     </div>
   );

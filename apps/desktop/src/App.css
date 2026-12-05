@@ -39,32 +39,40 @@ button:disabled { cursor: default; opacity: 0.55; }
 
 .topbar { flex: none; background: transparent; border-bottom: 1px solid var(--line); }
 .topbarInner {
-  min-height: 76px;
-  padding: 0 24px;
+  min-height: 44px;
+  padding: 6px 16px;
   display: flex;
   align-items: center;
-  gap: 28px;
+  gap: 16px;
 }
-.brand { position: relative; }
-.brandHome {
-  position: absolute;
-  inset: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
+.topbarLeading {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
 }
-.brandHome:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; }
-.brand h1 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: 1.7rem;
-  font-weight: 500;
-  letter-spacing: -0.02em;
-  line-height: 1.1;
+.topbarLeading:empty { display: none; }
+.terminalHeaderChrome {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
 }
-.brand p { margin: 0; color: var(--outline); font-size: 0.84rem; }
-.deskNav { display: flex; align-items: center; gap: 22px; margin-left: auto; }
+.terminalWorkspaceLabel {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 14rem;
+}
+.terminalWorkspaceLabel .terminalCwd {
+  flex: none;
+  max-width: 11rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+.deskNav { display: flex; align-items: center; gap: 18px; margin-left: auto; flex: none; }
 .deskNav a {
   color: var(--outline);
   font-size: 0.98rem;
@@ -167,6 +175,63 @@ button:disabled { cursor: default; opacity: 0.55; }
 .markdownViewer ul, .markdownViewer ol { padding-left: 1.4em; list-style: revert; }
 .markdownViewer a { color: var(--primary); }
 
+/* VS Code–style markdown (file preview) */
+.markdownViewer.isEditor {
+  color: #cccccc;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.6;
+  max-width: 52rem;
+}
+.markdownViewer.isEditor h1,
+.markdownViewer.isEditor h2,
+.markdownViewer.isEditor h3,
+.markdownViewer.isEditor h4 {
+  font-family: inherit;
+  font-weight: 600;
+  color: #e8e8e8;
+  border-bottom: 1px solid #3c3c3c;
+  padding-bottom: 0.3em;
+  margin: 1.2em 0 0.6em;
+}
+.markdownViewer.isEditor h1 { font-size: 2em; border-bottom-width: 1px; }
+.markdownViewer.isEditor h2 { font-size: 1.5em; }
+.markdownViewer.isEditor h3 { font-size: 1.25em; border-bottom: 0; }
+.markdownViewer.isEditor a { color: #3794ff; text-decoration: none; }
+.markdownViewer.isEditor a:hover { text-decoration: underline; }
+.markdownViewer.isEditor pre {
+  background: #161616;
+  border: 1px solid #3c3c3c;
+  border-radius: 4px;
+  padding: 12px 14px;
+  color: #d4d4d4;
+}
+.markdownViewer.isEditor p code,
+.markdownViewer.isEditor li code {
+  background: #2d2d2d;
+  color: #ce9178;
+  border-radius: 3px;
+  padding: 0.15em 0.4em;
+}
+.markdownViewer.isEditor blockquote {
+  margin: 0.8em 0;
+  padding: 0 0.8em;
+  border-left: 4px solid #3c3c3c;
+  color: #9d9d9d;
+}
+.markdownViewer.isEditor table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 1em 0;
+}
+.markdownViewer.isEditor th,
+.markdownViewer.isEditor td {
+  border: 1px solid #3c3c3c;
+  padding: 6px 10px;
+}
+.markdownViewer.isEditor th { background: #2d2d2d; }
+.markdownViewer.isEditor hr { border: 0; border-top: 1px solid #3c3c3c; margin: 1.2em 0; }
+
 .shelves h2, .notes header { margin-bottom: 8px; }
 .notes header { display: flex; justify-content: space-between; align-items: center; }
 .shelves li button, .notes li button {
@@ -194,8 +259,8 @@ button:disabled { cursor: default; opacity: 0.55; }
 .terminalHost { display: none; flex: 1; min-height: 0; flex-direction: column; }
 .terminalHost.isVisible { display: flex; }
 
-.terminalPage { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 12px 24px 16px; gap: 8px; }
-.terminalTabs { display: flex; align-items: center; gap: 6px; flex: none; min-height: 34px; overflow-x: auto; }
+.terminalPage { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 8px 16px 12px; gap: 6px; }
+.terminalTabs { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; min-height: 30px; overflow-x: auto; }
 .terminalTab {
   display: flex;
   align-items: center;
@@ -214,8 +279,8 @@ button:disabled { cursor: default; opacity: 0.55; }
   border-radius: 6px;
   background: var(--surface);
 }
-.terminalStrip { display: flex; align-items: center; gap: 8px; flex: none; font-size: 0.85rem; }
-.terminalCwd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--outline); }
+.terminalStrip { display: flex; align-items: center; gap: 8px; flex: none; font-size: 0.85rem; justify-content: flex-end; }
+.terminalCwd { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--outline); }
 .terminalStripBtn { border: 1px solid var(--outline-variant, var(--outline)); background: transparent; border-radius: 6px; padding: 2px 10px; font-size: inherit; }
 .terminalThemePanel { flex: none; min-height: 24px; border: 1px solid var(--outline-variant, var(--outline)); border-radius: 8px; padding: 8px; display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: flex-end; }
 .themeField { display: flex; flex-direction: column; gap: 2px; font-size: 0.8rem; color: var(--outline); }
@@ -232,7 +297,7 @@ button:disabled { cursor: default; opacity: 0.55; }
   min-width: 0;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #1e1b19;
+  background: #1e1e2e;
   overflow: hidden;
 }
 .xtermPane { position: absolute; inset: 0; padding: 4px; }
@@ -292,15 +357,17 @@ button:disabled { cursor: default; opacity: 0.55; }
   display: flex;
   gap: 8px;
 }
+/* VS Code–style explorer + editor chrome on Terminal */
 .fileTreeSidebar {
   flex: none;
-  width: 220px;
+  width: 240px;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
+  border: 1px solid #3c3c3c;
+  border-radius: 0;
+  background: #252526;
+  color: #cccccc;
   overflow: hidden;
 }
 .fileTreeSidebar.isCollapsed { width: 36px; }
@@ -310,21 +377,23 @@ button:disabled { cursor: default; opacity: 0.55; }
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--line);
-  font-size: 0.8rem;
-  color: var(--outline);
+  padding: 8px 10px;
+  border-bottom: 1px solid #3c3c3c;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #bbbbbb;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.06em;
 }
 .fileTreeHeader button {
   border: 0;
   background: transparent;
   padding: 2px 6px;
-  color: var(--outline);
+  color: #cccccc;
 }
-.fileTreeBody { flex: 1; min-height: 0; overflow: auto; padding: 6px; }
-.fileTreeEmpty { margin: 8px; font-size: 0.85rem; color: var(--outline); }
+.fileTreeHeader button:hover { background: #2a2d2e; }
+.fileTreeBody { flex: 1; min-height: 0; overflow: auto; padding: 4px 0; }
+.fileTreeEmpty { margin: 8px 12px; font-size: 0.82rem; color: #858585; }
 .fileTreeList { list-style: none; margin: 0; padding: 0; }
 .fileTreeList ul { list-style: none; margin: 0; padding-left: 12px; }
 .fileTreeRow {
@@ -332,35 +401,81 @@ button:disabled { cursor: default; opacity: 0.55; }
   text-align: left;
   border: 0;
   background: transparent;
-  border-radius: 4px;
-  padding: 3px 6px;
-  font-size: 0.85rem;
+  border-radius: 0;
+  padding: 3px 10px;
+  font-size: 0.82rem;
+  color: #cccccc;
   display: flex;
   align-items: center;
   gap: 4px;
 }
-.fileTreeRow:hover { background: var(--surface-container); }
-.fileTreeRow.isSelected { background: var(--surface-container); font-weight: 600; }
-.fileTreeChevron { width: 1rem; color: var(--outline); flex: none; }
+.fileTreeRow:hover { background: #2a2d2e; }
+.fileTreeRow.isSelected { background: #37373d; color: #ffffff; }
+.fileTreeChevron { width: 1rem; color: #858585; flex: none; }
+
 .filePreviewPane {
   flex: 1;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
+  border: 1px solid #3c3c3c;
+  border-radius: 0;
+  background: #1e1e1e;
+  color: #d4d4d4;
   overflow: hidden;
 }
-.filePreviewHeader {
+.filePreviewTabBar {
   flex: none;
+  display: flex;
+  align-items: stretch;
+  background: #252526;
+  border-bottom: 1px solid #3c3c3c;
+  min-height: 35px;
+}
+.filePreviewTab {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--line);
-  font-size: 0.85rem;
+  max-width: 16rem;
+  padding: 0 10px 0 14px;
+  border-right: 1px solid #3c3c3c;
+  background: #2d2d2d;
+  color: #969696;
+  font-size: 0.82rem;
+}
+.filePreviewTab.isActive {
+  background: #1e1e1e;
+  color: #ffffff;
+  border-top: 1px solid #007acc;
+  margin-top: -1px;
+}
+.filePreviewTabName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.filePreviewTabClose {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 1rem;
+  line-height: 1;
+  opacity: 0.7;
+}
+.filePreviewTabClose:hover { background: #3c3c3c; opacity: 1; }
+.filePreviewBreadcrumb {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 12px;
+  border-bottom: 1px solid #3c3c3c;
+  background: #1e1e1e;
+  font-size: 0.78rem;
 }
 .filePreviewPath {
   flex: 1;
@@ -368,20 +483,54 @@ button:disabled { cursor: default; opacity: 0.55; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--outline);
+  color: #bbbbbb;
+}
+.filePreviewLang {
+  flex: none;
+  color: #858585;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 0.7rem;
 }
 .filePreviewBody {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 12px;
+  background: #1e1e1e;
 }
-.filePreviewBody pre {
+.filePreviewBody.isMarkdown { padding: 16px 20px 24px; }
+.filePreviewBody.isCode { padding: 0; }
+.filePreviewStatus { margin: 16px; color: #858585; font-size: 0.85rem; }
+.filePreviewStatus.isError { color: #f48771; }
+
+.fileCodeView {
   margin: 0;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-family: ui-monospace, monospace;
-  font-size: 0.85rem;
+  padding: 8px 0;
+  font-family: "SF Mono", Menlo, Monaco, Consolas, "Courier New", monospace;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #d4d4d4;
+  tab-size: 2;
+}
+.fileCodeView code { font: inherit; }
+.fileCodeLine {
+  display: flex;
+  min-height: 1.45em;
+}
+.fileCodeLine:hover { background: #2a2d2e; }
+.fileCodeGutter {
+  flex: none;
+  text-align: right;
+  padding: 0 12px 0 16px;
+  color: #858585;
+  user-select: none;
+  border-right: 1px solid #3c3c3c;
+}
+.fileCodeText {
+  flex: 1;
+  min-width: 0;
+  padding: 0 16px;
+  white-space: pre;
 }
 .terminalMainColumn {
   flex: 1;

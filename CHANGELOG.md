@@ -13,6 +13,14 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 - Chit: capture-aligned navigation with Home at `#/` and a full-page **Connect MCP** route at `#/connect`, where Cursor `mcpServers` JSON uses resolved `personal-os-mcp` and pack paths; the full-window desk remains on Home, and MCP writes apply immediately with the approval queue removed.
 
+## [0.1.6] - 2026-12-06
+
+### Changed
+
+- Chit topbar: removed brand/tagline; Terminal shows open-folder name and session tabs in the header.
+- Default terminal theme is **Agent (Catppuccin Mocha)** with full ANSI colors and 15px font for long agent transcripts.
+- Terminal file tree and file preview use a VS Code Dark–style chrome (tabs, gutters, markdown preview).
+
 ## [0.1.5] - 2026-12-06
 
 ### Added

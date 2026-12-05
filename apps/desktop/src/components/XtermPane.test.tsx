@@ -79,8 +79,14 @@ describe("XtermPane", () => {
     listen.mockResolvedValue(() => {});
     const { rerender } = render(<XtermPane sessionId="s3" active={true} theme={DEFAULT_THEME} />);
     const term = onDataSpy.mock.contexts[0] as Terminal;
-    expect(term.options.theme).toMatchObject({ background: "#1e1b19", foreground: "#f5f0eb", cursor: "#f5f0eb" });
-    expect(term.options.fontSize).toBe(14);
+    expect(term.options.theme).toMatchObject({
+      background: "#1e1e2e",
+      foreground: "#cdd6f4",
+      cursor: "#f5e0dc",
+      green: "#a6e3a1",
+      blue: "#89b4fa",
+    });
+    expect(term.options.fontSize).toBe(15);
 
     const next = { ...presetTheme("monokai")!, fontFamily: "Fira Code", fontSize: 20 };
     await act(async () => {

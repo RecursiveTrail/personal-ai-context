@@ -73,10 +73,10 @@ beforeEach(() => {
           theme: {
             preset: "default",
             fontFamily: "monospace",
-            fontSize: 14,
-            foreground: "#f5f0eb",
-            background: "#1e1b19",
-            cursor: "#f5f0eb",
+            fontSize: 15,
+            foreground: "#cdd6f4",
+            background: "#1e1e2e",
+            cursor: "#f5e0dc",
           },
         };
       case "set_terminal_prefs":
@@ -219,9 +219,17 @@ describe("desk", () => {
     expect(screen.getByRole("region", { name: "Terminal", hidden: true })).toBeTruthy();
   });
 
-  it("brand home returns to the desk", async () => {
+  it("nav Home returns to the desk", async () => {
     renderApp("/connect");
-    fireEvent.click(screen.getByRole("button", { name: "Home" }));
+    fireEvent.click(screen.getByRole("link", { name: "Home" }));
     expect(await screen.findByText("Morning routine")).toBeTruthy();
+  });
+
+  it("shows workspace folder and terminal tabs in the topbar on Terminal", async () => {
+    renderApp("/terminal");
+    expect(await screen.findByRole("tab", { name: "Terminal 1" })).toBeTruthy();
+    expect(screen.getByTestId("terminal-cwd")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Chit" })).toBeNull();
+    expect(screen.queryByText(/local consciousness layer/i)).toBeNull();
   });
 });

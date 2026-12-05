@@ -62,9 +62,9 @@ Home has three columns:
 Terminal workspace and theme:
 
 - **File → Open Folder…** (`⌘O` on macOS, `Ctrl+O` on Windows/Linux) sets the workspace folder. The **active** tab receives a shell `cd`; **new** tabs start in that folder. When no workspace is set (or the saved path is missing), new tabs start in the user home directory.
-- **Clear workspace** on the Terminal status strip clears the saved folder, `cd`s the active tab to home, and makes new tabs start in user home (the strip shows the path, or `Home` when unset).
+- On Terminal, the compact topbar shows the open folder name (or `Home`) and session tabs; **Clear** resets the workspace and `cd`s the active tab to home. New tabs start in user home when cleared.
 - With a workspace open, the left **file tree** lists files and folders (skipping heavy dirs such as `node_modules` and `.git`). Click a file for a split read-only preview; `.md` is rendered as Markdown.
-- **Theme** on the Terminal status strip toggles a panel with presets (**Default**, **Solarized Dark**, **Monokai**; manual edits switch to **Custom**), font family, font size (`10`–`32`), and foreground, background, and cursor colors, applied live to all open tabs.
+- **Theme** on the Terminal page toggles a panel with presets (**Default**, **Solarized Dark**, **Monokai**; manual edits switch to **Custom**), font family, font size (`10`–`32`), and foreground, background, and cursor colors, applied live to all open tabs.
 - Terminal preferences (workspace folder, theme, file-tree open state) persist at `~/.personal-os/chit-terminal.json` (`%USERPROFILE%\.personal-os\chit-terminal.json` on Windows), outside the Personal OS pack.
 
 Desk edits and MCP writes both land in the pack immediately. A leftover `_meta/pending/` directory from older builds is ignored; the note scanner skips `_meta/`.

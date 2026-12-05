@@ -24,10 +24,10 @@ let prefs: any;
 const defaultTheme = {
   preset: "default",
   fontFamily: "monospace",
-  fontSize: 14,
-  foreground: "#f5f0eb",
-  background: "#1e1b19",
-  cursor: "#f5f0eb",
+  fontSize: 15,
+  foreground: "#cdd6f4",
+  background: "#1e1e2e",
+  cursor: "#f5e0dc",
 };
 
 beforeEach(() => {
@@ -189,18 +189,16 @@ describe("TerminalPage", () => {
     expect(screen.queryByText("Session exited")).toBeNull();
   });
 
-  it("shows Home, then the workspace path after prefs load", async () => {
+  it("shows Home, then the folder basename after prefs load", async () => {
     const { unmount } = render(<TerminalPage visible />);
     expect((await screen.findByTestId("terminal-cwd")).textContent).toBe("Home");
-    expect(screen.queryByRole("button", { name: "Clear workspace" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
     unmount();
 
     prefs = { workspaceCwd: "/Users/me/proj", theme: defaultTheme };
     render(<TerminalPage visible />);
-    await waitFor(() =>
-      expect(screen.getByTestId("terminal-cwd").textContent).toBe("/Users/me/proj"),
-    );
-    expect(screen.getByRole("button", { name: "Clear workspace" })).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("terminal-cwd").textContent).toBe("proj"));
+    expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
   });
 
   it("updates the path from terminal://prefs events", async () => {
@@ -211,7 +209,7 @@ describe("TerminalPage", () => {
         payload: { workspaceCwd: "/tmp/ws", theme: defaultTheme },
       }),
     );
-    await waitFor(() => expect(screen.getByTestId("terminal-cwd").textContent).toBe("/tmp/ws"));
+    await waitFor(() => expect(screen.getByTestId("terminal-cwd").textContent).toBe("ws"));
   });
 
   it("cds only the active tab when workspace folder changes via prefs", async () => {
@@ -235,26 +233,26 @@ describe("TerminalPage", () => {
     expect(cds).toHaveLength(1);
   });
 
-  it("cds active tab to home when Clear workspace is clicked", async () => {
+  it("cds active tab to home when Clear is clicked", async () => {
     prefs = { workspaceCwd: "/Users/me/proj", theme: defaultTheme };
     render(<TerminalPage visible />);
     await screen.findByRole("tab", { name: "Terminal 1" });
-    const clear = await screen.findByRole("button", { name: "Clear workspace" });
+    const clear = await screen.findByRole("button", { name: "Clear" });
     fireEvent.click(clear);
     await waitFor(() => expect(screen.getByTestId("terminal-cwd").textContent).toBe("Home"));
     expect(invoke).toHaveBeenCalledWith("clear_workspace_folder");
     expect(invoke).toHaveBeenCalledWith("terminal_cd", { id: "term_1", path: null });
-    expect(screen.queryByRole("button", { name: "Clear workspace" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
   });
 
-  it("Clear workspace calls clear_workspace_folder and shows Home", async () => {
+  it("Clear calls clear_workspace_folder and shows Home", async () => {
     prefs = { workspaceCwd: "/Users/me/proj", theme: defaultTheme };
     render(<TerminalPage visible />);
-    const clear = await screen.findByRole("button", { name: "Clear workspace" });
+    const clear = await screen.findByRole("button", { name: "Clear" });
     fireEvent.click(clear);
     await waitFor(() => expect(screen.getByTestId("terminal-cwd").textContent).toBe("Home"));
     expect(invoke).toHaveBeenCalledWith("clear_workspace_folder");
-    expect(screen.queryByRole("button", { name: "Clear workspace" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
   });
 
   it("shows a file tree for the workspace and opens a markdown preview", async () => {
@@ -264,7 +262,7 @@ describe("TerminalPage", () => {
     fireEvent.click(await screen.findByRole("button", { name: "readme.md" }));
     expect(await screen.findByRole("region", { name: "File preview" })).toBeTruthy();
     expect(await screen.findByRole("heading", { level: 1, name: "Hello" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close readme.md" }));
     await waitFor(() => expect(screen.queryByRole("region", { name: "File preview" })).toBeNull());
   });
 
