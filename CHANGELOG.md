@@ -9,6 +9,16 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 - Importing an older pack without `_meta/shelves.json` adds missing shelves and leaves existing shelf names, descriptions, and colors as they are.
 - An imported note whose path is already used gets a numeric suffix, and Mac archive junk is ignored.
 
+## [0.1.9] - 2026-12-06
+
+### Fixed
+
+- Chit updater: available-update payloads now expose camelCase `assetUrl` / `assetDigest`, so **Download** no longer fails with a missing `assetUrl` argument.
+
+### Changed
+
+- **Check for Updates…** moved from File to the Chit app menu (below About on macOS; Help elsewhere).
+
 ## [0.1.8] - 2026-12-06
 
 ### Added

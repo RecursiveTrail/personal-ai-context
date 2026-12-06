@@ -108,10 +108,12 @@ pub fn is_allowed_download_url(url: &str) -> Result<(), String> {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum UpdateCheckResult {
+    #[serde(rename_all = "camelCase")]
     UpToDate {
         current: String,
         latest: String,
     },
+    #[serde(rename_all = "camelCase")]
     Available {
         current: String,
         latest: String,
@@ -120,11 +122,13 @@ pub enum UpdateCheckResult {
         asset_url: String,
         asset_digest: Option<String>,
     },
+    #[serde(rename_all = "camelCase")]
     Unsupported {
         current: String,
         latest: String,
         release_url: String,
     },
+    #[serde(rename_all = "camelCase")]
     Error {
         message: String,
     },
@@ -897,6 +901,24 @@ mod tests {
     #[test]
     fn normalize_strips_capital_v() {
         assert_eq!(normalize_tag("V0.2.0"), "0.2.0");
+    }
+
+    #[test]
+    fn available_result_serializes_camel_case_fields() {
+        let json = serde_json::to_value(UpdateCheckResult::Available {
+            current: "0.1.7".into(),
+            latest: "0.1.8".into(),
+            notes: Some("hi".into()),
+            asset_name: "Chit_0.1.8_aarch64.dmg".into(),
+            asset_url: "https://example.com/a.dmg".into(),
+            asset_digest: Some("sha256:abc".into()),
+        })
+        .unwrap();
+        assert_eq!(json["status"], "available");
+        assert_eq!(json["assetUrl"], "https://example.com/a.dmg");
+        assert_eq!(json["assetName"], "Chit_0.1.8_aarch64.dmg");
+        assert_eq!(json["assetDigest"], "sha256:abc");
+        assert!(json.get("asset_url").is_none());
     }
 
     #[tokio::test]

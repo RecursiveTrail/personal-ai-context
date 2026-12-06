@@ -544,7 +544,7 @@ const MENU_OPEN_FOLDER: &str = "open-folder";
 const MENU_CHANGE_PACK: &str = "change-pack-folder";
 /// Menu item id for File → Preferences….
 const MENU_PREFERENCES: &str = "preferences";
-/// Menu item id for File → Check for Updates….
+/// Menu item id for Chit (app) → Check for Updates… (below About on macOS).
 const MENU_CHECK_UPDATES: &str = "check-updates";
 /// Menu item id for View → Open Pack Folder.
 const MENU_OPEN_PACK: &str = "open-pack-folder";
@@ -622,7 +622,31 @@ async fn pick_workspace_folder(
     pick_workspace_folder_impl(&app, &prefs, Some(&window)).await
 }
 
-/// Default app menu: File (terminal folder, change pack, prefs, updates) + View (open pack).
+/// Insert **Check for Updates…** into the macOS app menu directly below About.
+fn insert_check_updates_in_app_menu(
+    app_menu: &tauri::menu::Submenu<tauri::Wry>,
+    check_updates: &impl tauri::menu::IsMenuItem<tauri::Wry>,
+) -> tauri::Result<()> {
+    let items = app_menu.items()?;
+    let about_idx = items.iter().position(|item| match item {
+        MenuItemKind::MenuItem(mi) => mi
+            .text()
+            .map(|t| t.starts_with("About "))
+            .unwrap_or(false),
+        MenuItemKind::Predefined(pi) => pi
+            .text()
+            .map(|t| t.starts_with("About "))
+            .unwrap_or(false),
+        _ => false,
+    });
+    match about_idx {
+        Some(idx) => app_menu.insert(check_updates, idx + 1)?,
+        None => app_menu.prepend(check_updates)?,
+    }
+    Ok(())
+}
+
+/// Default app menu: File (terminal/pack/prefs) + View (open pack); Check for Updates under Chit/Help.
 fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
     let open = MenuItemBuilder::with_id(MENU_OPEN_FOLDER, "Open Terminal Folder…")
@@ -639,11 +663,12 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 
     let mut file_found = false;
     let mut view_found = false;
+    let mut updates_placed = false;
     for item in menu.items()? {
         if let MenuItemKind::Submenu(sub) = item {
-            match sub.text()?.as_str() {
+            let title = sub.text()?;
+            match title.as_str() {
                 "File" => {
-                    sub.prepend(&check_updates)?;
                     sub.prepend(&prefs)?;
                     sub.prepend(&change_pack)?;
                     sub.prepend(&open)?;
@@ -652,6 +677,17 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                 "View" => {
                     sub.prepend(&open_pack)?;
                     view_found = true;
+                }
+                "Help" if !cfg!(target_os = "macos") => {
+                    sub.prepend(&check_updates)?;
+                    updates_placed = true;
+                }
+                // macOS app menu is named after the product ("Chit").
+                name if cfg!(target_os = "macos")
+                    && (name == "Chit" || name.eq_ignore_ascii_case("chit")) =>
+                {
+                    insert_check_updates_in_app_menu(&sub, &check_updates)?;
+                    updates_placed = true;
                 }
                 _ => {}
             }
@@ -662,7 +698,6 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             .item(&open)
             .item(&change_pack)
             .item(&prefs)
-            .item(&check_updates)
             .build()?;
         menu.insert(&file, if cfg!(target_os = "macos") { 1 } else { 0 })?;
     }
@@ -670,6 +705,19 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         let view = SubmenuBuilder::new(app, "View").item(&open_pack).build()?;
         let insert_at = if cfg!(target_os = "macos") { 3 } else { 1 };
         menu.insert(&view, insert_at)?;
+    }
+    if !updates_placed {
+        if cfg!(target_os = "macos") {
+            // Fallback: prepend onto the first submenu (app menu).
+            if let Some(MenuItemKind::Submenu(sub)) = menu.items()?.into_iter().next() {
+                insert_check_updates_in_app_menu(&sub, &check_updates)?;
+            }
+        } else {
+            let help = SubmenuBuilder::new(app, "Help")
+                .item(&check_updates)
+                .build()?;
+            menu.append(&help)?;
+        }
     }
     Ok(menu)
 }
