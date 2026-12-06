@@ -9,6 +9,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import { App } from "./App";
+import { resetRestartStateLatch } from "./lib/restartStateLatch";
 import type { Note } from "./lib/tauriApi";
 
 const note = (over: Partial<Note>): Note => ({
@@ -103,6 +104,7 @@ async function defaultInvoke(cmd: string, args: any) {
 beforeEach(() => {
   notes = [note({}), note({ id: "n2", title: "Goals 2026", shelf: "goals", path: "goals/g.md" })];
   termCounter = 0;
+  resetRestartStateLatch();
   invoke.mockReset();
   invoke.mockImplementation(defaultInvoke);
 });
@@ -181,6 +183,38 @@ describe("restart state restore", () => {
       expect(invoke).toHaveBeenCalledWith("terminal_cd", { id: "term_1", path: "/tmp/a" }),
     );
     expect(invoke).toHaveBeenCalledWith("terminal_cd", { id: "term_2", path: "/tmp/b" });
+  });
+
+  it("reuses the first take_restart_state across remount (StrictMode)", async () => {
+    let takeCount = 0;
+    invoke.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "take_restart_state") {
+        takeCount += 1;
+        if (takeCount === 1) {
+          return {
+            version: 1,
+            route: "/terminal",
+            terminals: [
+              { title: "Build", cwd: "/tmp/a" },
+              { title: "Logs", cwd: "/tmp/b" },
+            ],
+            activeIndex: 0,
+            savedAt: "2026-12-06T06:00:00.000Z",
+          };
+        }
+        return null;
+      }
+      return defaultInvoke(cmd, args);
+    });
+
+    const first = renderApp("/");
+    expect(await screen.findByRole("tab", { name: "Build" })).toBeTruthy();
+    first.unmount();
+
+    renderApp("/");
+    expect(await screen.findByRole("tab", { name: "Build" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Logs" })).toBeTruthy();
+    expect(takeCount).toBe(1);
   });
 });
 

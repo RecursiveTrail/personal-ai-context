@@ -6,9 +6,9 @@ import { SkillsPage } from "./components/SkillsPage";
 import { TerminalPage, type RestartSnapshot } from "./components/TerminalPage";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { UpdateDialog } from "./components/UpdateDialog";
+import { takeRestartStateOnce } from "./lib/restartStateLatch";
 import {
   checkForUpdates,
-  takeRestartState,
   type RestartState,
   type UpdateCheckResult,
 } from "./lib/tauriApi";
@@ -31,7 +31,6 @@ export function App() {
   );
   const terminalSnapshotRef = useRef<RestartSnapshot>({ terminals: [], activeIndex: 0 });
   const launchCheckStarted = useRef(false);
-  const restartTakeStarted = useRef(false);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -58,12 +57,13 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (restartTakeStarted.current) return;
-    restartTakeStarted.current = true;
-    void takeRestartState()
+    let active = true;
+    void takeRestartStateOnce()
       .then((state) => {
+        if (!active) return;
         if (!state || state.version !== 1) {
-          setRestartBootstrap(null);
+          // Do not wipe a bootstrap already applied on this mount.
+          setRestartBootstrap((prev) => (prev === undefined ? null : prev));
           return;
         }
         setRestartBootstrap({
@@ -73,8 +73,12 @@ export function App() {
         if (state.route) navigate(state.route, { replace: true });
       })
       .catch(() => {
-        setRestartBootstrap(null);
+        if (!active) return;
+        setRestartBootstrap((prev) => (prev === undefined ? null : prev));
       });
+    return () => {
+      active = false;
+    };
   }, [navigate]);
 
   const getRestartState = (): RestartState => ({
