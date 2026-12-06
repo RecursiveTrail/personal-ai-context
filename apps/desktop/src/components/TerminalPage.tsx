@@ -330,9 +330,10 @@ export function TerminalPage({
   };
 
   const workspaceLabel = folderDisplayName(prefs?.workspaceCwd ?? null);
+  const termChromeStyle = prefs ? chromeCssVars(chromeTokens(prefs.theme)) : undefined;
 
   const headerChrome = (
-    <div className="terminalHeaderChrome">
+    <div className="terminalHeaderChrome" style={termChromeStyle}>
       <span
         className="terminalCwd"
         data-testid="terminal-cwd"
@@ -388,7 +389,7 @@ export function TerminalPage({
       <section
         className="terminalPage"
         aria-label="Terminal"
-        style={prefs ? chromeCssVars(chromeTokens(prefs.theme)) : undefined}
+        style={termChromeStyle}
       >
         {!useAppHeader ? headerChrome : null}
         <p

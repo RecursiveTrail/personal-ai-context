@@ -408,4 +408,22 @@ describe("TerminalPage", () => {
     });
     expect(page.style.getPropertyValue("--term-accent")).toBe("#dc8a78");
   });
+
+  it("sets --term-* CSS vars on header chrome when portaled via headerSlot", async () => {
+    const slot = document.createElement("div");
+    document.body.appendChild(slot);
+    try {
+      render(<TerminalPage visible headerSlot={slot} />);
+      await waitFor(() => {
+        const chrome = slot.querySelector(".terminalHeaderChrome") as HTMLElement | null;
+        expect(chrome).toBeTruthy();
+        expect(chrome!.style.getPropertyValue("--term-bg")).toBe("#eff1f5");
+      });
+      const chrome = slot.querySelector(".terminalHeaderChrome") as HTMLElement;
+      expect(chrome.style.getPropertyValue("--term-accent")).toBe("#dc8a78");
+      expect(document.querySelector(".terminalPage .terminalHeaderChrome")).toBeNull();
+    } finally {
+      slot.remove();
+    }
+  });
 });
