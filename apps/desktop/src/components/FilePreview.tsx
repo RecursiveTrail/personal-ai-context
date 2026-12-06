@@ -171,27 +171,29 @@ export function FilePreview({
         </span>
         <span className="filePreviewLang">{languageHint(relativePath)}</span>
       </div>
-      <div className={isMarkdown ? "filePreviewBody isMarkdown" : "filePreviewBody isCode"}>
-        {loading ? <p className="filePreviewStatus">Loading…</p> : null}
-        {error ? (
-          <p role="alert" className="filePreviewStatus isError">
-            {error}
-          </p>
-        ) : null}
-        {content?.kind === "text" ? (
-          isMarkdown ? (
-            <MarkdownViewer
-              markdown={content.content}
-              label={`Preview of ${relativePath}`}
-              variant="desk"
-            />
-          ) : (
-            <CodeView content={content.content} onMouseUp={handleCodeMouseUp} />
-          )
-        ) : null}
-        {content?.kind === "binary" || content?.kind === "tooLarge" ? (
-          <p className="filePreviewStatus">{content.message}</p>
-        ) : null}
+      <div className="filePreviewContent">
+        <div className={isMarkdown ? "filePreviewBody isMarkdown" : "filePreviewBody isCode"}>
+          {loading ? <p className="filePreviewStatus">Loading…</p> : null}
+          {error ? (
+            <p role="alert" className="filePreviewStatus isError">
+              {error}
+            </p>
+          ) : null}
+          {content?.kind === "text" ? (
+            isMarkdown ? (
+              <MarkdownViewer
+                markdown={content.content}
+                label={`Preview of ${relativePath}`}
+                variant="desk"
+              />
+            ) : (
+              <CodeView content={content.content} onMouseUp={handleCodeMouseUp} />
+            )
+          ) : null}
+          {content?.kind === "binary" || content?.kind === "tooLarge" ? (
+            <p className="filePreviewStatus">{content.message}</p>
+          ) : null}
+        </div>
         {selection && lineRef && !isMarkdown && content?.kind === "text" ? (
           <div
             ref={toolbarRef}

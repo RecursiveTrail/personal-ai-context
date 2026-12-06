@@ -90,5 +90,10 @@ describe("FilePreview selection toolbar", () => {
 
     const addBtn = await screen.findByRole("button", { name: "Add to Terminal" });
     expect((addBtn as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await waitFor(() => {
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith("src/a.ts:1-2");
+    });
   });
 });
