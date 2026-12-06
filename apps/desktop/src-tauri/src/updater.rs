@@ -1,9 +1,19 @@
-//! GitHub Releases update check: semver compare, DMG asset pick, and latest API.
+//! GitHub Releases update check: semver compare, DMG asset pick, download, digest verify.
 
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter};
+use tokio::io::AsyncWriteExt;
 
 const RELEASES_LATEST_URL: &str =
     "https://api.github.com/repos/RecursiveTrail/personal-ai-context/releases/latest";
+const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+const DOWNLOAD_PROGRESS_EVENT: &str = "updater://download-progress";
 
 /// Strip a leading `v` / `V` from a release tag.
 pub fn normalize_tag(tag: &str) -> &str {
@@ -164,8 +174,60 @@ pub async fn check_for_updates_with_fetch(
     }
 }
 
+fn api_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .connect_timeout(HTTP_CONNECT_TIMEOUT)
+        .timeout(HTTP_REQUEST_TIMEOUT)
+        .build()
+        .map_err(|e| format!("failed to build HTTP client: {e}"))
+}
+
+fn download_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .connect_timeout(HTTP_CONNECT_TIMEOUT)
+        .timeout(DOWNLOAD_TIMEOUT)
+        .build()
+        .map_err(|e| format!("failed to build HTTP client: {e}"))
+}
+
+fn to_hex_lower(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Verify file contents against a GitHub-style `sha256:<hex>` digest field.
+pub fn verify_sha256(path: &Path, digest_field: &str) -> Result<(), String> {
+    let Some(expected_hex) = digest_field.strip_prefix("sha256:") else {
+        return Err(format!(
+            "unsupported digest format (expected sha256:hex): {digest_field}"
+        ));
+    };
+    if expected_hex.is_empty() {
+        return Err("empty sha256 digest".into());
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let actual = to_hex_lower(&Sha256::digest(&bytes));
+    if actual.eq_ignore_ascii_case(expected_hex) {
+        Ok(())
+    } else {
+        Err(format!(
+            "sha256 mismatch: expected {expected_hex}, got {actual}"
+        ))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DownloadUpdateResult {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct DownloadProgress {
+    received: u64,
+    total: Option<u64>,
+}
+
 async fn fetch_github_latest(current_version: &str) -> Result<String, String> {
-    let client = reqwest::Client::new();
+    let client = api_http_client()?;
     let response = client
         .get(RELEASES_LATEST_URL)
         .header("Accept", "application/vnd.github+json")
@@ -183,6 +245,89 @@ async fn fetch_github_latest(current_version: &str) -> Result<String, String> {
         .text()
         .await
         .map_err(|e| format!("failed to read GitHub Releases body: {e}"))
+}
+
+/// Stream `asset_url` to a temp DMG, emit progress, optionally verify `asset_digest`.
+#[tauri::command]
+pub async fn download_update(
+    app: AppHandle,
+    asset_url: String,
+    asset_digest: Option<String>,
+) -> Result<DownloadUpdateResult, String> {
+    let path = std::env::temp_dir().join(format!("chit-update-{}.dmg", uuid::Uuid::new_v4()));
+    download_update_to_path(&app, &asset_url, asset_digest.as_deref(), &path).await?;
+    Ok(DownloadUpdateResult {
+        path: path.to_string_lossy().into_owned(),
+    })
+}
+
+async fn download_update_to_path(
+    app: &AppHandle,
+    asset_url: &str,
+    asset_digest: Option<&str>,
+    path: &Path,
+) -> Result<(), String> {
+    let client = download_http_client()?;
+    let response = client
+        .get(asset_url)
+        .header(
+            "User-Agent",
+            format!("Chit/{}", env!("CARGO_PKG_VERSION")),
+        )
+        .send()
+        .await
+        .map_err(|e| format!("download request failed: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "download returned HTTP {}",
+            response.status()
+        ));
+    }
+
+    let total = response.content_length();
+    let mut file = tokio::fs::File::create(path)
+        .await
+        .map_err(|e| format!("create {}: {e}", path.display()))?;
+    let mut received: u64 = 0;
+    let mut stream = response.bytes_stream();
+
+    let cleanup = |path: &Path| {
+        let _ = std::fs::remove_file(path);
+    };
+
+    while let Some(chunk) = stream.next().await {
+        let chunk = match chunk {
+            Ok(c) => c,
+            Err(e) => {
+                cleanup(path);
+                return Err(format!("download stream error: {e}"));
+            }
+        };
+        if let Err(e) = file.write_all(&chunk).await {
+            cleanup(path);
+            return Err(format!("write {}: {e}", path.display()));
+        }
+        received = received.saturating_add(chunk.len() as u64);
+        let _ = app.emit(
+            DOWNLOAD_PROGRESS_EVENT,
+            DownloadProgress { received, total },
+        );
+    }
+
+    if let Err(e) = file.flush().await {
+        cleanup(path);
+        return Err(format!("flush {}: {e}", path.display()));
+    }
+    drop(file);
+
+    if let Some(digest) = asset_digest.filter(|d| !d.trim().is_empty()) {
+        if let Err(e) = verify_sha256(path, digest) {
+            cleanup(path);
+            return Err(e);
+        }
+    }
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -339,5 +484,37 @@ mod tests {
                 message: "network down".into(),
             }
         );
+    }
+
+    #[test]
+    fn verify_sha256_accepts_matching_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tiny.bin");
+        std::fs::write(&path, b"hello").unwrap();
+        // echo -n hello | shasum -a 256
+        let digest = "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        assert!(verify_sha256(&path, digest).is_ok());
+    }
+
+    #[test]
+    fn verify_sha256_rejects_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tiny.bin");
+        std::fs::write(&path, b"hello").unwrap();
+        let err = verify_sha256(
+            &path,
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        )
+        .unwrap_err();
+        assert!(err.contains("sha256 mismatch"), "{err}");
+    }
+
+    #[test]
+    fn verify_sha256_rejects_bad_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tiny.bin");
+        std::fs::write(&path, b"hello").unwrap();
+        let err = verify_sha256(&path, "md5:abc").unwrap_err();
+        assert!(err.contains("unsupported digest"), "{err}");
     }
 }

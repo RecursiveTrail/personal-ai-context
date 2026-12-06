@@ -585,7 +585,8 @@ pub fn run() {
             read_workspace_file,
             take_restart_state,
             save_restart_state,
-            updater::check_for_updates
+            updater::check_for_updates,
+            updater::download_update
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
