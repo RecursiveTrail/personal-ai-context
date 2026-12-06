@@ -2,13 +2,25 @@
 
 Local AI workbench and personal context layer for agents.
 
-Tauri companion for one on-disk Personal OS pack. The window is a desk for browsing shelves and editing notes, plus terminal, skills, and MCP connect. Rust keeps an in-memory index, writes version 1 Markdown, and serves localhost HTTP. Agents talk to the separate `personal-os-mcp` binary.
+Paiku is a Tauri desktop app around one on-disk Personal OS pack: shelves and notes, skills, a multi-tab terminal, and MCP connect. Rust keeps an in-memory index, writes version 1 Markdown, and serves localhost HTTP (`127.0.0.1:8787`). Agents talk to the bundled `personal-os-mcp` binary.
 
-Pack format matches [docs/pack-format.md](../../docs/pack-format.md). Tool and route shapes are in [docs/mcp-and-api.md](../../docs/mcp-and-api.md#desktop-companion).
+Pack format: [docs/pack-format.md](../../docs/pack-format.md). Tools and routes: [docs/mcp-and-api.md](../../docs/mcp-and-api.md#desktop-companion). Product overview: [root README](../../README.md).
+
+## What you get
+
+| Surface | What it does |
+|---------|----------------|
+| **Shelves** | Browse and edit Markdown notes grouped by shelf (only shelves with notes appear) |
+| **Skills** | Create/edit skills under `<pack>/skills`; **Link to…** / **Unlink** for agent skill folders |
+| **Terminal** | Multi-tab PTY with workspace file tree + preview (default launch route) |
+| **Connect MCP** | Copyable setup prompt for Claude / Cursor CLI / Antigravity; Cursor JSON secondary |
+| **Updates** | **Paiku → Check for Updates…** against GitHub Releases |
+
+Default pack root: **`~/Paiku`**. Config: `~/.paiku/paiku.json` (and `paiku-terminal.json`). Legacy `~/.personal-os/` paths are still reused when present.
 
 ## Install (macOS)
 
-Paiku release DMGs are ad-hoc signed (not Apple-notarized). Finder installs often show **“Paiku is damaged”**; use the CLI installer instead — it copies into `/Applications` and clears quarantine:
+Release DMGs are ad-hoc signed (not Apple-notarized). Finder installs often show **“Paiku is damaged”**; use the CLI installer — it copies into `/Applications` and clears quarantine:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.sh | bash
@@ -16,9 +28,30 @@ curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/
 
 Pin a version with `PAIKU_VERSION=0.2.0` (optional). Requires `curl`, `hdiutil`, `ditto`, and `python3` (stock on macOS).
 
-## Run
+If the app is already under `/Applications`:
 
-From the repository root, with Node.js 20+ and a stable Rust toolchain (see the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/)):
+```sh
+xattr -cr /Applications/Paiku.app && open -a Paiku
+```
+
+## How to use
+
+1. **Launch** — pack at `~/Paiku` (created if needed). Change it with **File → Change Pack Folder…**; reveal it with **View → Open Pack Folder**.
+2. **Terminal** (`#/terminal`) — open a workspace with **File → Open Terminal Folder…**; run agent CLIs; use the file tree for preview.
+3. **Shelves** (`#/shelves`) — **Create note** / **New shelf**; empty shelves stay hidden until they have a note. **Save** writes immediately.
+4. **Skills** (`#/skills`) — write Markdown skills; **Link to…** symlinks into another tool’s skills directory.
+5. **Connect MCP** (`#/connect`) — copy the setup prompt (or Cursor `mcpServers` JSON) pointing `personal-os-mcp` at your pack.
+
+Desk edits and MCP writes both land in the pack immediately. Capture can sync over `http://127.0.0.1:8787` when Paiku is running.
+
+```sh
+curl -s http://127.0.0.1:8787/health
+# {"ok":true,"notes":N}
+```
+
+## Develop from source
+
+Node.js 20+ and a stable Rust toolchain ([Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/)):
 
 ```sh
 npm install
@@ -26,76 +59,31 @@ npm run tauri:dev -w @personal-os/desktop
 # or: npm run build:desktop
 ```
 
-Cargo output defaults to `$TMPDIR/personal-os-desktop-target` (not `src-tauri/target`). That avoids macOS AppleDouble `._*` sidecars on exFAT checkouts, which break Tauri’s permission codegen. Override with `CARGO_TARGET_DIR` if you want.
-
-On first launch, Paiku uses **`~/Paiku`** as the pack root (created if needed). The path is saved in `~/.paiku/paiku.json`. Existing Paiku installs keep working: a saved pack path, or legacy `~/.personal-os/personal-os`, is reused. Shelf folders are created when you save notes into them. HTTP listens on `127.0.0.1:8787`.
-
-```sh
-curl -s http://127.0.0.1:8787/health
-```
-
-A healthy process returns `{"ok":true,"notes":N}`.
-
-Rust tests and the MCP binary:
+Cargo output defaults to `$TMPDIR/personal-os-desktop-target` (avoids AppleDouble `._*` on exFAT checkouts). Override with `CARGO_TARGET_DIR` if needed.
 
 ```sh
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 cargo build --bin personal-os-mcp --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```
 
-`cargo test` checks parse, store, sync, HTTP, and MCP behavior. It does not record timings. Reads after load use the in-memory index; a cold start for a few hundred notes is intended to land around half a second.
+Debug `personal-os-mcp` lives under `$TMPDIR/personal-os-desktop-target/debug/` when using the default target dir. It requires `--pack`. After external pack writes, call `reload_pack`. The Tauri process watches the pack (250ms debounce, full reload).
 
-The debug binary is under `$TMPDIR/personal-os-desktop-target/debug/personal-os-mcp` when using the default target dir. It requires `--pack` and loads its own index. After capture or another process writes the pack, call `reload_pack`. The Tauri process watches the directory itself (250ms debounce, then a full reload).
-
-## Desk
-
-Hash routes and a capture-aligned topbar:
+### Desk routes
 
 | Route | Purpose |
 |-------|---------|
-| `#/terminal` | Default launch route — multi-tab PTY; workspace file tree + preview |
-| `#/shelves` | Shelves and notes desk |
-| `#/skills` | Pack-backed skills under `<pack>/skills` (create/edit/preview Markdown) |
-| `#/connect` | Copyable setup prompt for Claude / Cursor CLI / Antigravity; Cursor JSON is secondary |
+| `#/terminal` | Default — multi-tab PTY; workspace tree + preview |
+| `#/shelves` | Shelves and notes |
+| `#/skills` | Pack-backed skills |
+| `#/connect` | MCP setup prompt + Cursor JSON |
 
-- **Terminal** (`#/terminal`) — default on launch; multi-tab interactive shell. Sessions survive navigating away; quitting Paiku ends them. Same trust model as a local terminal (no command sandbox).
-- **Shelves** (`#/shelves`) — full-window three-column desk.
-- **Skills** (`#/skills`) — list/create/edit/delete Markdown skills with Edit | Preview. **Link to…** creates a symlink of a skill into a folder you pick (for example an agent skills directory); **Unlink** removes that symlink only. Skills are not shelves and do not change the pack-format contract for notes.
-- **Connect MCP** (`#/connect`) — full page with a copyable setup prompt for Claude / Cursor CLI / Antigravity; Cursor `mcpServers` JSON remains under a collapsed section.
+Menus: **File → Change Pack Folder…**, **Open Terminal Folder…**, **Preferences…** (terminal theme); **View → Open Pack Folder**; **Paiku → Check for Updates…**.
 
-## Updates
+On macOS, when a newer release includes a matching DMG (`aarch64` / `x86_64`, else `universal`), the dialog can **Download** then **Install & Restart**. Unpackaged builds and non-macOS can still open the release page.
 
-**Paiku → Check for Updates…** (below About on macOS; Help on other platforms) queries the public GitHub Releases latest API for this repo (no gist, no silent install). A quiet check also runs once on launch and may show a dismissible banner.
+### Cursor MCP
 
-On macOS, when a newer release includes a matching DMG (`aarch64` / `x86_64`, else `universal`), the dialog offers **Download**, then **Install & Restart**. Cancel during download aborts the request and deletes the partial file. Install uses a detached post-exit helper: Paiku saves restart state, exits, then the helper mounts the DMG, replaces the running `.app`, and relaunches. After relaunch, Paiku restores the prior route and recreates terminal tabs (title + cwd only — no scrollback or running processes).
-
-Unpackaged builds (`tauri:dev`) and non-macOS can still report an update and open the release page; in-app replace requires a packaged `.app`.
-
-Shelves desk has three columns:
-
-- **Shelves.** “All notes” plus shelves that contain at least one note (`skills/` and `_meta/` are never listed).
-- **Notes.** Titles in the selected shelf, and **New note**.
-- **Detail.** When nothing is selected, an explainer describes shelves and offers **Create note** / **New shelf** (plus suggested shelf chips). Otherwise: title, shelf, tags, Markdown body. **Save** writes immediately. **Delete** asks for confirmation. An empty title or shelf cannot be saved.
-
-Menus and folders:
-
-- **View → Open Pack Folder** reveals the current pack root (notes + `skills/`) in the OS file manager.
-- **File → Change Pack Folder…** picks a new pack root and persists it in `paiku.json`.
-- **File → Open Terminal Folder…** (`⌘O` / `Ctrl+O`) sets the terminal workspace folder (not the pack). The **active** tab receives a shell `cd`; **new** tabs start in that folder. When no workspace is set (or the saved path is missing), new tabs start in the user home directory.
-- On Terminal, the topbar shows the open folder name (or `Home`) and browser-style session tabs.
-- With a workspace open, the left **file tree** lists files and folders (skipping heavy dirs such as `node_modules` and `.git`). Click a file for a split read-only preview; `.md` is rendered as Markdown.
-- **File → Preferences…** (⌘,) opens terminal theme settings (default **Soft / Catppuccin Latte**, plus Solarized Dark and Monokai).
-- Terminal preferences persist at `~/.paiku/paiku-terminal.json`; pack path and skill links persist at `~/.paiku/paiku.json`.
-
-Desk edits and MCP writes both land in the pack immediately. A leftover `_meta/pending/` directory from older builds is ignored; the note scanner skips `_meta/`.
-
-## Cursor MCP
-
-Paiku shows this snippet on **Connect MCP** (`#/connect`) (paths filled for this install).
-
-Connect leads with a copyable agent prompt; the JSON below is the Cursor settings fallback (paths filled in-app).
-
-Point `personal-os-mcp` at the companion pack, or at any version 1 directory such as `fixtures/personal-os`:
+Connect leads with a copyable agent prompt; JSON fallback (paths filled in-app):
 
 ```json
 {
@@ -113,20 +101,15 @@ Point `personal-os-mcp` at the companion pack, or at any version 1 directory suc
 
 Stdout is the MCP stream. Diagnostics go to stderr.
 
-Read tools match the Node server: `list_shelves`, `search_context`, `get_note`, and `reload_pack`. There is no `list_pending` tool.
+Read tools: `list_shelves`, `search_context`, `get_note`, `reload_pack`. Writes: `upsert_note`, `delete_note` (immediate).
 
-Writes apply immediately:
+### Capture sync
 
-- `upsert_note` with `{ "id"?, "title", "shelf", "body", "tags"? }` creates a note when `id` is omitted and updates when `id` is set. The return value is the saved note object (`id`, `title`, `shelf`, `tags`, `created`, `updated`, `body`, `path`). Omit `tags` on an update to keep the tags already on that note. An empty title or shelf is a tool error.
-- `delete_note` with `{ "idOrPath" }` returns `{ "ok": true }` when the note was removed and `{ "ok": false }` when it was not found. An empty `idOrPath` is a tool error.
+Capture `POST`s notes to `http://127.0.0.1:8787/sync`. Newer `updated` wins; deletes use `DELETE /notes/:id` when Paiku is up. Zip export remains the plugin path for `apps/context-mcp`.
 
-## Capture sync
+### Branding
 
-With the companion up, the capture app `POST`s its `localStorage` notes to `http://127.0.0.1:8787/sync`. HTTP writes apply immediately. Each id keeps the note whose `updated` timestamp is newer (equal timestamps take the incoming note only when the content differs; identical notes are not rewritten). `created` is kept from the first copy stored. Notes that exist only on the server stay. Deleting a note in capture sends a best-effort `DELETE /notes/:id` when the companion is up. A delete made while the companion was down is not sent and the note returns on the next sync; delete it in the desk or with `DELETE /notes/:id` once the companion is up. Zip export remains the plugin install path for `apps/context-mcp`.
-
-## Branding
-
-App icon source: `src-tauri/app-icon-source.png`. Regenerate platform icons with:
+App icon source: `src-tauri/app-icon-source.png`. Regenerate:
 
 ```sh
 npx tauri icon src-tauri/app-icon-source.png --output src-tauri/icons
