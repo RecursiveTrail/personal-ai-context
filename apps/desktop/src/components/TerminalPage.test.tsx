@@ -312,6 +312,25 @@ describe("TerminalPage", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: "File preview" })).toBeNull());
   });
 
+  it("resizes file tree width via pane splitter drag", async () => {
+    prefs = { workspaceCwd: "/tmp/ws", theme: defaultTheme, fileTreeOpen: true };
+    render(<TerminalPage visible />);
+    await screen.findByRole("complementary", { name: "Workspace files" });
+
+    const workspace = document.querySelector(".terminalWorkspace") as HTMLElement;
+    Object.defineProperty(workspace, "clientWidth", { configurable: true, value: 1200 });
+
+    const column = document.querySelector(".fileTreeColumn") as HTMLElement;
+    expect(column.style.width).toBe("220px");
+
+    const handle = screen.getByRole("separator", { name: "Resize file tree and terminal" });
+    fireEvent.pointerDown(handle, { clientX: 220, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: 280, pointerId: 1 });
+    fireEvent.pointerUp(window, { pointerId: 1 });
+
+    expect(column.style.width).toBe("280px");
+  });
+
   it("writes the line ref to the active terminal when Add to Terminal is clicked", async () => {
     prefs = { workspaceCwd: "/tmp/ws", theme: defaultTheme, fileTreeOpen: true };
     invoke.mockImplementation(async (cmd: string, args: any) => {

@@ -501,14 +501,51 @@ button:disabled { cursor: default; opacity: 0.55; }
   flex: 1;
   min-height: 0;
   display: flex;
-  gap: 8px;
+  gap: 0;
   padding: 0 12px;
+}
+
+.fileTreeColumn,
+.filePreviewColumn {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.paneSplitter {
+  flex: none;
+  width: 6px;
+  margin: 0 1px;
+  cursor: col-resize;
+  align-self: stretch;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  position: relative;
+}
+.paneSplitter::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 2px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--term-border);
+}
+.paneSplitter:hover::after,
+.paneSplitter:focus-visible::after {
+  background: var(--term-muted);
+}
+.paneSplitter:focus-visible {
+  outline: none;
 }
 
 /* Soft light explorer + file preview (theme via .terminalPage --term-* vars) */
 .terminalPage .fileTreeSidebar {
   flex: none;
-  width: 220px;
+  width: 100%;
+  height: 100%;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -518,7 +555,7 @@ button:disabled { cursor: default; opacity: 0.55; }
   color: var(--term-fg);
   overflow: hidden;
 }
-.terminalPage .fileTreeSidebar.isCollapsed { width: 36px; }
+.terminalPage .fileTreeSidebar.isCollapsed { width: 100%; }
 .terminalPage .fileTreeHeader {
   flex: none;
   display: flex;
@@ -563,6 +600,7 @@ button:disabled { cursor: default; opacity: 0.55; }
 
 .terminalPage .filePreviewPane {
   flex: 1;
+  width: 100%;
   min-width: 0;
   min-height: 0;
   display: flex;

@@ -7,6 +7,7 @@ import {
 } from "../lib/terminalEvents";
 import { FilePreview } from "./FilePreview";
 import { FileTree } from "./FileTree";
+import { PaneSplitter } from "./PaneSplitter";
 import { XtermPane } from "./XtermPane";
 import { TerminalThemePanel } from "./TerminalThemePanel";
 import { chromeCssVars, chromeTokens } from "../lib/terminalChrome";
@@ -24,6 +25,12 @@ import {
   type TerminalTheme,
   type TerminalSessionInfo,
 } from "../lib/tauriApi";
+
+const MIN_TREE = 140;
+const MIN_PREVIEW = 200;
+const MIN_TERMINAL = 200;
+const DEFAULT_TREE_WIDTH = 220;
+const DEFAULT_PREVIEW_WIDTH = 360;
 
 type Status = { kind: "info" | "error"; text: string } | null;
 
@@ -64,6 +71,9 @@ export function TerminalPage({
   const [prefs, setPrefs] = useState<TerminalPrefs | null>(null);
   const [prefsOpen, setPrefsOpen] = useState(false);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
+  const [treeWidth, setTreeWidth] = useState(DEFAULT_TREE_WIDTH);
+  const [previewWidth, setPreviewWidth] = useState(DEFAULT_PREVIEW_WIDTH);
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
   const tabIds = useRef<Set<string>>(new Set());
   const tabsRef = useRef<TabInfo[]>([]);
   const initStarted = useRef(false);
@@ -387,26 +397,65 @@ export function TerminalPage({
         >
           {status?.text ?? ""}
         </p>
-        <div className="terminalWorkspace">
-          <FileTree
-            workspaceCwd={prefs?.workspaceCwd ?? null}
-            open={prefs?.fileTreeOpen ?? true}
-            onToggleOpen={toggleFileTree}
-            selectedPath={previewPath}
-            onSelectFile={setPreviewPath}
+        <div className="terminalWorkspace" ref={workspaceRef}>
+          <div
+            className="fileTreeColumn"
+            style={{
+              width: prefs?.fileTreeOpen ?? true ? treeWidth : 36,
+              flex: "none",
+            }}
+          >
+            <FileTree
+              workspaceCwd={prefs?.workspaceCwd ?? null}
+              open={prefs?.fileTreeOpen ?? true}
+              onToggleOpen={toggleFileTree}
+              selectedPath={previewPath}
+              onSelectFile={setPreviewPath}
+            />
+          </div>
+          <PaneSplitter
+            aria-label={
+              previewPath ? "Resize file tree" : "Resize file tree and terminal"
+            }
+            onDrag={(dx) => {
+              const workspaceW = workspaceRef.current?.clientWidth ?? 0;
+              const reserved =
+                (previewPath ? previewWidth : 0) + MIN_TERMINAL;
+              const maxTree = Math.max(MIN_TREE, workspaceW - reserved);
+              setTreeWidth((w) => clamp(w + dx, MIN_TREE, maxTree));
+            }}
           />
           {previewPath ? (
-            <FilePreview
-              relativePath={previewPath}
-              onClose={() => setPreviewPath(null)}
-              canAddToTerminal={Boolean(activeId)}
-              onAddToTerminal={(ref) => {
-                if (!activeId) return;
-                void terminalWrite(activeId, `${ref} `);
-              }}
-            />
+            <>
+              <div
+                className="filePreviewColumn"
+                style={{ width: previewWidth, flex: "none" }}
+              >
+                <FilePreview
+                  relativePath={previewPath}
+                  onClose={() => setPreviewPath(null)}
+                  canAddToTerminal={Boolean(activeId)}
+                  onAddToTerminal={(ref) => {
+                    if (!activeId) return;
+                    void terminalWrite(activeId, `${ref} `);
+                  }}
+                />
+              </div>
+              <PaneSplitter
+                aria-label="Resize preview and terminal"
+                onDrag={(dx) => {
+                  const workspaceW = workspaceRef.current?.clientWidth ?? 0;
+                  const reserved = treeWidth + MIN_TERMINAL;
+                  const maxPreview = Math.max(MIN_PREVIEW, workspaceW - reserved);
+                  setPreviewWidth((w) => clamp(w + dx, MIN_PREVIEW, maxPreview));
+                }}
+              />
+            </>
           ) : null}
-          <div className="terminalMainColumn">
+          <div
+            className="terminalMainColumn"
+            style={{ flex: 1, minWidth: MIN_TERMINAL }}
+          >
             {activeId ? (
               <div className="terminalBody">
                 <div className="terminalPanes">
@@ -462,6 +511,10 @@ export function folderDisplayName(cwd: string | null): string {
   if (!cwd) return "Home";
   const parts = cwd.replace(/\\/g, "/").split("/").filter(Boolean);
   return parts[parts.length - 1] || cwd;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
 }
 
 function errorText(e: unknown): string {

@@ -1,5 +1,21 @@
 import { vi } from "vitest";
 
+// jsdom lacks PointerEvent; testing-library falls back to Event and drops clientX.
+if (typeof window.PointerEvent !== "function") {
+  class PointerEventPolyfill extends MouseEvent {
+    readonly pointerId: number;
+    readonly pointerType: string;
+    readonly isPrimary: boolean;
+    constructor(type: string, init: PointerEventInit = {}) {
+      super(type, init);
+      this.pointerId = init.pointerId ?? 0;
+      this.pointerType = init.pointerType ?? "";
+      this.isPrimary = init.isPrimary ?? false;
+    }
+  }
+  window.PointerEvent = PointerEventPolyfill as typeof PointerEvent;
+}
+
 // jsdom cannot host a real xterm.js terminal (no canvas / matchMedia).
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
