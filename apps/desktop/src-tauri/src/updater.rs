@@ -5,8 +5,9 @@ use crate::restart_state::{self, RestartState};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
@@ -397,48 +398,68 @@ fn parse_hdiutil_mount_point(stdout: &str) -> Result<PathBuf, String> {
     ))
 }
 
-/// Shallow search for `Chit.app` under a DMG mount point.
-fn find_chit_app_in_mount(mount: &Path) -> Result<PathBuf, String> {
-    let direct = mount.join("Chit.app");
-    if direct.is_dir() {
-        return Ok(direct);
-    }
-    let entries = std::fs::read_dir(mount)
-        .map_err(|e| format!("read mount {}: {e}", mount.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("read mount entry: {e}"))?;
-        let path = entry.path();
-        if path
-            .file_name()
-            .and_then(|n| n.to_str())
-            == Some("Chit.app")
-            && path.is_dir()
-        {
-            return Ok(path);
-        }
-        if path.is_dir() {
-            let nested = path.join("Chit.app");
-            if nested.is_dir() {
-                return Ok(nested);
-            }
-        }
-    }
-    Err(format!(
-        "Chit.app not found under DMG mount {}",
-        mount.display()
-    ))
+/// Shell script body for deferred macOS install after the current process exits.
+/// Positional args: `$1` = pid to wait for, `$2` = DMG path, `$3` = destination `.app`.
+pub fn deferred_install_script() -> &'static str {
+    r#"#!/bin/sh
+set -eu
+PID="$1"
+DMG="$2"
+APP="$3"
+SCRIPT="$0"
+
+# Wait until the running Chit process is fully gone (avoids Launch Services
+# reactivating the old instance, and avoids copying into a live bundle).
+while kill -0 "$PID" 2>/dev/null; do
+  sleep 0.2
+done
+sleep 0.5
+
+MOUNT="$(mktemp -d "${TMPDIR:-/tmp}/chit-dmg-mount.XXXXXX")"
+cleanup() {
+  hdiutil detach -quiet "$MOUNT" 2>/dev/null || true
+  rmdir "$MOUNT" 2>/dev/null || true
+  rm -f "$SCRIPT" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT" "$DMG"
+
+SOURCE=""
+if [ -d "$MOUNT/Chit.app" ]; then
+  SOURCE="$MOUNT/Chit.app"
+else
+  for candidate in "$MOUNT"/*/Chit.app; do
+    if [ -d "$candidate" ]; then
+      SOURCE="$candidate"
+      break
+    fi
+  done
+fi
+if [ -z "$SOURCE" ]; then
+  echo "Chit.app not found under DMG mount $MOUNT" >&2
+  exit 1
+fi
+
+ditto "$SOURCE" "$APP"
+xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
+open -n "$APP"
+"#
 }
 
-fn hdiutil_detach(mount: &Path) {
-    let _ = Command::new("hdiutil")
-        .args(["detach", "-quiet"])
-        .arg(mount)
-        .status();
+/// Argv passed to the deferred install script after the interpreter/script path:
+/// `[pid, dmg_path, app_bundle]`.
+pub fn deferred_install_argv(pid: u32, dmg: &Path, app_bundle: &Path) -> Vec<OsString> {
+    vec![
+        OsString::from(pid.to_string()),
+        dmg.as_os_str().to_owned(),
+        app_bundle.as_os_str().to_owned(),
+    ]
 }
 
-/// Mount `dmg`, copy `Chit.app` over `app_bundle` with `ditto`, then detach.
+/// Write the helper script and spawn it detached (does not wait). Install runs after exit.
 #[cfg(target_os = "macos")]
-pub fn install_dmg_over_app(dmg: &Path, app_bundle: &Path) -> Result<(), String> {
+fn spawn_deferred_install_helper(pid: u32, dmg: &Path, app_bundle: &Path) -> Result<(), String> {
     if !dmg.is_file() {
         return Err(format!("DMG not found: {}", dmg.display()));
     }
@@ -453,53 +474,37 @@ pub fn install_dmg_over_app(dmg: &Path, app_bundle: &Path) -> Result<(), String>
         ));
     }
 
-    // Known empty mountpoint so we can always detach without parsing stdout.
-    let mount = std::env::temp_dir().join(format!("chit-dmg-mount-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&mount).map_err(|e| format!("create {}: {e}", mount.display()))?;
+    let script_path =
+        std::env::temp_dir().join(format!("chit-deferred-install-{}.sh", uuid::Uuid::new_v4()));
+    std::fs::write(&script_path, deferred_install_script())
+        .map_err(|e| format!("write {}: {e}", script_path.display()))?;
 
-    let output = Command::new("hdiutil")
-        .args(["attach", "-nobrowse", "-readonly", "-mountpoint"])
-        .arg(&mount)
-        .arg(dmg)
-        .output()
-        .map_err(|e| {
-            let _ = std::fs::remove_dir(&mount);
-            format!("hdiutil attach failed to start: {e}")
-        })?;
-    if !output.status.success() {
-        let _ = std::fs::remove_dir(&mount);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("hdiutil attach failed: {stderr}"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&script_path)
+            .map_err(|e| format!("stat {}: {e}", script_path.display()))?
+            .permissions();
+        perms.set_mode(0o700);
+        std::fs::set_permissions(&script_path, perms)
+            .map_err(|e| format!("chmod {}: {e}", script_path.display()))?;
     }
 
-    let result = (|| {
-        let source = find_chit_app_in_mount(&mount)?;
-        let status = Command::new("ditto")
-            .arg(&source)
-            .arg(app_bundle)
-            .status()
-            .map_err(|e| format!("ditto failed to start: {e}"))?;
-        if !status.success() {
-            return Err(format!(
-                "ditto failed copying {} → {}",
-                source.display(),
-                app_bundle.display()
-            ));
-        }
-        Ok(())
-    })();
-
-    hdiutil_detach(&mount);
-    let _ = std::fs::remove_dir(&mount);
-    result
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg(&script_path);
+    for arg in deferred_install_argv(pid, dmg, app_bundle) {
+        cmd.arg(arg);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("failed to spawn deferred install helper: {e}"))?;
+    Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn install_dmg_over_app(_dmg: &Path, _app_bundle: &Path) -> Result<(), String> {
-    Err("in-app install is only supported on macOS; open the release page instead".into())
-}
-
-/// Persist restart state, replace the running `.app` from `dmg_path`, relaunch, exit.
+/// Persist restart state, spawn a detached post-exit install helper, then exit.
+/// The helper waits for this PID to die before mounting/ditto/`open -n`.
 #[tauri::command]
 pub async fn install_and_restart(
     app: AppHandle,
@@ -520,13 +525,11 @@ pub async fn install_and_restart(
         restart_state::save_restart_state(&restart_path, &restart)?;
 
         let bundle = running_app_bundle()?;
-        install_dmg_over_app(Path::new(&dmg_path), &bundle)?;
+        let dmg = PathBuf::from(&dmg_path);
+        spawn_deferred_install_helper(std::process::id(), &dmg, &bundle)?;
 
-        Command::new("open")
-            .arg(&bundle)
-            .spawn()
-            .map_err(|e| format!("failed to relaunch {}: {e}", bundle.display()))?;
-
+        // Exit immediately so the helper can replace the bundle safely.
+        // Do not ditto / open while this process is still alive.
         app.exit(0);
         Ok(())
     }
@@ -741,5 +744,38 @@ mod tests {
         let stdout = "/dev/disk4s1\tApple_HFS\t/Volumes/Chit 0.1.7\n";
         let mount = parse_hdiutil_mount_point(stdout).unwrap();
         assert_eq!(mount, PathBuf::from("/Volumes/Chit 0.1.7"));
+    }
+
+    #[test]
+    fn deferred_install_script_waits_then_installs_and_relaunches() {
+        let script = deferred_install_script();
+        assert!(script.contains("kill -0"), "must wait for PID exit: {script}");
+        assert!(script.contains("hdiutil"), "must mount DMG: {script}");
+        assert!(script.contains("ditto"), "must copy app: {script}");
+        assert!(
+            script.contains("com.apple.quarantine"),
+            "must strip quarantine: {script}"
+        );
+        assert!(
+            script.contains("open -n") || script.contains("open\" -n"),
+            "must relaunch with open -n: {script}"
+        );
+        // Must not assume live-process in-place install ordering in the helper.
+        let wait_at = script.find("while kill -0").expect("wait loop");
+        let ditto_at = script.find("\nditto ").expect("ditto command");
+        let open_at = script.find("\nopen -n ").expect("open -n command");
+        assert!(wait_at < ditto_at, "wait must precede ditto");
+        assert!(ditto_at < open_at, "ditto must precede open");
+    }
+
+    #[test]
+    fn deferred_install_argv_passes_pid_dmg_and_bundle() {
+        let dmg = PathBuf::from("/tmp/Chit_0.1.8_aarch64.dmg");
+        let app = PathBuf::from("/Applications/Chit.app");
+        let argv = deferred_install_argv(4242, &dmg, &app);
+        assert_eq!(argv.len(), 3);
+        assert_eq!(argv[0], "4242");
+        assert_eq!(argv[1], dmg.as_os_str());
+        assert_eq!(argv[2], app.as_os_str());
     }
 }
