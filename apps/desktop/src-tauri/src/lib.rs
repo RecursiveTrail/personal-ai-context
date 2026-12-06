@@ -7,7 +7,9 @@ pub mod skills;
 pub mod store;
 pub mod sync;
 pub mod terminal;
+pub mod restart_state;
 pub mod terminal_prefs;
+pub mod updater;
 pub mod watch;
 pub mod workspace_fs;
 
@@ -23,6 +25,7 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use skills::{Skill, SkillInput, SkillsStore};
 use terminal::{SessionInfo, TerminalSessions};
+use restart_state::RestartState;
 use terminal_prefs::TerminalPrefs;
 use workspace_fs::{DirEntry, FileContent};
 use tokio::net::TcpListener;
@@ -338,6 +341,18 @@ async fn read_workspace_file(
     workspace_fs::read_file(&root, &relative_path)
 }
 
+/// Consume one-shot post-update restart state (load + delete file).
+#[tauri::command]
+async fn take_restart_state() -> Result<Option<RestartState>, String> {
+    restart_state::take_restart_state_at(&restart_state::restart_state_path()?)
+}
+
+/// Persist restart state before install & relaunch (`~/.personal-os/chit-restart.json`).
+#[tauri::command]
+async fn save_restart_state(state: RestartState) -> Result<(), String> {
+    restart_state::save_restart_state(&restart_state::restart_state_path()?, &state)
+}
+
 #[tauri::command]
 async fn get_terminal_prefs(
     prefs: State<'_, Arc<Mutex<TerminalPrefs>>>,
@@ -426,10 +441,14 @@ async fn terminal_close(
 const MENU_OPEN_FOLDER: &str = "open-folder";
 /// Menu item id for File → Preferences….
 const MENU_PREFERENCES: &str = "preferences";
+/// Menu item id for File → Check for Updates….
+const MENU_CHECK_UPDATES: &str = "check-updates";
 /// Event carrying the full `TerminalPrefs` payload after prefs change.
 const PREFS_EVENT: &str = "terminal://prefs";
 /// Event asking the UI to open the preferences (theme) dialog.
 const OPEN_PREFERENCES_EVENT: &str = "terminal://open-preferences";
+/// Frontend opens the in-app update dialog.
+const UPDATER_OPEN_EVENT: &str = "updater://open";
 
 /// Apply a dialog result: `None` (cancel) leaves prefs untouched; `Some` sets
 /// `workspace_cwd`, persists via `save`, and returns the new snapshot. On save failure
@@ -497,7 +516,7 @@ async fn pick_workspace_folder(
     pick_workspace_folder_impl(&app, &prefs, Some(&window)).await
 }
 
-/// Default app menu with **Open Folder…** and **Preferences…** on the File submenu.
+/// Default app menu with **Open Folder…**, **Preferences…**, and **Check for Updates…** on File.
 fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
     let open = MenuItemBuilder::with_id(MENU_OPEN_FOLDER, "Open Folder…")
@@ -506,9 +525,12 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let prefs = MenuItemBuilder::with_id(MENU_PREFERENCES, "Preferences…")
         .accelerator("CmdOrCtrl+,")
         .build(app)?;
+    let check_updates =
+        MenuItemBuilder::with_id(MENU_CHECK_UPDATES, "Check for Updates…").build(app)?;
     for item in menu.items()? {
         if let MenuItemKind::Submenu(sub) = item {
             if sub.text()? == "File" {
+                sub.prepend(&check_updates)?;
                 sub.prepend(&prefs)?;
                 sub.prepend(&open)?;
                 return Ok(menu);
@@ -519,6 +541,7 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let file = SubmenuBuilder::new(app, "File")
         .item(&open)
         .item(&prefs)
+        .item(&check_updates)
         .build()?;
     menu.insert(&file, if cfg!(target_os = "macos") { 1 } else { 0 })?;
     Ok(menu)
@@ -548,6 +571,9 @@ pub fn run() {
                 MENU_PREFERENCES => {
                     let _ = app.emit(OPEN_PREFERENCES_EVENT, ());
                 }
+                MENU_CHECK_UPDATES => {
+                    let _ = app.emit(UPDATER_OPEN_EVENT, ());
+                }
                 _ => {}
             }
         })
@@ -558,6 +584,7 @@ pub fn run() {
             app.manage(host);
             app.manage(Arc::new(TerminalSessions::new()));
             app.manage(Arc::new(Mutex::new(terminal_prefs::load_prefs())));
+            app.manage(Arc::new(updater::DownloadCancelState::new()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -584,7 +611,14 @@ pub fn run() {
             terminal_resize,
             terminal_close,
             list_workspace_dir,
-            read_workspace_file
+            read_workspace_file,
+            take_restart_state,
+            save_restart_state,
+            updater::check_for_updates,
+            updater::download_update,
+            updater::cancel_download,
+            updater::install_and_restart,
+            updater::open_release_page
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

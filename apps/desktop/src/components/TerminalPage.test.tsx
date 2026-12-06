@@ -113,6 +113,77 @@ describe("TerminalPage", () => {
     expect(activePane()?.getAttribute("data-session")).toBe("term_1");
   });
 
+  it("bootstraps multiple restart terminals with titles, cds, and activeIndex", async () => {
+    const onRestartSnapshot = vi.fn();
+    render(
+      <TerminalPage
+        visible
+        restartBootstrap={{
+          terminals: [
+            { title: "Build", cwd: "/tmp/a" },
+            { title: "Logs", cwd: "/tmp/b" },
+          ],
+          activeIndex: 1,
+        }}
+        onRestartSnapshot={onRestartSnapshot}
+      />,
+    );
+
+    expect(await screen.findByRole("tab", { name: "Build" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Logs" })).toBeTruthy();
+    expect(createCalls()).toHaveLength(2);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("terminal_cd", { id: "term_1", path: "/tmp/a" }),
+    );
+    expect(invoke).toHaveBeenCalledWith("terminal_cd", { id: "term_2", path: "/tmp/b" });
+    expect(activePane()?.getAttribute("data-session")).toBe("term_2");
+    await waitFor(() =>
+      expect(onRestartSnapshot).toHaveBeenCalledWith({
+        terminals: [
+          { title: "Build", cwd: "/tmp/a" },
+          { title: "Logs", cwd: "/tmp/b" },
+        ],
+        activeIndex: 1,
+      }),
+    );
+  });
+
+  it("waits for allowBootstrap before creating a default tab", async () => {
+    const { rerender } = render(<TerminalPage visible allowBootstrap={false} />);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(createCalls()).toHaveLength(0);
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "terminal_list")).toHaveLength(0);
+
+    rerender(<TerminalPage visible allowBootstrap />);
+    expect(await screen.findByRole("tab", { name: "Terminal 1" })).toBeTruthy();
+    expect(createCalls()).toHaveLength(1);
+  });
+
+  it("reports live title+cwd snapshot for Install & Restart", async () => {
+    const onRestartSnapshot = vi.fn();
+    prefs = { workspaceCwd: "/tmp/ws", theme: defaultTheme };
+    render(<TerminalPage visible onRestartSnapshot={onRestartSnapshot} />);
+    await screen.findByRole("tab", { name: "Terminal 1" });
+    await waitFor(() =>
+      expect(onRestartSnapshot).toHaveBeenCalledWith({
+        terminals: [{ title: "Terminal 1", cwd: "/tmp/ws" }],
+        activeIndex: 0,
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    await screen.findByRole("tab", { name: "Terminal 2" });
+    await waitFor(() =>
+      expect(onRestartSnapshot).toHaveBeenCalledWith({
+        terminals: [
+          { title: "Terminal 1", cwd: "/tmp/ws" },
+          { title: "Terminal 2", cwd: "/tmp/ws" },
+        ],
+        activeIndex: 1,
+      }),
+    );
+  });
+
   it("restores existing sessions without creating one", async () => {
     sessions = [
       { id: "a", title: "Terminal 1" },

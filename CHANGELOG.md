@@ -12,6 +12,7 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 ### Added
 
 - Chit **Connect MCP**: copyable setup prompt for Claude / Cursor CLI / Antigravity; Cursor `mcpServers` JSON moved to a collapsed secondary section.
+- Chit: **File → Check for Updates…** (and a quiet launch check) against GitHub Releases latest — download the matching macOS DMG with optional digest verify, install via a post-exit helper, and relaunch restoring route plus terminal tabs (title/cwd; no scrollback). No auto-install; non-macOS opens the release page.
 - Chit: capture-aligned navigation with Home at `#/` and a full-page **Connect MCP** route at `#/connect`, where Cursor `mcpServers` JSON uses resolved `personal-os-mcp` and pack paths; the full-window desk remains on Home, and MCP writes apply immediately with the approval queue removed.
 
 ## [0.1.6] - 2026-12-06

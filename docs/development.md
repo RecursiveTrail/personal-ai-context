@@ -102,12 +102,13 @@ Avoid transport-specific business logic. If an operation changes pack semantics,
 
 - All workspace tests pass with `npm test`.
 - All workspaces build with `npm run build`.
-- Desktop changes also pass `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml`.
+- Desktop changes also pass `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml` (and `npm test -w @personal-os/desktop` when the frontend changed).
 - `[Unreleased]` in `CHANGELOG.md` describes user-visible and contract changes.
 - Pack-format compatibility is explicitly recorded: no change, backward-compatible version 1 addition, or breaking version bump/migration.
 - Fixture packs and examples match the shipped parser, serializer, and manifest.
 - MCP names, arguments, HTTP routes, environment variables, and Cursor configuration are verified against source.
 - Manual capture → export → unpack → MCP search succeeds when behavior changed across that boundary.
+- When shipping a Chit desktop build for the in-app updater: tag semver matching `apps/desktop` (`0.1.7` or `v0.1.7`), and attach arch-named DMGs such as `Chit_<ver>_aarch64.dmg`, `Chit_<ver>_x86_64.dmg`, or `Chit_<ver>_universal.dmg`. Prefer publishing asset digests when available.
 
 ## Design history
 

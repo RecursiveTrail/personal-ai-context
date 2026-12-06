@@ -53,6 +53,14 @@ Hash routes and a capture-aligned topbar:
 - **Skills** (`#/skills`) — list/create/edit/delete Markdown skills with Edit | Preview. Skills are not shelves and do not change the pack-format contract for notes.
 - **Connect MCP** (`#/connect`) — full page with a copyable setup prompt for Claude / Cursor CLI / Antigravity; Cursor `mcpServers` JSON remains under a collapsed section.
 
+## Updates
+
+**File → Check for Updates…** queries the public GitHub Releases latest API for this repo (no gist, no silent install). A quiet check also runs once on launch and may show a dismissible banner.
+
+On macOS, when a newer release includes a matching DMG (`aarch64` / `x86_64`, else `universal`), the dialog offers **Download**, then **Install & Restart**. Cancel during download aborts the request and deletes the partial file. Install uses a detached post-exit helper: Chit saves restart state, exits, then the helper mounts the DMG, replaces the running `.app`, and relaunches. After relaunch, Chit restores the prior route and recreates terminal tabs (title + cwd only — no scrollback or running processes).
+
+Unpackaged builds (`tauri:dev`) and non-macOS can still report an update and open the release page; in-app replace requires a packaged `.app`.
+
 Home has three columns:
 
 - **Shelves.** “All notes” plus one entry per shelf.

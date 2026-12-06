@@ -17,6 +17,7 @@ import {
   terminalClose,
   terminalCreate,
   terminalList,
+  type RestartTerminal,
   type TerminalPrefs,
   type TerminalTheme,
   type TerminalSessionInfo,
@@ -24,15 +25,37 @@ import {
 
 type Status = { kind: "info" | "error"; text: string } | null;
 
+type TabInfo = TerminalSessionInfo & { cwd: string | null };
+
+export type RestartSnapshot = {
+  terminals: RestartTerminal[];
+  activeIndex: number;
+};
+
 type TerminalPageProps = {
   /** True while the Terminal route is shown. Sessions are first created on the first visit. */
   visible: boolean;
   /** When set, workspace label + tabs render into the app topbar instead of the page. */
   headerSlot?: HTMLElement | null;
+  /**
+   * When false, delay session bootstrap (App still awaiting `take_restart_state`).
+   * Defaults to true so unit tests init immediately.
+   */
+  allowBootstrap?: boolean;
+  /** When set, create these tabs (title + cwd) instead of a single default. */
+  restartBootstrap?: RestartSnapshot | null;
+  /** Live tab title/cwd for Install & Restart persistence. */
+  onRestartSnapshot?: (snapshot: RestartSnapshot) => void;
 };
 
-export function TerminalPage({ visible, headerSlot = null }: TerminalPageProps) {
-  const [tabs, setTabs] = useState<TerminalSessionInfo[]>([]);
+export function TerminalPage({
+  visible,
+  headerSlot = null,
+  allowBootstrap = true,
+  restartBootstrap = null,
+  onRestartSnapshot,
+}: TerminalPageProps) {
+  const [tabs, setTabs] = useState<TabInfo[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [status, setStatus] = useState<Status>(null);
   const [ready, setReady] = useState(false);
@@ -40,29 +63,52 @@ export function TerminalPage({ visible, headerSlot = null }: TerminalPageProps) 
   const [prefsOpen, setPrefsOpen] = useState(false);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const tabIds = useRef<Set<string>>(new Set());
-  const tabsRef = useRef<TerminalSessionInfo[]>([]);
+  const tabsRef = useRef<TabInfo[]>([]);
   const initStarted = useRef(false);
   const prefsRef = useRef<TerminalPrefs | null>(null);
   prefsRef.current = prefs;
   const activeIdRef = useRef<string | null>(null);
   activeIdRef.current = activeId;
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onRestartSnapshotRef = useRef(onRestartSnapshot);
+  onRestartSnapshotRef.current = onRestartSnapshot;
+
+  const emitSnapshot = useCallback(() => {
+    const cb = onRestartSnapshotRef.current;
+    if (!cb) return;
+    const list = tabsRef.current;
+    const activeIndex = Math.max(
+      0,
+      list.findIndex((t) => t.id === activeIdRef.current),
+    );
+    cb({
+      terminals: list.map((t) => ({ title: t.title, cwd: t.cwd })),
+      activeIndex: list.length === 0 ? 0 : activeIndex,
+    });
+  }, []);
 
   /** Apply prefs and `cd` the active tab when workspace folder changes. */
-  const applyPrefs = useCallback((next: TerminalPrefs) => {
-    const prev = prefsRef.current;
-    prefsRef.current = next;
-    setPrefs(next);
-    if (prev && prev.workspaceCwd !== next.workspaceCwd) {
-      setPreviewPath(null);
-      const id = activeIdRef.current;
-      if (id) {
-        void terminalCd(id, next.workspaceCwd).catch((e) =>
-          setStatus({ kind: "error", text: errorText(e) }),
-        );
+  const applyPrefs = useCallback(
+    (next: TerminalPrefs) => {
+      const prev = prefsRef.current;
+      prefsRef.current = next;
+      setPrefs(next);
+      if (prev && prev.workspaceCwd !== next.workspaceCwd) {
+        setPreviewPath(null);
+        const id = activeIdRef.current;
+        if (id) {
+          const cwd = next.workspaceCwd;
+          tabsRef.current = tabsRef.current.map((t) => (t.id === id ? { ...t, cwd } : t));
+          setTabs(tabsRef.current);
+          emitSnapshot();
+          void terminalCd(id, cwd).catch((e) =>
+            setStatus({ kind: "error", text: errorText(e) }),
+          );
+        }
       }
-    }
-  }, []);
+    },
+    [emitSnapshot],
+  );
 
   const toggleFileTree = () => {
     const base = prefsRef.current;
@@ -100,14 +146,18 @@ export function TerminalPage({ visible, headerSlot = null }: TerminalPageProps) 
     [flushSave],
   );
 
-  const addTab = useCallback((session: TerminalSessionInfo) => {
-    tabIds.current.add(session.id);
-    if (!tabsRef.current.some((t) => t.id === session.id)) {
-      tabsRef.current = [...tabsRef.current, session];
-      setTabs(tabsRef.current);
-    }
-    setActiveId(session.id);
-  }, []);
+  const addTab = useCallback(
+    (session: TabInfo) => {
+      tabIds.current.add(session.id);
+      if (!tabsRef.current.some((t) => t.id === session.id)) {
+        tabsRef.current = [...tabsRef.current, session];
+        setTabs(tabsRef.current);
+      }
+      setActiveId(session.id);
+      // activeIdRef updates after render; snapshot after microtask via effect below
+    },
+    [],
+  );
 
   const removeTab = useCallback((id: string) => {
     tabIds.current.delete(id);
@@ -125,7 +175,8 @@ export function TerminalPage({ visible, headerSlot = null }: TerminalPageProps) 
   const create = useCallback(async () => {
     try {
       const session = await terminalCreate(80, 24);
-      addTab(session);
+      const cwd = prefsRef.current?.workspaceCwd ?? null;
+      addTab({ ...session, cwd });
       setStatus(null);
     } catch (e) {
       setStatus({ kind: "error", text: errorText(e) });
@@ -142,21 +193,60 @@ export function TerminalPage({ visible, headerSlot = null }: TerminalPageProps) 
       .catch((e) => setStatus({ kind: "error", text: errorText(e) }));
   }, []);
 
-  // Restore existing sessions (or auto-create one) exactly once, on the first
-  // time the page becomes visible, even under StrictMode.
   useEffect(() => {
-    if (!visible || initStarted.current) return;
+    emitSnapshot();
+  }, [tabs, activeId, emitSnapshot]);
+
+  // Restore existing sessions (or auto-create / restart bootstrap) exactly once,
+  // on the first time the page becomes visible after restart state is settled.
+  useEffect(() => {
+    if (!visible || initStarted.current || !allowBootstrap) return;
     initStarted.current = true;
     void (async () => {
       try {
-        const existing = await terminalList();
-        if (existing.length > 0) {
-          existing.forEach((s) => tabIds.current.add(s.id));
-          tabsRef.current = existing;
-          setTabs(existing);
-          setActiveId(existing[0].id);
+        try {
+          const p = await getTerminalPrefs();
+          prefsRef.current = p;
+          setPrefs(p);
+        } catch (e) {
+          setStatus({ kind: "error", text: errorText(e) });
+        }
+        if (restartBootstrap && restartBootstrap.terminals.length > 0) {
+          const created: TabInfo[] = [];
+          for (const t of restartBootstrap.terminals) {
+            const session = await terminalCreate(80, 24);
+            const tab: TabInfo = { id: session.id, title: t.title, cwd: t.cwd };
+            tabIds.current.add(tab.id);
+            created.push(tab);
+            if (t.cwd != null) {
+              try {
+                await terminalCd(session.id, t.cwd);
+              } catch (e) {
+                setStatus({ kind: "error", text: errorText(e) });
+              }
+            }
+          }
+          tabsRef.current = created;
+          setTabs(created);
+          const idx = Math.min(
+            Math.max(0, restartBootstrap.activeIndex),
+            Math.max(0, created.length - 1),
+          );
+          setActiveId(created[idx]?.id ?? null);
         } else {
-          await create();
+          const existing = await terminalList();
+          if (existing.length > 0) {
+            const mapped: TabInfo[] = existing.map((s) => ({
+              ...s,
+              cwd: prefsRef.current?.workspaceCwd ?? null,
+            }));
+            existing.forEach((s) => tabIds.current.add(s.id));
+            tabsRef.current = mapped;
+            setTabs(mapped);
+            setActiveId(mapped[0].id);
+          } else {
+            await create();
+          }
         }
       } catch (e) {
         setStatus({ kind: "error", text: errorText(e) });
@@ -164,7 +254,7 @@ export function TerminalPage({ visible, headerSlot = null }: TerminalPageProps) 
         setReady(true);
       }
     })();
-  }, [visible, create]);
+  }, [visible, create, restartBootstrap, allowBootstrap]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;

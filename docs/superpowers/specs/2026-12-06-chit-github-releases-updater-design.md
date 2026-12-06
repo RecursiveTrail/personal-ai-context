@@ -50,10 +50,10 @@ Installed Chit users can discover a newer GitHub Release, download the matching 
 
 ### Install & Restart (macOS)
 
-1. Persist restart state (below).
-2. Mount downloaded DMG, locate `Chit.app`, replace the running app bundle (see Install mechanics).
-3. Relaunch via `open <app-path>` and exit the current process cleanly (drop PTYs as today on quit).
-4. On next launch, consume restart state once, then delete the file.
+1. Validate the running `.app` and downloaded DMG, then spawn a detached post-exit helper.
+2. Persist restart state immediately before `app.exit(0)` (never earlier — a failed spawn must not leave sticky state).
+3. Helper waits for this PID to exit, mounts the DMG, `ditto`s `Chit.app` over the bundle, strips quarantine, relaunches with `open -n`, and always `rm -f`s the temp DMG. Logs to `~/.personal-os/chit-update-helper.log`; on failure shows an `osascript` alert and relaunches the previous bundle if still present.
+4. On next launch, consume restart state once, then delete the file (corrupt/unsupported versions are cleared and ignored).
 
 ## Version & asset matching
 
@@ -67,13 +67,10 @@ Installed Chit users can discover a newer GitHub Release, download the matching 
 
 ## Install mechanics (macOS)
 
-1. Download to a temp path under the system temp dir (unique name).
-2. `hdiutil attach -nobrowse -readonly <dmg>` → parse mount point.
-3. Find `Chit.app` under the mount (shallow search).
-4. Resolve the running bundle: walk up from `current_exe()` to `*.app`.
-5. Copy/replace: `ditto` or recursive copy into that bundle path (or into `/Applications/Chit.app` / `~/Applications/Chit.app` if the running path is not a `.app` — e.g. `tauri dev` — in which case **refuse install** and only offer “Open release page”).
-6. `hdiutil detach` mount point.
-7. Relaunch + exit.
+1. Download to a temp path under the system temp dir (unique name). Only `https://github.com/…` and GitHub release asset CDN hosts (`objects.githubusercontent.com`, `*.githubusercontent.com`) are accepted.
+2. Resolve the running bundle: walk up from `current_exe()` to `*.app` (refuse install outside a `.app`, e.g. `tauri dev` — offer “Open release page” only).
+3. Spawn post-exit helper, save restart state, exit current process.
+4. Helper: `hdiutil attach -nobrowse -readonly -mountpoint <temp>`, find `Chit.app`, `ditto` into the destination bundle, strip quarantine, `open -n`, detach, delete DMG.
 
 Dev / unpackaged builds never self-replace; Check for Updates may still report versions.
 
