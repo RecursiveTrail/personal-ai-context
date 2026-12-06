@@ -4,6 +4,14 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-07
+
+### Fixed
+
+- Ghostty keyboard: all typing via `ghostty_surface_key` (SurfaceView `keyAction`); printable `.text` on the key event; Enter/Tab/Backspace/arrows leave `.text` null so the encoder owns them. `ghostty_surface_text` is paste/agent-inject only (per-key paste broke Enter/Backspace). Local monitor always consumes while a host is armed (no double-fire / WKWebView steal). Correct `consumed_mods`, real `flagsChanged` press/release, no per-key `makeFirstResponder` thrash.
+- Ghostty paint: every wakeup schedules `app_tick` (coalescing froze the grid after first paint); force layout before `set_size`/`draw`; kick follow-up draws after resize; draw after key events so ZLE echo paints immediately.
+- Ghostty mouse/links: re-assert host as topmost subview on identical bounds (zPosition paints above WKWebView but hit-testing uses sibling order); mouse Y flipped to Ghostty top-left; `mouse_pos` before `mouse_button`; honor `GHOSTTY_ACTION_OPEN_URL` with system `open` so OSC 8 Cmd+click works.
+
 ## [0.3.6] - 2026-12-06
 
 ### Fixed

@@ -8,7 +8,8 @@ use crate::ghostty_ffi;
 use crate::ghostty_sys;
 use crate::terminal_surface::{parse_hex, view_frame, SurfaceBounds};
 use block2::RcBlock;
-use dispatch2::DispatchQueue;
+use dispatch2::{DispatchQueue, DispatchTime};
+use std::time::Duration;
 use objc2::rc::Retained;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly};
 use objc2::runtime::{AnyObject, Sel};
@@ -21,15 +22,13 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::{c_void, CString};
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::Once;
 use tauri::WebviewWindow;
 
 static INIT: Once = Once::new();
 static GHOSTTY_APP: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static INIT_ERROR: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-/// Coalesce wakeup → tick so PTY floods don't queue thousands of main-queue jobs.
-static TICK_PENDING: AtomicBool = AtomicBool::new(false);
 /// Visible Ghostty host that should receive keys (not WKWebView / JS).
 static ACTIVE_KEY_HOST: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 /// Active surface for clipboard complete callbacks.
@@ -38,8 +37,6 @@ static KEY_MONITOR: Once = Once::new();
 
 struct HostIvars {
     surface: Cell<*mut c_void>,
-    /// Set when `insertText:` ran inside `interpretKeyEvents:` for this keyDown.
-    ate_text: Cell<bool>,
 }
 
 enum ArmMode {
@@ -106,6 +103,7 @@ objc2::define_class!(
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, event: &objc2_app_kit::NSEvent) {
             self.claim_focus();
+            self.send_mouse_pos(event);
             self.send_mouse_button(
                 event,
                 ghostty_sys::ghostty_input_mouse_state_e_GHOSTTY_MOUSE_PRESS,
@@ -115,6 +113,7 @@ objc2::define_class!(
 
         #[unsafe(method(rightMouseUp:))]
         fn right_mouse_up(&self, event: &objc2_app_kit::NSEvent) {
+            self.send_mouse_pos(event);
             self.send_mouse_button(
                 event,
                 ghostty_sys::ghostty_input_mouse_state_e_GHOSTTY_MOUSE_RELEASE,
@@ -159,7 +158,7 @@ objc2::define_class!(
 
         #[unsafe(method(keyUp:))]
         fn key_up(&self, event: &objc2_app_kit::NSEvent) {
-            self.send_key(
+            let _ = self.send_key(
                 event,
                 ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_RELEASE,
             );
@@ -167,14 +166,15 @@ objc2::define_class!(
 
         #[unsafe(method(flagsChanged:))]
         fn flags_changed(&self, event: &objc2_app_kit::NSEvent) {
-            self.send_key(event, ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS);
+            self.handle_flags_changed(event);
         }
 
-        // --- NSTextInputClient (minimal) so interpretKeyEvents can deliver text ---
+        // --- Minimal NSTextInputClient (IME / pasteboard); typing uses surface_key ---
 
         #[unsafe(method(insertText:replacementRange:))]
         fn insert_text_replacement_range(&self, string: &AnyObject, _replacement: NSRange) {
-            self.ivars().ate_text.set(true);
+            // Outside a keyDown (e.g. Edit ▸ Paste), Ghostty uses sendText.
+            // Never treat per-keystroke typing as paste — that path is surface_key.
             let text = nsobject_to_string(string);
             if !text.is_empty() {
                 self.inject_plain(&text);
@@ -182,31 +182,8 @@ objc2::define_class!(
         }
 
         #[unsafe(method(doCommandBySelector:))]
-        fn do_command_by_selector(&self, selector: Sel) {
-            // Swallow all commands so AppKit does not NSBeep. We drive
-            // input ourselves via surface_text / surface_key.
-            let name = selector.name().to_string_lossy();
-            match name.as_ref() {
-                "insertNewline:" | "insertLineBreak:" | "insertContainerBreak:" => {
-                    self.ivars().ate_text.set(true);
-                    self.inject_plain("\r");
-                }
-                "deleteBackward:" => {
-                    self.ivars().ate_text.set(true);
-                    self.inject_key_code(51); // kVK_Delete
-                }
-                "deleteForward:" => {
-                    self.ivars().ate_text.set(true);
-                    self.inject_key_code(117); // kVK_ForwardDelete
-                }
-                "cancelOperation:" => {
-                    self.ivars().ate_text.set(true);
-                    self.inject_key_code(53); // kVK_Escape
-                }
-                _ => {
-                    self.ivars().ate_text.set(true);
-                }
-            }
+        fn do_command_by_selector(&self, _selector: Sel) {
+            // Swallow so AppKit does not NSBeep.
         }
 
         #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
@@ -293,7 +270,6 @@ impl GhosttyHostView {
     fn create(mtm: objc2::MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(HostIvars {
             surface: Cell::new(ptr::null_mut()),
-            ate_text: Cell::new(false),
         });
         let frame = objc2_foundation::NSRect::new(
             objc2_foundation::NSPoint::new(0.0, 0.0),
@@ -341,48 +317,76 @@ impl GhosttyHostView {
         }
     }
 
-    /// Feed Ghostty the same way `Ghostty.Surface.sendText` / `sendKeyEvent` do.
-    /// Do **not** call `interpretKeyEvents` from the local monitor — that path
-    /// NSBeeps without a fully registered input client and still ate keys.
+    fn is_first_responder(&self) -> bool {
+        let Some(window) = self.ns().window() else {
+            return false;
+        };
+        let Some(fr) = window.firstResponder() else {
+            return false;
+        };
+        std::ptr::eq(
+            Retained::as_ptr(&fr) as *const c_void,
+            self as *const Self as *const c_void,
+        )
+    }
+
+    /// Keyboard must use `ghostty_surface_key` (Ghostty `keyAction`), **not**
+    /// `ghostty_surface_text`. Text is paste — bracketed paste eats Enter /
+    /// Backspace. Mirror SurfaceView_AppKit: press/repeat + printable text on
+    /// the key event; leave text null for C0 so the encoder emits `\r`/`\t`.
     fn handle_key_down(&self, event: &objc2_app_kit::NSEvent) {
-        self.claim_focus();
-        let flags = event.modifierFlags();
-        let plain = !flags.contains(NSEventModifierFlags::Control)
-            && !flags.contains(NSEventModifierFlags::Command);
-
-        // Prefer raw characters (Ghostty sendText) for normal typing + return.
-        if plain {
-            if let Some(chars) = event.characters().map(|s| s.to_string()) {
-                if !chars.is_empty() {
-                    let first = chars.as_bytes()[0];
-                    // Printable, tab, or CR/LF — inject as text (paste path).
-                    if first >= 0x20 || first == b'\t' || first == b'\r' || first == b'\n' {
-                        let normalized = if chars == "\n" {
-                            "\r".to_string()
-                        } else {
-                            chars
-                        };
-                        self.inject_plain(&normalized);
-                        return;
-                    }
-                    // DEL (0x7f) from backspace — fall through to keycode path.
-                }
-            }
+        // Only reclaim focus when WKWebView stole it — never on every keystroke
+        // (makeFirstResponder thrash previously killed typing).
+        if !self.is_first_responder() {
+            self.claim_focus();
         }
-
         let action = if event.isARepeat() {
             ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_REPEAT
         } else {
             ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS
         };
-        self.send_key(event, action);
-        self.flush_ghostty();
+        let _ = self.send_key(event, action);
+    }
+
+    /// Match Ghostty `flagsChanged`: press if this modifier side is active,
+    /// otherwise release. Always-PRESS left sticky mods / broken encoding.
+    fn handle_flags_changed(&self, event: &objc2_app_kit::NSEvent) {
+        let code = event.keyCode();
+        let mod_bit: u32 = match code {
+            0x39 => ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_CAPS,
+            0x38 | 0x3C => ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_SHIFT,
+            0x3B | 0x3E => ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_CTRL,
+            0x3A | 0x3D => ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_ALT,
+            0x37 | 0x36 => ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_SUPER,
+            _ => return,
+        };
+        let flags = event.modifierFlags();
+        let mods = ghostty_mods(flags);
+        let mut action = ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_RELEASE;
+        if mods & mod_bit != 0 {
+            // Right-side NX_DEVICER* masks from IOLLEvent.h
+            const RSHIFT: usize = 0x0000_0004;
+            const RCMD: usize = 0x0000_0010;
+            const RALT: usize = 0x0000_0040;
+            const RCTL: usize = 0x0000_2000;
+            let raw = flags.0;
+            let side_pressed = match code {
+                0x3C => raw & RSHIFT != 0,
+                0x3E => raw & RCTL != 0,
+                0x3D => raw & RALT != 0,
+                0x36 => raw & RCMD != 0,
+                _ => true,
+            };
+            if side_pressed {
+                action = ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS;
+            }
+        }
+        let _ = self.send_key(event, action);
     }
 
     fn inject_plain(&self, text: &str) {
         let surface = self.ivars().surface.get();
         if surface.is_null() || text.is_empty() {
-            eprintln!("[paiku] ghostty inject_plain skipped (surface null or empty)");
             return;
         }
         let cleaned = text.replace('\0', "");
@@ -393,47 +397,15 @@ impl GhosttyHostView {
             ghostty_ffi::surface_set_focus(surface, true);
             // Match Ghostty.Surface.sendText: len is bytes without NUL.
             ghostty_sys::ghostty_surface_text(surface, c.as_ptr(), cleaned.len());
-            ghostty_sys::ghostty_surface_refresh(surface);
-            ghostty_sys::ghostty_surface_draw(surface);
         }
-        self.flush_ghostty();
-    }
-
-    fn flush_ghostty(&self) {
-        let app = GHOSTTY_APP.load(Ordering::Acquire);
-        if !app.is_null() {
-            unsafe {
-                ghostty_ffi::app_tick(app);
-            }
-        }
-    }
-
-    fn inject_key_code(&self, keycode: u16) {
-        let surface = self.ivars().surface.get();
-        if surface.is_null() {
-            return;
-        }
-        let key = ghostty_sys::ghostty_input_key_s {
-            action: ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS,
-            mods: ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_NONE,
-            consumed_mods: ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_NONE,
-            keycode: u32::from(keycode),
-            text: ptr::null(),
-            unshifted_codepoint: 0,
-            composing: false,
-        };
-        unsafe {
-            let _ = ghostty_sys::ghostty_surface_key(surface, key);
-            let release = ghostty_sys::ghostty_input_key_s {
-                action: ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_RELEASE,
-                ..key
-            };
-            let _ = ghostty_sys::ghostty_surface_key(surface, release);
-        }
+        kick_surface_paint(surface);
     }
 
     fn focus_and_mouse(&self, event: &objc2_app_kit::NSEvent, press: bool) {
         self.claim_focus();
+        // Position before button — Ghostty resolves OSC8 links using the
+        // last mouse pin; button-then-pos clicked stale coordinates.
+        self.send_mouse_pos(event);
         let state = if press {
             ghostty_sys::ghostty_input_mouse_state_e_GHOSTTY_MOUSE_PRESS
         } else {
@@ -444,7 +416,6 @@ impl GhosttyHostView {
             state,
             ghostty_sys::ghostty_input_mouse_button_e_GHOSTTY_MOUSE_LEFT,
         );
-        self.send_mouse_pos(event);
     }
 
     fn send_mouse_button(
@@ -469,60 +440,83 @@ impl GhosttyHostView {
             return;
         }
         let win_pt = event.locationInWindow();
+        // AppKit view coords: (0,0) bottom-left. Ghostty expects top-left
+        // (SurfaceView_AppKit: y = frame.height - pos.y).
         let local = self.ns().convertPoint_fromView(win_pt, None);
+        let height = self.ns().bounds().size.height;
         let mods = ghostty_mods(event.modifierFlags());
         unsafe {
-            ghostty_sys::ghostty_surface_mouse_pos(surface, local.x, local.y, mods);
+            ghostty_sys::ghostty_surface_mouse_pos(surface, local.x, height - local.y, mods);
         }
     }
 
-    fn send_key(&self, event: &objc2_app_kit::NSEvent, action: ghostty_sys::ghostty_input_action_e) {
+    /// Mirror Ghostty `keyAction` + `NSEvent.ghosttyKeyEvent`.
+    fn send_key(
+        &self,
+        event: &objc2_app_kit::NSEvent,
+        action: ghostty_sys::ghostty_input_action_e,
+    ) -> bool {
         let surface = self.ivars().surface.get();
         if surface.is_null() {
-            return;
+            return false;
         }
         let flags = event.modifierFlags();
         let mods = ghostty_mods(flags);
-        // Ghostty uses translation mods (option-as-alt) for consumed_mods.
-        let translation = unsafe {
-            ghostty_sys::ghostty_surface_key_translation_mods(surface, mods)
-        };
-        let consumed = ghostty_mods(
-            flags - (NSEventModifierFlags::Control | NSEventModifierFlags::Command),
-        );
-        let text_owned = ghostty_key_text(event);
-        let unshifted = event
-            .charactersByApplyingModifiers(NSEventModifierFlags::empty())
-            .and_then(|s| s.to_string().chars().next())
-            .map(|c| c as u32)
-            .unwrap_or(0);
+        // option-as-alt filtered mods — used only to build consumed_mods /
+        // characters, never as the event's `.mods` (Ghostty docs).
+        let translation =
+            unsafe { ghostty_sys::ghostty_surface_key_translation_mods(surface, mods) };
+        // Ghostty: consumed = translationMods.subtracting([.control, .command])
+        let consumed_mods = consumed_mods_from_translation(translation);
 
-        let _ = translation; // used below as consumed when non-zero path preferred
+        let text_owned = ghostty_key_text(event);
+        let unshifted = if matches!(
+            event.r#type(),
+            NSEventType::KeyDown | NSEventType::KeyUp
+        ) {
+            event
+                .charactersByApplyingModifiers(NSEventModifierFlags::empty())
+                .and_then(|s| s.to_string().chars().next())
+                .map(|c| c as u32)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        let keycode = u32::from(event.keyCode());
         let mut key = ghostty_sys::ghostty_input_key_s {
             action,
             mods,
-            consumed_mods: if translation != 0 {
-                translation
-            } else {
-                consumed
-            },
-            keycode: u32::from(event.keyCode()),
+            consumed_mods,
+            keycode,
             text: ptr::null(),
             unshifted_codepoint: unshifted,
             composing: false,
         };
-        if let Some(ref c) = text_owned {
-            let bytes = c.as_bytes();
-            if !bytes.is_empty() && bytes[0] >= 0x20 {
-                key.text = c.as_ptr();
+        // Functional keys: never attach .text. Ghostty's encoder owns them
+        // (Enter→\\r, Tab→\\t, Backspace→0x7F). Attaching DEL/C0 or any
+        // printable on backspace makes the encoder take the wrong path
+        // (paste-like / dead-key swallow) — Backspace must not insert.
+        if !is_functional_keycode(event.keyCode()) {
+            if let Some(ref c) = text_owned {
+                if key_text_should_attach(c.as_bytes()) {
+                    key.text = c.as_ptr();
+                }
+            }
+        }
+        let ok = unsafe { ghostty_sys::ghostty_surface_key(surface, key) };
+        // Drain IO + honor RENDER so ZLE echo paints immediately (wakeup
+        // alone previously left the grid frozen until the next resize).
+        let app = GHOSTTY_APP.load(Ordering::Acquire);
+        if !app.is_null() {
+            unsafe {
+                ghostty_ffi::app_tick(app);
             }
         }
         unsafe {
-            ghostty_ffi::surface_set_focus(surface, true);
-            let _ = ghostty_sys::ghostty_surface_key(surface, key);
-            ghostty_sys::ghostty_surface_refresh(surface);
             ghostty_sys::ghostty_surface_draw(surface);
         }
+        ok
     }
 }
 
@@ -536,7 +530,13 @@ fn nsobject_to_string(obj: &AnyObject) -> String {
     String::new()
 }
 
-/// Mirror Ghostty.NSEvent.ghosttyCharacters.
+/// Mirror Ghostty `NSEvent.ghosttyCharacters` for `surface_key` `.text`.
+///
+/// - Single C0 (e.g. Ctrl+C → `\u{03}`, Enter → `\r`): return characters with
+///   Control stripped so Ghostty's KeyEncoder maps ctrl bindings; keyAction
+///   still drops text when the first UTF-8 byte is `< 0x20` (Enter/Tab stay null).
+/// - PUA function keys: None.
+/// - Otherwise: the event's characters (including DEL `\u{7F}` for Backspace).
 fn ghostty_key_text(event: &objc2_app_kit::NSEvent) -> Option<CString> {
     let chars = event.characters()?.to_string();
     if chars.is_empty() {
@@ -545,11 +545,9 @@ fn ghostty_key_text(event: &objc2_app_kit::NSEvent) -> Option<CString> {
     if chars.chars().count() == 1 {
         let c = chars.chars().next().unwrap() as u32;
         if c < 0x20 {
-            // Control character — Ghostty maps Ctrl itself; pass non-control form.
+            let flags = event.modifierFlags() - NSEventModifierFlags::Control;
             let stripped = event
-                .charactersByApplyingModifiers(
-                    event.modifierFlags() - NSEventModifierFlags::Control,
-                )
+                .charactersByApplyingModifiers(flags)
                 .map(|s| s.to_string())
                 .unwrap_or_default();
             if stripped.is_empty() {
@@ -562,6 +560,43 @@ fn ghostty_key_text(event: &objc2_app_kit::NSEvent) -> Option<CString> {
         }
     }
     CString::new(chars).ok()
+}
+
+/// macOS virtual keycodes that must encode from the physical key, not `.text`.
+/// (HIToolbox / Events.h: Return, Tab, Delete, ForwardDelete, Escape, …)
+fn is_functional_keycode(code: u16) -> bool {
+    matches!(
+        code,
+        0x24 | // kVK_Return
+        0x30 | // kVK_Tab
+        0x33 | // kVK_Delete (Backspace)
+        0x75 | // kVK_ForwardDelete
+        0x35 | // kVK_Escape
+        0x4C | // kVK_ANSI_KeypadEnter
+        0x7B | // kVK_LeftArrow
+        0x7C | // kVK_RightArrow
+        0x7D | // kVK_DownArrow
+        0x7E | // kVK_UpArrow
+        0x73 | // kVK_Home
+        0x77 | // kVK_End
+        0x74 | // kVK_PageUp
+        0x79 // kVK_PageDown
+    )
+}
+
+/// Attach rule for printable key `.text` (Ghostty `keyAction`, plus we
+/// exclude DEL so Backspace cannot be mistaken for paste/plain text).
+fn key_text_should_attach(utf8: &[u8]) -> bool {
+    !utf8.is_empty() && utf8[0] >= 0x20 && utf8[0] != 0x7F
+}
+
+/// Pure helper for tests — Ghostty consumed_mods heuristic.
+fn consumed_mods_from_translation(translation: u32) -> u32 {
+    translation
+        & !(ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_CTRL
+            | ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_SUPER
+            | ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_CTRL_RIGHT
+            | ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_SUPER_RIGHT)
 }
 
 fn ghostty_mods(flags: NSEventModifierFlags) -> ghostty_sys::ghostty_input_mods_e {
@@ -585,7 +620,10 @@ fn ghostty_mods(flags: NSEventModifierFlags) -> ghostty_sys::ghostty_input_mods_
 }
 
 /// Intercept key events before WKWebView/JS when a Ghostty surface is visible.
-/// Typing must not go through the web content — only native → libghostty.
+///
+/// Always handle + consume while a host is armed. Passing through when the host
+/// "looks like" first responder still let WKWebView steal keys; handling in
+/// both the monitor and `keyDown:` double-fired printable chars. One path only.
 fn ensure_key_monitor() {
     KEY_MONITOR.call_once(|| {
         let mask = NSEventMask::KeyDown | NSEventMask::KeyUp | NSEventMask::FlagsChanged;
@@ -618,17 +656,14 @@ fn ensure_key_monitor() {
                     ptr::null_mut()
                 }
                 NSEventType::KeyUp => {
-                    host.send_key(
+                    let _ = host.send_key(
                         event,
                         ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_RELEASE,
                     );
                     ptr::null_mut()
                 }
                 NSEventType::FlagsChanged => {
-                    host.send_key(
-                        event,
-                        ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS,
-                    );
+                    host.handle_flags_changed(event);
                     ptr::null_mut()
                 }
                 _ => event_ptr.as_ptr(),
@@ -649,9 +684,10 @@ fn arm_key_host(host: &GhosttyHostView, mode: ArmMode) {
     let prev = ACTIVE_KEY_HOST.swap(ptr, Ordering::AcqRel);
     ACTIVE_SURFACE.store(host.ivars().surface.get(), Ordering::Release);
     match mode {
+        // Bounds spam: keep the pointer armed. Claim focus only when we
+        // were unarmed or the host lost first responder (never every rAF).
         ArmMode::PointerOnly => {
-            // Re-arm after a hide flicker without makeFirstResponder spam.
-            if prev.is_null() {
+            if prev.is_null() || !host.is_first_responder() {
                 host.claim_focus();
             }
         }
@@ -684,12 +720,10 @@ fn scheme_for_background(hex: &str) -> ghostty_sys::ghostty_color_scheme_e {
 }
 
 unsafe extern "C" fn wakeup_cb(_userdata: *mut c_void) {
-    // One pending tick on the main queue — Ghostty wakes often during output.
-    if TICK_PENDING.swap(true, Ordering::AcqRel) {
-        return;
-    }
+    // Match Ghostty App.wakeup: every wakeup schedules a main-queue tick.
+    // Coalescing dropped wakeups and froze the grid after the first paint
+    // (prompt/echo only appeared after a resize forced another draw).
     DispatchQueue::main().exec_async(|| {
-        TICK_PENDING.store(false, Ordering::Release);
         let app = GHOSTTY_APP.load(Ordering::Acquire);
         if !app.is_null() {
             unsafe { ghostty_ffi::app_tick(app) };
@@ -711,8 +745,72 @@ unsafe extern "C" fn action_cb(
             ghostty_sys::ghostty_surface_draw(surface);
             return true;
         }
+        return false;
     }
+
+    // Hyperlinks (OSC 8) and path opens — without this, clicks do nothing.
+    if action.tag == ghostty_sys::ghostty_action_tag_e_GHOSTTY_ACTION_OPEN_URL {
+        let open = action.action.open_url;
+        if open.url.is_null() || open.len == 0 {
+            return false;
+        }
+        let bytes = std::slice::from_raw_parts(open.url as *const u8, open.len);
+        let url = match std::str::from_utf8(bytes) {
+            Ok(s) => s.trim(),
+            Err(_) => return false,
+        };
+        if url.is_empty() {
+            return false;
+        }
+        return open_ghostty_url(url, open.kind);
+    }
+
     false
+}
+
+/// Open a Ghostty OPEN_URL action with the system handler (`open` on macOS).
+fn open_ghostty_url(url: &str, kind: ghostty_sys::ghostty_action_open_url_kind_e) -> bool {
+    let _ = kind; // text/html/unknown — default app is fine for V1
+    // Reject obviously unsafe schemes; allow http(s), file, and bare paths.
+    let lower = url.to_ascii_lowercase();
+    let ok_scheme = lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("file:")
+        || lower.starts_with('/')
+        || lower.starts_with('~')
+        || (!lower.contains(':') && !lower.contains("://"));
+    if !ok_scheme {
+        return false;
+    }
+    match std::process::Command::new("open")
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+/// Kick Ghostty's renderer after size/focus changes. IOSurface frames that
+/// don't match the layer size are discarded — without a follow-up draw the
+/// pane stays blank until the next resize.
+fn kick_surface_paint(surface: *mut c_void) {
+    if surface.is_null() {
+        return;
+    }
+    unsafe {
+        ghostty_sys::ghostty_surface_refresh(surface);
+        ghostty_sys::ghostty_surface_draw(surface);
+    }
+    let app = GHOSTTY_APP.load(Ordering::Acquire);
+    if !app.is_null() {
+        unsafe {
+            ghostty_ffi::app_tick(app);
+        }
+    }
 }
 
 unsafe extern "C" fn read_clipboard_cb(
@@ -838,27 +936,20 @@ fn bootstrap_app() -> Result<ghostty_sys::ghostty_app_t, String> {
     }
 }
 
-fn find_webview(content: &objc2_app_kit::NSView) -> Option<Retained<objc2_app_kit::NSView>> {
-    let subs = content.subviews();
-    for i in 0..subs.count() {
-        let view = subs.objectAtIndex(i);
-        if view.class().name().to_string_lossy().contains("WebView") {
-            return Some(view);
-        }
-    }
-    None
-}
-
 fn attach_above_webview(content: &objc2_app_kit::NSView, host: &GhosttyHostView) {
     let as_view = host.ns();
-    if let Some(webview) = find_webview(content) {
-        content.addSubview_positioned_relativeTo(
-            as_view,
-            objc2_app_kit::NSWindowOrderingMode::Above,
-            Some(&webview),
-        );
-    } else {
-        content.addSubview(as_view);
+    // Always re-add as the topmost subview. Relative "above webview" alone
+    // fails when Tauri re-inserts sibling chrome after us.
+    // Critical: CALayer zPosition only affects painting — AppKit hit-testing
+    // walks the subviews array, so without this re-assert, WKWebView steals
+    // clicks while Ghostty still paints on top (dead links / no selection).
+    content.addSubview_positioned_relativeTo(
+        as_view,
+        objc2_app_kit::NSWindowOrderingMode::Above,
+        None,
+    );
+    if let Some(layer) = unsafe { as_view.layer() } {
+        layer.setZPosition(10_000.0);
     }
 }
 
@@ -940,15 +1031,8 @@ impl GhosttyOverlay {
         unsafe {
             ghostty_ffi::surface_set_focus(surface, true);
             ghostty_sys::ghostty_surface_text(surface, c.as_ptr(), cleaned.len());
-            ghostty_sys::ghostty_surface_refresh(surface);
-            ghostty_sys::ghostty_surface_draw(surface);
         }
-        let app = GHOSTTY_APP.load(Ordering::Acquire);
-        if !app.is_null() {
-            unsafe {
-                ghostty_ffi::app_tick(app);
-            }
-        }
+        kick_surface_paint(surface);
         true
     }
 
@@ -1108,12 +1192,19 @@ impl GhosttyOverlay {
 
         // Cheap geometry no-op: React/MutationObserver spam identical bounds.
         // Re-arm the key-host pointer without makeFirstResponder (that thrash
-        // previously made typing impossible).
+        // previously made typing impossible). Still re-assert subview order —
+        // zPosition paints above WKWebView but hit-testing uses sibling order,
+        // so a re-inserted webview steals clicks (links / select / drag).
         if same_session && same_frame && same_bg {
             let hosts = self.hosts.lock();
             if let Some(slot) = hosts.get(&session) {
                 let host = unsafe { &*(slot.ptr as *const GhosttyHostView) };
                 if !host.ns().isHidden() {
+                    unsafe {
+                        if let Some(superview) = host.ns().superview() {
+                            attach_above_webview(&superview, host);
+                        }
+                    }
                     arm_key_host(host, ArmMode::PointerOnly);
                 }
             }
@@ -1135,6 +1226,23 @@ impl GhosttyOverlay {
         if !same_frame || !same_session {
             as_view.setFrame(frame);
             as_view.setHidden(false);
+            // WKWebView can be re-inserted above us after navigation/HMR — keep on top.
+            let in_hierarchy = unsafe {
+                if let Some(superview) = as_view.superview() {
+                    attach_above_webview(&superview, host);
+                    true
+                } else {
+                    false
+                }
+            };
+            // Metal reads CALayer.bounds for the drawable size and *discards*
+            // IOSurfaces that don't match. Force layout so bounds == frame
+            // before set_size / draw (creating at 0×0 otherwise stuck blank).
+            // Metal reads CALayer.bounds for the drawable; force layout so
+            // bounds match the frame before set_size / first draw.
+            as_view.setNeedsLayout(true);
+            as_view.layoutSubtreeIfNeeded();
+            let _ = in_hierarchy;
         }
 
         let surface = host.ivars().surface.get();
@@ -1153,6 +1261,21 @@ impl GhosttyOverlay {
                 }
                 // Keep Ghostty's focused surface in sync whenever we show this tab.
                 ghostty_ffi::surface_set_focus(surface, true);
+            }
+            if !same_frame || !same_session {
+                // Size change invalidates prior IOSurfaces — force a paint now
+                // and again shortly after layout settles (IOSurface discard if
+                // layer bounds are still 0×0 on the first draw).
+                kick_surface_paint(surface);
+                let surface_ptr = surface as usize;
+                for delay_ms in [50u64, 250] {
+                    if let Ok(when) = DispatchTime::try_from(Duration::from_millis(delay_ms)) {
+                        let ptr = surface_ptr;
+                        let _ = DispatchQueue::main().after(when, move || {
+                            kick_surface_paint(ptr as *mut c_void);
+                        });
+                    }
+                }
             }
         }
 
@@ -1208,5 +1331,72 @@ impl GhosttyOverlay {
 impl Default for GhosttyOverlay {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_text_attach_printable_only() {
+        assert!(key_text_should_attach(b"a"));
+        assert!(key_text_should_attach(b"A"));
+        assert!(key_text_should_attach(b" "));
+        // DEL / C0 — encoder owns via keycode (Backspace must delete, not insert)
+        assert!(!key_text_should_attach(&[0x7F]));
+        assert!(!key_text_should_attach(b"\r"));
+        assert!(!key_text_should_attach(b"\t"));
+        assert!(!key_text_should_attach(&[0x03]));
+        assert!(!key_text_should_attach(b""));
+    }
+
+    #[test]
+    fn functional_keycodes_cover_enter_tab_backspace_arrows() {
+        assert!(is_functional_keycode(0x24)); // Return
+        assert!(is_functional_keycode(0x30)); // Tab
+        assert!(is_functional_keycode(0x33)); // Backspace
+        assert!(is_functional_keycode(0x75)); // Fwd Delete
+        assert!(is_functional_keycode(0x7B)); // Left
+        assert!(is_functional_keycode(0x7E)); // Up
+        assert!(!is_functional_keycode(0x00)); // 'A'
+        assert!(!is_functional_keycode(0x31)); // Space
+    }
+
+    #[test]
+    fn open_url_scheme_gate_allows_http_and_paths() {
+        // Pure gate mirrored from open_ghostty_url (spawn not tested here).
+        fn ok(url: &str) -> bool {
+            let lower = url.to_ascii_lowercase();
+            lower.starts_with("http://")
+                || lower.starts_with("https://")
+                || lower.starts_with("file:")
+                || lower.starts_with('/')
+                || lower.starts_with('~')
+                || (!lower.contains(':') && !lower.contains("://"))
+        }
+        assert!(ok("https://example.com/x"));
+        assert!(ok("http://127.0.0.1/"));
+        assert!(ok("/tmp/readme.md"));
+        assert!(ok("~/Documents/a.txt"));
+        assert!(ok("relative/path.txt"));
+        assert!(!ok("javascript:alert(1)"));
+        assert!(!ok("data:text/html,hi"));
+    }
+
+    #[test]
+    fn consumed_mods_strip_ctrl_and_super() {
+        let shift = ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_SHIFT;
+        let ctrl = ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_CTRL;
+        let super_ = ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_SUPER;
+        let alt = ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_ALT;
+
+        assert_eq!(consumed_mods_from_translation(shift | alt), shift | alt);
+        assert_eq!(consumed_mods_from_translation(shift | ctrl), shift);
+        assert_eq!(consumed_mods_from_translation(ctrl | super_), 0);
+        assert_eq!(
+            consumed_mods_from_translation(shift | ctrl | super_ | alt),
+            shift | alt
+        );
     }
 }
