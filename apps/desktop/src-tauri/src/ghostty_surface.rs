@@ -60,8 +60,30 @@ objc2::define_class!(
             true
         }
 
+        /// Keep hits on this host (not a Metal sublayer/view) so focus + keys arm.
+        #[unsafe(method(hitTest:))]
+        fn hit_test(
+            &self,
+            point: objc2_foundation::NSPoint,
+        ) -> *mut objc2_app_kit::NSView {
+            let ns = self.ns();
+            if ns.isHidden() {
+                return ptr::null_mut();
+            }
+            let f = ns.frame();
+            let inside = point.x >= f.origin.x
+                && point.y >= f.origin.y
+                && point.x < f.origin.x + f.size.width
+                && point.y < f.origin.y + f.size.height;
+            if !inside {
+                return ptr::null_mut();
+            }
+            ns as *const _ as *mut objc2_app_kit::NSView
+        }
+
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &objc2_app_kit::NSEvent) {
+            set_active_key_host(Some(self));
             self.focus_and_mouse(event, true);
         }
 
@@ -242,10 +264,10 @@ impl GhosttyHostView {
         if surface.is_null() {
             return;
         }
-        let mods = ghostty_mods(event.modifierFlags());
+        let flags = event.modifierFlags();
+        let mods = ghostty_mods(flags);
         let consumed = ghostty_mods(
-            event.modifierFlags()
-                - (NSEventModifierFlags::Control | NSEventModifierFlags::Command),
+            flags - (NSEventModifierFlags::Control | NSEventModifierFlags::Command),
         );
         // Match Ghostty's ghosttyCharacters: drop control chars / PUA; for C0
         // use characters with control removed so Ghostty's encoder owns Ctrl.
@@ -255,6 +277,36 @@ impl GhosttyHostView {
             .and_then(|s| s.to_string().chars().next())
             .map(|c| c as u32)
             .unwrap_or(0);
+
+        // Plain printable: inject via surface_text. Relying only on surface_key
+        // from a local monitor (no NSTextInputClient) has been dead for typing.
+        let press_or_repeat = action
+            == ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS
+            || action == ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_REPEAT;
+        let plain = !flags.contains(NSEventModifierFlags::Control)
+            && !flags.contains(NSEventModifierFlags::Command)
+            && !flags.contains(NSEventModifierFlags::Option);
+        if press_or_repeat && plain {
+            if let Some(ref c) = text_owned {
+                let bytes = c.as_bytes();
+                if !bytes.is_empty() && bytes[0] >= 0x20 {
+                    unsafe {
+                        ghostty_sys::ghostty_surface_text(surface, c.as_ptr(), bytes.len());
+                    }
+                    return;
+                }
+                // Enter / Return often arrive as \r (C0) — still inject.
+                if bytes == b"\r" || bytes == b"\n" {
+                    let nl = CString::new("\r").ok();
+                    if let Some(ref n) = nl {
+                        unsafe {
+                            ghostty_sys::ghostty_surface_text(surface, n.as_ptr(), 1);
+                        }
+                    }
+                    return;
+                }
+            }
+        }
 
         let mut key = ghostty_sys::ghostty_input_key_s {
             action,
@@ -266,7 +318,11 @@ impl GhosttyHostView {
             composing: false,
         };
         if let Some(ref c) = text_owned {
-            key.text = c.as_ptr();
+            // Ghostty only attaches text when first UTF-8 byte is printable.
+            let bytes = c.as_bytes();
+            if !bytes.is_empty() && bytes[0] >= 0x20 {
+                key.text = c.as_ptr();
+            }
         }
         unsafe {
             let _ = ghostty_sys::ghostty_surface_key(surface, key);
@@ -819,8 +875,17 @@ impl GhosttyOverlay {
         });
         let same_bg = prev.as_ref().is_some_and(|p| p.bg == next.bg);
 
-        // Cheap no-op: React/MutationObserver spam identical bounds constantly.
+        // Cheap geometry no-op: React/MutationObserver spam identical bounds.
+        // Still re-arm key routing — a brief visible=false clears ACTIVE_KEY_HOST,
+        // then identical visible bounds used to return here with keys still dead.
         if same_session && same_frame && same_bg {
+            let hosts = self.hosts.lock();
+            if let Some(slot) = hosts.get(&session) {
+                let host = unsafe { &*(slot.ptr as *const GhosttyHostView) };
+                if !host.ns().isHidden() {
+                    set_active_key_host(Some(host));
+                }
+            }
             return Ok(());
         }
 
@@ -855,16 +920,13 @@ impl GhosttyOverlay {
                         scheme_for_background(&bounds.background),
                     );
                 }
-                if !same_session {
-                    ghostty_ffi::surface_set_focus(surface, true);
-                }
+                // Keep Ghostty's focused surface in sync whenever we show this tab.
+                ghostty_ffi::surface_set_focus(surface, true);
             }
         }
 
-        // Route keys to Ghostty (NSEvent monitor), not WKWebView/JS — only on show/tab change.
-        if !same_session {
-            set_active_key_host(Some(host));
-        }
+        // Always route keys to this visible Ghostty host (not WKWebView/JS).
+        set_active_key_host(Some(host));
 
         *self.last.lock() = Some(next);
         Ok(())

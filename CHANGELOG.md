@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-06
+
+### Fixed
+
+- Ghostty terminal typing: inject plain printable keys via `ghostty_surface_text`, always re-arm the native key host when the pane is visible (including identical bounds after a hide flicker), and keep click hits on the host view so focus sticks.
+
 ## [0.3.3] - 2026-12-06
 
 ### Changed
