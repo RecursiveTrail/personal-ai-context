@@ -12,7 +12,7 @@ Pack format: [docs/pack-format.md](../../docs/pack-format.md). Tools and routes:
 |---------|----------------|
 | **Shelves** | Browse and edit Markdown notes grouped by shelf (only shelves with notes appear) |
 | **Skills** | Create/edit skills under `<pack>/skills`; **Link to…** / **Unlink** for agent skill folders |
-| **Terminal** | Multi-tab PTY with workspace file tree + preview (default launch route) |
+| **Terminal** | Multi-tab PTY with themed workspace chrome, draggable tree/preview/terminal panes, and preview selection → `path:lines` Add/Copy (default launch route) |
 | **Connect MCP** | Copyable setup prompt for Claude / Cursor CLI / Antigravity; Cursor JSON secondary |
 | **Updates** | **Paiku → Check for Updates…** against GitHub Releases |
 
@@ -47,7 +47,7 @@ If you still have **Chit** installed, do not use its in-app updater for the Paik
 ## How to use
 
 1. **Launch** — pack at `~/Paiku` (created if needed). Change it with **File → Change Pack Folder…**; reveal it with **View → Open Pack Folder**.
-2. **Terminal** (`#/terminal`) — open a workspace with **File → Open Terminal Folder…**; run agent CLIs; use the file tree for preview.
+2. **Terminal** (`#/terminal`) — open a workspace with **File → Open Terminal Folder…**; run agent CLIs; drag splitters to resize tree / preview / terminal; select code in the preview to **Add to Terminal** or **Copy** as `path:lines`.
 3. **Shelves** (`#/shelves`) — **Create note** / **New shelf**; empty shelves stay hidden until they have a note. **Save** writes immediately.
 4. **Skills** (`#/skills`) — write Markdown skills; **Link to…** symlinks into another tool’s skills directory.
 5. **Connect MCP** (`#/connect`) — copy the setup prompt (or Cursor `mcpServers` JSON) pointing `personal-os-mcp` at your pack.
@@ -82,12 +82,12 @@ Debug `personal-os-mcp` lives under `$TMPDIR/personal-os-desktop-target/debug/` 
 
 | Route | Purpose |
 |-------|---------|
-| `#/terminal` | Default — multi-tab PTY; workspace tree + preview |
+| `#/terminal` | Default — multi-tab PTY; themed tree + preview; draggable panes; selection line refs |
 | `#/shelves` | Shelves and notes |
 | `#/skills` | Pack-backed skills |
 | `#/connect` | MCP setup prompt + Cursor JSON |
 
-Menus: **File → Change Pack Folder…**, **Open Terminal Folder…**, **Preferences…** (terminal theme); **View → Open Pack Folder**; **Paiku → Check for Updates…**.
+Menus: **File → Change Pack Folder…**, **Open Terminal Folder…**; **View → Open Pack Folder**; **Paiku → Check for Updates…**, then **Preferences…** (terminal theme; Help menu on non-macOS).
 
 On macOS, when a newer release includes a matching DMG (`aarch64` / `x86_64`, else `universal`), the dialog can **Download** then **Install & Restart**. Unpackaged builds and non-macOS can still open the release page.
 

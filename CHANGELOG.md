@@ -4,6 +4,16 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+### Added
+
+- Terminal page uses curated theme chrome (tree, preview, tabs).
+- Draggable splitters between tree, preview, and terminal.
+- Select code in preview → Add to Terminal / Copy as `path:lines`.
+
+### Changed
+
+- Preferences… lives under Paiku/Help after Check for Updates….
+
 ### Fixed
 
 - Importing an older pack without `_meta/shelves.json` adds missing shelves and leaves existing shelf names, descriptions, and colors as they are.
