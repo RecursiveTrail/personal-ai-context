@@ -3,13 +3,16 @@
 
 use crate::restart_state::{self, RestartState};
 use futures::StreamExt;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, State};
 use tokio::io::AsyncWriteExt;
 
 const RELEASES_LATEST_URL: &str =
@@ -230,6 +233,49 @@ struct DownloadProgress {
     total: Option<u64>,
 }
 
+const DOWNLOAD_CANCELLED_MSG: &str = "download cancelled";
+
+/// Shared cancel flag + current partial path for an in-flight update download.
+pub struct DownloadCancelState {
+    cancelled: AtomicBool,
+    path: Mutex<Option<PathBuf>>,
+}
+
+impl DownloadCancelState {
+    pub fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            path: Mutex::new(None),
+        }
+    }
+
+    fn begin(&self, path: PathBuf) {
+        self.cancelled.store(false, Ordering::SeqCst);
+        *self.path.lock() = Some(path);
+    }
+
+    fn clear(&self) {
+        *self.path.lock() = None;
+        self.cancelled.store(false, Ordering::SeqCst);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Mark cancelled and return the partial path (if any) for cleanup.
+    fn request_cancel(&self) -> Option<PathBuf> {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.path.lock().clone()
+    }
+}
+
+impl Default for DownloadCancelState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 async fn fetch_github_latest(current_version: &str) -> Result<String, String> {
     let client = api_http_client()?;
     let response = client
@@ -255,32 +301,85 @@ async fn fetch_github_latest(current_version: &str) -> Result<String, String> {
 #[tauri::command]
 pub async fn download_update(
     app: AppHandle,
+    cancel_state: State<'_, Arc<DownloadCancelState>>,
     asset_url: String,
     asset_digest: Option<String>,
 ) -> Result<DownloadUpdateResult, String> {
     let path = std::env::temp_dir().join(format!("chit-update-{}.dmg", uuid::Uuid::new_v4()));
-    download_update_to_path(&app, &asset_url, asset_digest.as_deref(), &path).await?;
+    cancel_state.begin(path.clone());
+    let result = download_update_to_path(
+        &asset_url,
+        asset_digest.as_deref(),
+        &path,
+        cancel_state.inner().as_ref(),
+        |received, total| {
+            let _ = app.emit(
+                DOWNLOAD_PROGRESS_EVENT,
+                DownloadProgress { received, total },
+            );
+        },
+    )
+    .await;
+    cancel_state.clear();
+    result?;
     Ok(DownloadUpdateResult {
         path: path.to_string_lossy().into_owned(),
     })
 }
 
+/// Abort the in-flight download (if any) and delete the partial file.
+#[tauri::command]
+pub async fn cancel_download(
+    cancel_state: State<'_, Arc<DownloadCancelState>>,
+) -> Result<(), String> {
+    if let Some(path) = cancel_state.request_cancel() {
+        let _ = tokio::fs::remove_file(&path).await;
+    }
+    Ok(())
+}
+
+fn cleanup_partial(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
+async fn wait_until_cancelled(cancel: &DownloadCancelState) {
+    while !cancel.is_cancelled() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 async fn download_update_to_path(
-    app: &AppHandle,
     asset_url: &str,
     asset_digest: Option<&str>,
     path: &Path,
+    cancel: &DownloadCancelState,
+    mut on_progress: impl FnMut(u64, Option<u64>),
 ) -> Result<(), String> {
+    if cancel.is_cancelled() {
+        cleanup_partial(path);
+        return Err(DOWNLOAD_CANCELLED_MSG.into());
+    }
+
     let client = download_http_client()?;
-    let response = client
-        .get(asset_url)
-        .header(
-            "User-Agent",
-            format!("Chit/{}", env!("CARGO_PKG_VERSION")),
-        )
-        .send()
-        .await
-        .map_err(|e| format!("download request failed: {e}"))?;
+    let response = tokio::select! {
+        result = client
+            .get(asset_url)
+            .header(
+                "User-Agent",
+                format!("Chit/{}", env!("CARGO_PKG_VERSION")),
+            )
+            .send() => {
+            result.map_err(|e| format!("download request failed: {e}"))?
+        }
+        _ = wait_until_cancelled(cancel) => {
+            cleanup_partial(path);
+            return Err(DOWNLOAD_CANCELLED_MSG.into());
+        }
+    };
+    if cancel.is_cancelled() {
+        cleanup_partial(path);
+        return Err(DOWNLOAD_CANCELLED_MSG.into());
+    }
     if !response.status().is_success() {
         return Err(format!(
             "download returned HTTP {}",
@@ -295,38 +394,56 @@ async fn download_update_to_path(
     let mut received: u64 = 0;
     let mut stream = response.bytes_stream();
 
-    let cleanup = |path: &Path| {
-        let _ = std::fs::remove_file(path);
-    };
-
-    while let Some(chunk) = stream.next().await {
+    loop {
+        if cancel.is_cancelled() {
+            drop(file);
+            cleanup_partial(path);
+            return Err(DOWNLOAD_CANCELLED_MSG.into());
+        }
+        let next = tokio::select! {
+            chunk = stream.next() => chunk,
+            _ = wait_until_cancelled(cancel) => {
+                drop(file);
+                cleanup_partial(path);
+                return Err(DOWNLOAD_CANCELLED_MSG.into());
+            }
+        };
+        let Some(chunk) = next else {
+            break;
+        };
         let chunk = match chunk {
             Ok(c) => c,
             Err(e) => {
-                cleanup(path);
+                drop(file);
+                cleanup_partial(path);
                 return Err(format!("download stream error: {e}"));
             }
         };
         if let Err(e) = file.write_all(&chunk).await {
-            cleanup(path);
+            drop(file);
+            cleanup_partial(path);
             return Err(format!("write {}: {e}", path.display()));
         }
         received = received.saturating_add(chunk.len() as u64);
-        let _ = app.emit(
-            DOWNLOAD_PROGRESS_EVENT,
-            DownloadProgress { received, total },
-        );
+        on_progress(received, total);
+    }
+
+    if cancel.is_cancelled() {
+        drop(file);
+        cleanup_partial(path);
+        return Err(DOWNLOAD_CANCELLED_MSG.into());
     }
 
     if let Err(e) = file.flush().await {
-        cleanup(path);
+        drop(file);
+        cleanup_partial(path);
         return Err(format!("flush {}: {e}", path.display()));
     }
     drop(file);
 
     if let Some(digest) = asset_digest.filter(|d| !d.trim().is_empty()) {
         if let Err(e) = verify_sha256(path, digest) {
-            cleanup(path);
+            cleanup_partial(path);
             return Err(e);
         }
     }
@@ -823,5 +940,81 @@ mod tests {
         assert_eq!(argv[0], "4242");
         assert_eq!(argv[1], dmg.as_os_str());
         assert_eq!(argv[2], app.as_os_str());
+    }
+
+    #[test]
+    fn cancel_state_request_cancel_exposes_partial_path() {
+        let state = DownloadCancelState::new();
+        let path = PathBuf::from("/tmp/chit-update-test.dmg");
+        state.begin(path.clone());
+        assert!(!state.is_cancelled());
+        let cancelled_path = state.request_cancel();
+        assert!(state.is_cancelled());
+        assert_eq!(cancelled_path, Some(path));
+        state.clear();
+        assert!(!state.is_cancelled());
+        assert!(state.request_cancel().is_none());
+    }
+
+    #[tokio::test]
+    async fn download_cancel_aborts_and_removes_partial() {
+        use axum::{routing::get, Router};
+        use tokio::net::TcpListener;
+        use tokio::sync::oneshot;
+
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
+        let (accepted_tx, accepted_rx) = oneshot::channel::<()>();
+        let accepted_tx = Arc::new(tokio::sync::Mutex::new(Some(accepted_tx)));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/slow.dmg",
+            get({
+                let release_rx = Arc::clone(&release_rx);
+                let accepted_tx = Arc::clone(&accepted_tx);
+                move || {
+                    let release_rx = Arc::clone(&release_rx);
+                    let accepted_tx = Arc::clone(&accepted_tx);
+                    async move {
+                        if let Some(tx) = accepted_tx.lock().await.take() {
+                            let _ = tx.send(());
+                        }
+                        if let Some(rx) = release_rx.lock().await.take() {
+                            let _ = rx.await;
+                        }
+                        "never-sent-body"
+                    }
+                }
+            }),
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("partial.dmg");
+        std::fs::write(&path, b"partial").unwrap();
+        let cancel = Arc::new(DownloadCancelState::new());
+        cancel.begin(path.clone());
+
+        let url = format!("http://{addr}/slow.dmg");
+        let download = tokio::spawn({
+            let path = path.clone();
+            let cancel = Arc::clone(&cancel);
+            async move { download_update_to_path(&url, None, &path, &cancel, |_, _| {}).await }
+        });
+
+        accepted_rx.await.unwrap();
+        let cancelled_path = cancel.request_cancel();
+        assert_eq!(cancelled_path.as_deref(), Some(path.as_path()));
+        // Mirror cancel_download command cleanup.
+        let _ = tokio::fs::remove_file(&path).await;
+
+        let err = download.await.unwrap().unwrap_err();
+        assert!(err.contains("cancel"), "{err}");
+        assert!(!path.exists(), "partial file should be removed");
+        drop(release_tx);
     }
 }

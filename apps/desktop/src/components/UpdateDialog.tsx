@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  cancelDownload,
   checkForUpdates,
   downloadUpdate,
   installAndRestart,
@@ -17,16 +18,19 @@ type Props = {
   getRestartState: () => RestartState;
 };
 
+type AvailableResult = Extract<UpdateCheckResult, { status: "available" }>;
+
 type Phase =
   | { kind: "checking" }
   | { kind: "result"; result: UpdateCheckResult }
-  | { kind: "downloading"; result: Extract<UpdateCheckResult, { status: "available" }>; progress: DownloadProgress | null }
+  | { kind: "downloading"; result: AvailableResult; progress: DownloadProgress | null }
   | {
       kind: "ready";
-      result: Extract<UpdateCheckResult, { status: "available" }>;
+      result: AvailableResult;
       dmgPath: string;
+      installError?: string;
     }
-  | { kind: "installing" }
+  | { kind: "installing"; result: AvailableResult; dmgPath: string }
   | { kind: "actionError"; message: string; result: UpdateCheckResult | null };
 
 function formatProgress(progress: DownloadProgress | null): string {
@@ -38,19 +42,27 @@ function formatProgress(progress: DownloadProgress | null): string {
   return `Downloaded ${progress.received} / ${progress.total} bytes (${pct}%)`;
 }
 
+function isCancelError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /cancel/i.test(message);
+}
+
 export function UpdateDialog({ open, onClose, getRestartState }: Props) {
   const [phase, setPhase] = useState<Phase>({ kind: "checking" });
+  const sessionRef = useRef(0);
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
 
   useEffect(() => {
     if (!open) return;
-    let cancelled = false;
+    const session = ++sessionRef.current;
     setPhase({ kind: "checking" });
     void checkForUpdates()
       .then((result) => {
-        if (!cancelled) setPhase({ kind: "result", result });
+        if (session === sessionRef.current) setPhase({ kind: "result", result });
       })
       .catch((error: unknown) => {
-        if (!cancelled) {
+        if (session === sessionRef.current) {
           setPhase({
             kind: "result",
             result: {
@@ -61,7 +73,10 @@ export function UpdateDialog({ open, onClose, getRestartState }: Props) {
         }
       });
     return () => {
-      cancelled = true;
+      if (phaseRef.current.kind === "downloading") {
+        sessionRef.current += 1;
+        void cancelDownload().catch(() => {});
+      }
     };
   }, [open]);
 
@@ -80,10 +95,29 @@ export function UpdateDialog({ open, onClose, getRestartState }: Props) {
     };
   }, [open, phase.kind]);
 
+  const cancelDownloadAndClose = async () => {
+    sessionRef.current += 1;
+    try {
+      await cancelDownload();
+    } catch {
+      // Best-effort abort; still close the dialog.
+    }
+    onClose();
+  };
+
+  const requestDismiss = () => {
+    if (phaseRef.current.kind === "downloading") {
+      void cancelDownloadAndClose();
+      return;
+    }
+    if (phaseRef.current.kind === "installing") return;
+    onClose();
+  };
+
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") requestDismiss();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -91,12 +125,15 @@ export function UpdateDialog({ open, onClose, getRestartState }: Props) {
 
   if (!open) return null;
 
-  const startDownload = async (result: Extract<UpdateCheckResult, { status: "available" }>) => {
+  const startDownload = async (result: AvailableResult) => {
+    const session = sessionRef.current;
     setPhase({ kind: "downloading", result, progress: null });
     try {
       const { path } = await downloadUpdate(result.assetUrl, result.assetDigest);
+      if (session !== sessionRef.current) return;
       setPhase({ kind: "ready", result, dmgPath: path });
     } catch (error: unknown) {
+      if (session !== sessionRef.current || isCancelError(error)) return;
       setPhase({
         kind: "actionError",
         message: error instanceof Error ? error.message : String(error),
@@ -105,15 +142,16 @@ export function UpdateDialog({ open, onClose, getRestartState }: Props) {
     }
   };
 
-  const startInstall = async (dmgPath: string) => {
-    setPhase({ kind: "installing" });
+  const startInstall = async (result: AvailableResult, dmgPath: string) => {
+    setPhase({ kind: "installing", result, dmgPath });
     try {
       await installAndRestart(dmgPath, getRestartState());
     } catch (error: unknown) {
       setPhase({
-        kind: "actionError",
-        message: error instanceof Error ? error.message : String(error),
-        result: null,
+        kind: "ready",
+        result,
+        dmgPath,
+        installError: error instanceof Error ? error.message : String(error),
       });
     }
   };
@@ -129,6 +167,11 @@ export function UpdateDialog({ open, onClose, getRestartState }: Props) {
           <p className="modalCopy" data-testid="download-progress">
             {formatProgress(phase.progress)}
           </p>
+          <div className="modalActions">
+            <button type="button" onClick={() => void cancelDownloadAndClose()}>
+              Cancel
+            </button>
+          </div>
         </>
       );
     }
@@ -141,11 +184,20 @@ export function UpdateDialog({ open, onClose, getRestartState }: Props) {
           <p className="modalCopy">
             Version {phase.result.latest} is ready to install. Chit will restart after install.
           </p>
+          {phase.installError ? (
+            <p className="modalCopy" role="alert">
+              {phase.installError}
+            </p>
+          ) : null}
           <div className="modalActions">
             <button type="button" onClick={onClose}>
               Close
             </button>
-            <button type="button" className="primary" onClick={() => void startInstall(phase.dmgPath)}>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => void startInstall(phase.result, phase.dmgPath)}
+            >
               Install &amp; Restart
             </button>
           </div>
@@ -246,7 +298,7 @@ export function UpdateDialog({ open, onClose, getRestartState }: Props) {
   })();
 
   return (
-    <div className="modalBackdrop" onClick={onClose}>
+    <div className="modalBackdrop" onClick={requestDismiss}>
       <div
         className="modal updateDialog"
         role="dialog"

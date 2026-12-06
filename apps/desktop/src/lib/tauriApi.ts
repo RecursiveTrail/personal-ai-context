@@ -163,6 +163,8 @@ export const checkForUpdates = () => invoke<UpdateCheckResult>("check_for_update
 export const downloadUpdate = (assetUrl: string, assetDigest: string | null) =>
   invoke<DownloadUpdateResult>("download_update", { assetUrl, assetDigest });
 
+export const cancelDownload = () => invoke<void>("cancel_download");
+
 export const installAndRestart = (dmgPath: string, restart: RestartState) =>
   invoke<void>("install_and_restart", { dmgPath, restart });
 

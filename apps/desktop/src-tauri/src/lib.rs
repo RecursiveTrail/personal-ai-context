@@ -569,6 +569,7 @@ pub fn run() {
             app.manage(host);
             app.manage(Arc::new(TerminalSessions::new()));
             app.manage(Arc::new(Mutex::new(terminal_prefs::load_prefs())));
+            app.manage(Arc::new(updater::DownloadCancelState::new()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -600,6 +601,7 @@ pub fn run() {
             save_restart_state,
             updater::check_for_updates,
             updater::download_update,
+            updater::cancel_download,
             updater::install_and_restart,
             updater::open_release_page
         ])

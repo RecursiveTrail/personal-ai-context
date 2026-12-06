@@ -217,4 +217,174 @@ describe("UpdateDialog", () => {
     resolveDownload({ path: "/tmp/done.dmg" });
     expect(await screen.findByRole("button", { name: /install & restart/i })).toBeTruthy();
   });
+
+  it("cancels an in-flight download, aborts Rust download, and closes", async () => {
+    let resolveDownload!: (value: unknown) => void;
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "check_for_updates") {
+        return {
+          status: "available",
+          current: "0.1.6",
+          latest: "0.1.7",
+          notes: null,
+          assetName: "Chit.dmg",
+          assetUrl: "https://example.com/Chit.dmg",
+          assetDigest: null,
+        };
+      }
+      if (cmd === "download_update") {
+        return new Promise((resolve) => {
+          resolveDownload = resolve;
+        });
+      }
+      if (cmd === "cancel_download") return undefined;
+      return undefined;
+    });
+
+    const { onClose } = renderDialog();
+    await screen.findByText(/update available/i);
+    fireEvent.click(screen.getByRole("button", { name: /download/i }));
+    await screen.findByText(/downloading/i);
+
+    fireEvent.click(screen.getByRole("button", { name: /^cancel$/i }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("cancel_download");
+      expect(onClose).toHaveBeenCalled();
+    });
+
+    resolveDownload({ path: "/tmp/late.dmg" });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /install & restart/i })).toBeNull();
+    });
+  });
+
+  it("treats Escape during download as cancel", async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "check_for_updates") {
+        return {
+          status: "available",
+          current: "0.1.6",
+          latest: "0.1.7",
+          notes: null,
+          assetName: "Chit.dmg",
+          assetUrl: "https://example.com/Chit.dmg",
+          assetDigest: null,
+        };
+      }
+      if (cmd === "download_update") {
+        return new Promise(() => {});
+      }
+      if (cmd === "cancel_download") return undefined;
+      return undefined;
+    });
+
+    const { onClose } = renderDialog();
+    await screen.findByText(/update available/i);
+    fireEvent.click(screen.getByRole("button", { name: /download/i }));
+    await screen.findByText(/downloading/i);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("cancel_download");
+      expect(onClose).toHaveBeenCalled();
+    });
+  });
+
+  it("does not apply Ready after dismiss/reopen starts a new Checking session", async () => {
+    let resolveDownload!: (value: unknown) => void;
+    let resolveCheck!: (value: unknown) => void;
+    let checkCount = 0;
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "check_for_updates") {
+        checkCount += 1;
+        if (checkCount === 1) {
+          return {
+            status: "available",
+            current: "0.1.6",
+            latest: "0.1.7",
+            notes: null,
+            assetName: "Chit.dmg",
+            assetUrl: "https://example.com/Chit.dmg",
+            assetDigest: null,
+          };
+        }
+        return new Promise((resolve) => {
+          resolveCheck = resolve;
+        });
+      }
+      if (cmd === "download_update") {
+        return new Promise((resolve) => {
+          resolveDownload = resolve;
+        });
+      }
+      if (cmd === "cancel_download") return undefined;
+      return undefined;
+    });
+
+    const view = renderDialog();
+    await screen.findByText(/update available/i);
+    fireEvent.click(screen.getByRole("button", { name: /download/i }));
+    await screen.findByText(/downloading/i);
+
+    view.rerender(
+      <UpdateDialog open={false} onClose={view.onClose} getRestartState={view.getRestartState} />,
+    );
+    view.rerender(
+      <UpdateDialog open={true} onClose={view.onClose} getRestartState={view.getRestartState} />,
+    );
+    expect(await screen.findByText(/checking/i)).toBeTruthy();
+
+    resolveDownload({ path: "/tmp/stale.dmg" });
+    await waitFor(() => expect(screen.getByText(/checking/i)).toBeTruthy());
+    expect(screen.queryByRole("button", { name: /install & restart/i })).toBeNull();
+
+    resolveCheck({ status: "upToDate", current: "0.1.6", latest: "0.1.6" });
+    expect(await screen.findByText(/up to date/i)).toBeTruthy();
+  });
+
+  it("keeps Ready with dmgPath after install failure so Install can be retried", async () => {
+    let installCalls = 0;
+    invoke.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "check_for_updates":
+          return {
+            status: "available",
+            current: "0.1.6",
+            latest: "0.1.7",
+            notes: null,
+            assetName: "Chit.dmg",
+            assetUrl: "https://example.com/Chit.dmg",
+            assetDigest: null,
+          };
+        case "download_update":
+          return { path: "/tmp/chit-update.dmg" };
+        case "install_and_restart":
+          installCalls += 1;
+          if (installCalls === 1) throw new Error("install helper failed");
+          return undefined;
+        default:
+          throw new Error(`unexpected invoke: ${cmd}`);
+      }
+    });
+
+    renderDialog();
+    await screen.findByText(/update available/i);
+    fireEvent.click(screen.getByRole("button", { name: /download/i }));
+    expect(await screen.findByRole("button", { name: /install & restart/i })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /install & restart/i }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByText(/install helper failed/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /install & restart/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /retry download/i })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /install & restart/i }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("install_and_restart", {
+        dmgPath: "/tmp/chit-update.dmg",
+        restart: restartState,
+      });
+      expect(installCalls).toBe(2);
+    });
+  });
 });
