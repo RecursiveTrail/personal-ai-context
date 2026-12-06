@@ -54,8 +54,9 @@ $setupPath = Join-Path $env:TEMP $asset.name
 Write-Host "Installing Paiku $tagName ($($asset.name)) → $destDir"
 Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $setupPath -Headers @{ 'User-Agent' = $Ua }
 
-# Tauri NSIS: /S silent, /R relaunch after install (currentUser → %LOCALAPPDATA%\Paiku)
-$proc = Start-Process -FilePath $setupPath -ArgumentList '/S','/R' -Wait -PassThru
+# Tauri NSIS: /S silent only (no /R); launch Paiku.exe ourselves after install
+# (currentUser install dir → %LOCALAPPDATA%\Paiku)
+$proc = Start-Process -FilePath $setupPath -ArgumentList '/S' -Wait -PassThru
 if ($proc.ExitCode -ne 0 -and $null -ne $proc.ExitCode) {
   throw "error: NSIS installer exited with code $($proc.ExitCode)"
 }

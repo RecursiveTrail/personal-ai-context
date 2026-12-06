@@ -47,7 +47,16 @@ jobs:
     needs: version
     runs-on: ubuntu-22.04
     steps:
+      - name: Require tag when uploading
+        if: needs.version.outputs.upload == 'true' && needs.version.outputs.tag == ''
+        run: |
+          echo "error: upload requested but version.tag is empty"
+          exit 1
+
       - uses: actions/checkout@v4
+        with:
+          # When uploading, build the release tag (not workflow_dispatch HEAD).
+          ref: ${{ needs.version.outputs.tag || github.sha }}
 
       - uses: actions/setup-node@v4
         with:
@@ -120,10 +129,19 @@ jobs:
           generate_release_notes: true
 
   windows:
-    needs: version
+    needs: [version, linux]
     runs-on: windows-latest
     steps:
+      - name: Require tag when uploading
+        if: needs.version.outputs.upload == 'true' && needs.version.outputs.tag == ''
+        run: |
+          echo "error: upload requested but version.tag is empty"
+          exit 1
+
       - uses: actions/checkout@v4
+        with:
+          # When uploading, build the release tag (not workflow_dispatch HEAD).
+          ref: ${{ needs.version.outputs.tag || github.sha }}
 
       - uses: actions/setup-node@v4
         with:
