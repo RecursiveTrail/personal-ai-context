@@ -321,7 +321,7 @@ async fn fetch_github_latest(current_version: &str) -> Result<String, String> {
     let response = client
         .get(RELEASES_LATEST_URL)
         .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", format!("Chit/{current_version}"))
+        .header("User-Agent", format!("Paiku/{current_version}"))
         .send()
         .await
         .map_err(|e| format!("GitHub Releases request failed: {e}"))?;
@@ -346,7 +346,7 @@ pub async fn download_update(
     asset_digest: Option<String>,
 ) -> Result<DownloadUpdateResult, String> {
     is_allowed_download_url(&asset_url)?;
-    let path = std::env::temp_dir().join(format!("chit-update-{}.dmg", uuid::Uuid::new_v4()));
+    let path = std::env::temp_dir().join(format!("paiku-update-{}.dmg", uuid::Uuid::new_v4()));
     cancel_state.begin(path.clone());
     let result = download_update_to_path(
         &asset_url,
@@ -407,7 +407,7 @@ async fn download_update_to_path(
             .get(asset_url)
             .header(
                 "User-Agent",
-                format!("Chit/{}", env!("CARGO_PKG_VERSION")),
+                format!("Paiku/{}", env!("CARGO_PKG_VERSION")),
             )
             .send() => {
             result.map_err(|e| format!("download request failed: {e}"))?
@@ -504,7 +504,7 @@ pub async fn check_for_updates() -> UpdateCheckResult {
     .await
 }
 
-const NOT_INSTALLED_APP_MSG: &str = "Chit is not running from an installed .app bundle. Open the release page to install the update manually.";
+const NOT_INSTALLED_APP_MSG: &str = "Paiku is not running from an installed .app bundle. Open the release page to install the update manually.";
 
 /// Walk ancestors of `path` looking for a directory whose name ends in `.app`.
 pub fn app_bundle_containing(path: &Path) -> Result<PathBuf, String> {
@@ -566,11 +566,11 @@ DMG="$2"
 APP="$3"
 SCRIPT="$0"
 
-LOG_DIR="${HOME:-${TMPDIR:-/tmp}}/.personal-os"
+LOG_DIR="${HOME:-${TMPDIR:-/tmp}}/.paiku"
 mkdir -p "$LOG_DIR" 2>/dev/null || true
-LOG="$LOG_DIR/chit-update-helper.log"
+LOG="$LOG_DIR/paiku-update-helper.log"
 exec >>"$LOG" 2>&1
-echo "=== chit update helper start $(date -u +%Y-%m-%dT%H:%M:%SZ) pid=$PID dmg=$DMG app=$APP ==="
+echo "=== paiku update helper start $(date -u +%Y-%m-%dT%H:%M:%SZ) pid=$PID dmg=$DMG app=$APP ==="
 
 STATUS=0
 FINISHED_OK=0
@@ -587,28 +587,28 @@ cleanup() {
     if [ -d "$APP" ]; then
       open -n "$APP" 2>/dev/null || true
     fi
-    osascript -e 'display alert "Chit update failed" message "The update could not be installed. Chit was relaunched if possible. See ~/.personal-os/chit-update-helper.log for details." as critical' 2>/dev/null || true
+    osascript -e 'display alert "Paiku update failed" message "The update could not be installed. Paiku was relaunched if possible. See ~/.paiku/paiku-update-helper.log for details." as critical' 2>/dev/null || true
   fi
-  echo "=== chit update helper end finished_ok=$FINISHED_OK status=$STATUS ==="
+  echo "=== paiku update helper end finished_ok=$FINISHED_OK status=$STATUS ==="
 }
 trap 'STATUS=$?; cleanup; exit $STATUS' EXIT
 
-# Wait until the running Chit process is fully gone (avoids Launch Services
+# Wait until the running Paiku process is fully gone (avoids Launch Services
 # reactivating the old instance, and avoids copying into a live bundle).
 while kill -0 "$PID" 2>/dev/null; do
   sleep 0.2
 done
 sleep 0.5
 
-MOUNT="$(mktemp -d "${TMPDIR:-/tmp}/chit-dmg-mount.XXXXXX")"
+MOUNT="$(mktemp -d "${TMPDIR:-/tmp}/paiku-dmg-mount.XXXXXX")"
 
 hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT" "$DMG"
 
 SOURCE=""
-if [ -d "$MOUNT/Chit.app" ]; then
-  SOURCE="$MOUNT/Chit.app"
+if [ -d "$MOUNT/Paiku.app" ]; then
+  SOURCE="$MOUNT/Paiku.app"
 else
-  for candidate in "$MOUNT"/*/Chit.app; do
+  for candidate in "$MOUNT"/*/Paiku.app; do
     if [ -d "$candidate" ]; then
       SOURCE="$candidate"
       break
@@ -616,7 +616,7 @@ else
   done
 fi
 if [ -z "$SOURCE" ]; then
-  echo "Chit.app not found under DMG mount $MOUNT" >&2
+  echo "Paiku.app not found under DMG mount $MOUNT" >&2
   exit 1
 fi
 
@@ -676,7 +676,7 @@ fn spawn_deferred_install_helper(pid: u32, dmg: &Path, app_bundle: &Path) -> Res
     validate_install_paths(dmg, app_bundle)?;
 
     let script_path =
-        std::env::temp_dir().join(format!("chit-deferred-install-{}.sh", uuid::Uuid::new_v4()));
+        std::env::temp_dir().join(format!("paiku-deferred-install-{}.sh", uuid::Uuid::new_v4()));
     std::fs::write(&script_path, deferred_install_script())
         .map_err(|e| format!("write {}: {e}", script_path.display()))?;
 
@@ -696,7 +696,7 @@ fn spawn_deferred_install_helper(pid: u32, dmg: &Path, app_bundle: &Path) -> Res
     for arg in deferred_install_argv(pid, dmg, app_bundle) {
         cmd.arg(arg);
     }
-    // Helper redirects its own stdout/stderr to ~/.personal-os/chit-update-helper.log.
+    // Helper redirects its own stdout/stderr to ~/.paiku/paiku-update-helper.log.
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -809,19 +809,19 @@ mod tests {
     #[test]
     fn pick_dmg_prefers_host_arch() {
         let assets = vec![
-            ("Chit_0.1.7_x86_64.dmg".into(), "http://x".into()),
-            ("Chit_0.1.7_aarch64.dmg".into(), "http://a".into()),
+            ("Paiku_0.1.7_x86_64.dmg".into(), "http://x".into()),
+            ("Paiku_0.1.7_aarch64.dmg".into(), "http://a".into()),
         ];
         let (name, url) = pick_dmg_asset(&assets, "aarch64").unwrap();
-        assert_eq!(name, "Chit_0.1.7_aarch64.dmg");
+        assert_eq!(name, "Paiku_0.1.7_aarch64.dmg");
         assert_eq!(url, "http://a");
     }
 
     #[test]
     fn pick_dmg_matches_arch_case_insensitively() {
-        let assets = vec![("Chit_0.1.7_AARCH64.dmg".into(), "http://a".into())];
+        let assets = vec![("Paiku_0.1.7_AARCH64.dmg".into(), "http://a".into())];
         let (name, _) = pick_dmg_asset(&assets, "aarch64").unwrap();
-        assert_eq!(name, "Chit_0.1.7_AARCH64.dmg");
+        assert_eq!(name, "Paiku_0.1.7_AARCH64.dmg");
     }
 
     #[test]
@@ -849,9 +849,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dmg = dir.path().join("update.dmg");
         std::fs::write(&dmg, b"dmg").unwrap();
-        let app = dir.path().join("Chit.app");
+        let app = dir.path().join("Paiku.app");
         std::fs::create_dir_all(&app).unwrap();
-        let restart_path = dir.path().join("chit-restart.json");
+        let restart_path = dir.path().join("paiku-restart.json");
         let restart = RestartState {
             version: 1,
             route: "/terminal".into(),
@@ -890,11 +890,11 @@ mod tests {
     #[test]
     fn pick_dmg_falls_back_to_universal() {
         let assets = vec![
-            ("Chit_0.1.7_x86_64.dmg".into(), "http://x".into()),
-            ("Chit_0.1.7_universal.dmg".into(), "http://u".into()),
+            ("Paiku_0.1.7_x86_64.dmg".into(), "http://x".into()),
+            ("Paiku_0.1.7_universal.dmg".into(), "http://u".into()),
         ];
         let (name, url) = pick_dmg_asset(&assets, "aarch64").unwrap();
-        assert_eq!(name, "Chit_0.1.7_universal.dmg");
+        assert_eq!(name, "Paiku_0.1.7_universal.dmg");
         assert_eq!(url, "http://u");
     }
 
@@ -909,14 +909,14 @@ mod tests {
             current: "0.1.7".into(),
             latest: "0.1.8".into(),
             notes: Some("hi".into()),
-            asset_name: "Chit_0.1.8_aarch64.dmg".into(),
+            asset_name: "Paiku_0.1.8_aarch64.dmg".into(),
             asset_url: "https://example.com/a.dmg".into(),
             asset_digest: Some("sha256:abc".into()),
         })
         .unwrap();
         assert_eq!(json["status"], "available");
         assert_eq!(json["assetUrl"], "https://example.com/a.dmg");
-        assert_eq!(json["assetName"], "Chit_0.1.8_aarch64.dmg");
+        assert_eq!(json["assetName"], "Paiku_0.1.8_aarch64.dmg");
         assert_eq!(json["assetDigest"], "sha256:abc");
         assert!(json.get("asset_url").is_none());
     }
@@ -929,7 +929,7 @@ mod tests {
             "html_url": "https://github.com/RecursiveTrail/personal-ai-context/releases/tag/v0.1.7",
             "assets": [
                 {
-                    "name": "Chit_0.1.7_aarch64.dmg",
+                    "name": "Paiku_0.1.7_aarch64.dmg",
                     "browser_download_url": "https://example.com/a.dmg",
                     "digest": "sha256:abc"
                 }
@@ -948,7 +948,7 @@ mod tests {
                 current: "0.1.6".into(),
                 latest: "0.1.7".into(),
                 notes: Some("notes here".into()),
-                asset_name: "Chit_0.1.7_aarch64.dmg".into(),
+                asset_name: "Paiku_0.1.7_aarch64.dmg".into(),
                 asset_url: "https://example.com/a.dmg".into(),
                 asset_digest: Some("sha256:abc".into()),
             }
@@ -1083,9 +1083,9 @@ mod tests {
 
     #[test]
     fn parse_hdiutil_mount_point_from_tab_line() {
-        let stdout = "/dev/disk4s1\tApple_HFS\t/Volumes/Chit 0.1.7\n";
+        let stdout = "/dev/disk4s1\tApple_HFS\t/Volumes/Paiku 0.1.7\n";
         let mount = parse_hdiutil_mount_point(stdout).unwrap();
-        assert_eq!(mount, PathBuf::from("/Volumes/Chit 0.1.7"));
+        assert_eq!(mount, PathBuf::from("/Volumes/Paiku 0.1.7"));
     }
 
     #[test]
@@ -1103,7 +1103,7 @@ mod tests {
             "must relaunch with open -n: {script}"
         );
         assert!(
-            script.contains("chit-update-helper.log"),
+            script.contains("paiku-update-helper.log"),
             "must log helper output: {script}"
         );
         assert!(
@@ -1124,8 +1124,8 @@ mod tests {
 
     #[test]
     fn deferred_install_argv_passes_pid_dmg_and_bundle() {
-        let dmg = PathBuf::from("/tmp/Chit_0.1.8_aarch64.dmg");
-        let app = PathBuf::from("/Applications/Chit.app");
+        let dmg = PathBuf::from("/tmp/Paiku_0.1.8_aarch64.dmg");
+        let app = PathBuf::from("/Applications/Paiku.app");
         let argv = deferred_install_argv(4242, &dmg, &app);
         assert_eq!(argv.len(), 3);
         assert_eq!(argv[0], "4242");
@@ -1136,7 +1136,7 @@ mod tests {
     #[test]
     fn cancel_state_request_cancel_exposes_partial_path() {
         let state = DownloadCancelState::new();
-        let path = PathBuf::from("/tmp/chit-update-test.dmg");
+        let path = PathBuf::from("/tmp/paiku-update-test.dmg");
         state.begin(path.clone());
         assert!(!state.is_cancelled());
         let cancelled_path = state.request_cancel();

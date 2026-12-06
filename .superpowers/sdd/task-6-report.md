@@ -2,7 +2,7 @@
 
 **Status:** DONE_WITH_CONCERNS
 
-**Commit:** `04f3ec0` Document immediate MCP writes and Chit hash navigation.
+**Commit:** `04f3ec0` Document immediate MCP writes and Paiku hash navigation.
 
 ## Changes
 
@@ -27,14 +27,14 @@ Did not edit `AGENTS.md` or `docs/agent-kb/`.
 
 ## Concerns
 
-- `apps/capture/README.md` still says HTTP sync does **not** enter Chit’s MCP approval queue (queue is gone). Out of this task’s file list.
+- `apps/capture/README.md` still says HTTP sync does **not** enter Paiku’s MCP approval queue (queue is gone). Out of this task’s file list.
 - `docs/architecture.md` still describes the window as a “status host” (pre-desk). Out of this task’s file list.
 
 ## Proposed `AGENTS.md` / `docs/agent-kb/` updates (do not apply until yes)
 
 1. `AGENTS.md` repo map — `apps/desktop`: change “desk + MCP approval” to desk, `#/` / `#/connect`, and immediate MCP writes (no approval queue).
-2. `docs/agent-kb/overview.md` Components table — Chit row: drop “MCP write approval” and “Connect MCP panel”; say write-capable MCP and full-page Connect MCP (`#/connect`).
-3. `docs/agent-kb/workflows.md` Capture ↔ Chit sync:
+2. `docs/agent-kb/overview.md` Components table — Paiku row: drop “MCP write approval” and “Connect MCP panel”; say write-capable MCP and full-page Connect MCP (`#/connect`).
+3. `docs/agent-kb/workflows.md` Capture ↔ Paiku sync:
    - Step 4: MCP `upsert_note` / `delete_note` write the pack immediately (no `_meta/pending/` / desk Approve).
    - Step 6: “Connect MCP panel” → Connect MCP page (`#/connect`).
 
@@ -43,7 +43,7 @@ Did not edit `AGENTS.md` or `docs/agent-kb/`.
 **Status:** DONE
 
 - `apps/capture/README.md`: removed the obsolete MCP approval-queue reference while retaining immediate on-disk sync behavior.
-- `CHANGELOG.md`: merged the overlapping Chit navigation and Connect MCP entries into one accurate Unreleased bullet covering `#/`, `#/connect`, the full-page Connect view, immediate MCP writes, and approval removal.
+- `CHANGELOG.md`: merged the overlapping Paiku navigation and Connect MCP entries into one accurate Unreleased bullet covering `#/`, `#/connect`, the full-page Connect view, immediate MCP writes, and approval removal.
 - `apps/desktop/src/components/Desk.tsx`: preserved the `Note not found` error instead of immediately clearing it.
 - `npm test -w @personal-os/desktop`: passed (2 test files, 11 tests).
 - IDE diagnostics for `Desk.tsx`: no linter errors.

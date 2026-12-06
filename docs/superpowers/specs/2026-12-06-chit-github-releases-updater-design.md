@@ -1,12 +1,12 @@
-# Chit GitHub Releases updater
+# Paiku GitHub Releases updater
 
 Date: 2026-12-06  
 Status: approved for planning (decisions locked for implementation)  
-Scope: `apps/desktop` (Chit) + release docs checklist
+Scope: `apps/desktop` (Paiku) + release docs checklist
 
 ## Goal
 
-Installed Chit users can discover a newer GitHub Release, download the matching build, install it, and relaunch into the same UI route with terminal tabs recreated at their prior working directories — without a separate gist or hosted version file.
+Installed Paiku users can discover a newer GitHub Release, download the matching build, install it, and relaunch into the same UI route with terminal tabs recreated at their prior working directories — without a separate gist or hosted version file.
 
 ## Locked decisions
 
@@ -25,7 +25,7 @@ Installed Chit users can discover a newer GitHub Release, download the matching 
 
 ## Why not gist / Tauri updater plugin (v1)
 
-- Releases already publish versioned tags and `Chit_*_*.dmg` assets — duplicating a gist is unnecessary.
+- Releases already publish versioned tags and `Paiku_*_*.dmg` assets — duplicating a gist is unnecessary.
 - Tauri’s official updater wants signed update bundles and a different publish shape; adopting it is a follow-up once signing keys and CI artifacts exist. V1 ships value on the pipeline we already have.
 
 ## UX
@@ -52,12 +52,12 @@ Installed Chit users can discover a newer GitHub Release, download the matching 
 
 1. Validate the running `.app` and downloaded DMG, then spawn a detached post-exit helper.
 2. Persist restart state immediately before `app.exit(0)` (never earlier — a failed spawn must not leave sticky state).
-3. Helper waits for this PID to exit, mounts the DMG, `ditto`s `Chit.app` over the bundle, strips quarantine, relaunches with `open -n`, and always `rm -f`s the temp DMG. Logs to `~/.personal-os/chit-update-helper.log`; on failure shows an `osascript` alert and relaunches the previous bundle if still present.
+3. Helper waits for this PID to exit, mounts the DMG, `ditto`s `Paiku.app` over the bundle, strips quarantine, relaunches with `open -n`, and always `rm -f`s the temp DMG. Logs to `~/.personal-os/chit-update-helper.log`; on failure shows an `osascript` alert and relaunches the previous bundle if still present.
 4. On next launch, consume restart state once, then delete the file (corrupt/unsupported versions are cleared and ignored).
 
 ## Version & asset matching
 
-1. `GET https://api.github.com/repos/RecursiveTrail/personal-ai-context/releases/latest` with `Accept: application/vnd.github+json` and a Chit User-Agent.
+1. `GET https://api.github.com/repos/RecursiveTrail/personal-ai-context/releases/latest` with `Accept: application/vnd.github+json` and a Paiku User-Agent.
 2. Parse `tag_name`, `name`, `body`, `assets[]`.
 3. Newer if `semver(latest) > semver(current)`.
 4. Pick asset:
@@ -70,7 +70,7 @@ Installed Chit users can discover a newer GitHub Release, download the matching 
 1. Download to a temp path under the system temp dir (unique name). Only `https://github.com/…` and GitHub release asset CDN hosts (`objects.githubusercontent.com`, `*.githubusercontent.com`) are accepted.
 2. Resolve the running bundle: walk up from `current_exe()` to `*.app` (refuse install outside a `.app`, e.g. `tauri dev` — offer “Open release page” only).
 3. Spawn post-exit helper, save restart state, exit current process.
-4. Helper: `hdiutil attach -nobrowse -readonly -mountpoint <temp>`, find `Chit.app`, `ditto` into the destination bundle, strip quarantine, `open -n`, detach, delete DMG.
+4. Helper: `hdiutil attach -nobrowse -readonly -mountpoint <temp>`, find `Paiku.app`, `ditto` into the destination bundle, strip quarantine, `open -n`, detach, delete DMG.
 
 Dev / unpackaged builds never self-replace; Check for Updates may still report versions.
 
@@ -135,7 +135,7 @@ Events:
 When cutting a desktop release:
 
 1. Tag semver matching `apps/desktop` version (`0.1.7` or `v0.1.7` both OK).
-2. Attach arch-named DMGs (`Chit_<ver>_aarch64.dmg`, etc.).
+2. Attach arch-named DMGs (`Paiku_<ver>_aarch64.dmg`, etc.).
 3. Prefer publishing digests (GitHub may attach `digest` automatically).
 4. Document in `docs/development.md` release checklist and `apps/desktop/README.md`.
 

@@ -182,7 +182,7 @@ export function UpdateDialog({ open, onClose, getRestartState }: Props) {
       return (
         <>
           <p className="modalCopy">
-            Version {phase.result.latest} is ready to install. Chit will restart after install.
+            Version {phase.result.latest} is ready to install. Paiku will restart after install.
           </p>
           {phase.installError ? (
             <p className="modalCopy" role="alert">

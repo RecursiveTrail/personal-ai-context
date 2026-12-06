@@ -1,4 +1,4 @@
-//! Resolve Cursor MCP connect paths for the Chit desk UI.
+//! Resolve Cursor MCP connect paths for the Paiku desk UI.
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};

@@ -2,7 +2,7 @@
 
 Status: DONE
 
-Commit: see `git log -1` ("Add Rust PTY session manager for Chit terminal.")
+Commit: see `git log -1` ("Add Rust PTY session manager for Paiku terminal.")
 
 Changes: `Cargo.toml` (+portable-pty 0.8), `Cargo.lock`, `src/terminal.rs` (new), `src/lib.rs` (`pub mod terminal;`).
 

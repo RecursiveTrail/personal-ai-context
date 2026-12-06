@@ -1,8 +1,8 @@
-# Chit Responsive Nav + Immediate MCP Writes Implementation Plan
+# Paiku Responsive Nav + Immediate MCP Writes Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make Chit’s desk fill and resize the window with capture-aligned hash routing (Home / Connect MCP), and apply MCP `upsert_note` / `delete_note` to the pack immediately with no approval queue.
+**Goal:** Make Paiku’s desk fill and resize the window with capture-aligned hash routing (Home / Connect MCP), and apply MCP `upsert_note` / `delete_note` to the pack immediately with no approval queue.
 
 **Architecture:** Rust MCP handlers call `Store` directly and drop `PendingQueue`. React uses `HashRouter` (`#/`, `#/connect`) with a capture-style topbar; desk is a full-viewport three-column grid; Connect MCP is a full page. Spec: `docs/superpowers/specs/2026-11-03-chit-responsive-nav-immediate-writes-design.md`.
 
@@ -334,7 +334,7 @@ Expected: PASS
 ```bash
 git add -u apps/desktop/src
 git commit -m "$(cat <<'EOF'
-Remove the pending approval panel from the Chit desk.
+Remove the pending approval panel from the Paiku desk.
 
 EOF
 )"
@@ -355,7 +355,7 @@ EOF
 
 **Interfaces:**
 - Routes: `path: "/"` → `<Desk />`; `path: "/connect"` → `<ConnectMcp />` (Connect page body may still be stub until Task 5; can render existing ConnectMcp temporarily)
-- Shell: brand **Chit** + tagline; `brandHome` → `/`; nav **Home** (`/`), **Connect MCP** (`/connect`); `NavLink` or buttons with `isActive`
+- Shell: brand **Paiku** + tagline; `brandHome` → `/`; nav **Home** (`/`), **Connect MCP** (`/connect`); `NavLink` or buttons with `isActive`
 - CSS variables (copy from capture `:root` light theme): `--canvas`, `--surface`, `--ink`, `--primary`, `--font-display`, `--font-ui`, etc.
 - Layout:
 
@@ -428,7 +428,7 @@ export function App() {
       <header className="topbar">
         <div className="topbarInner">
           <div className="brand">
-            <h1>Chit</h1>
+            <h1>Paiku</h1>
             <p className="tagline">
               The local consciousness layer and MCP runtime for personal AI agents.
             </p>
@@ -488,7 +488,7 @@ Prefer completing Task 5 before considering Task 4 done if tests require the pag
 ```bash
 git add apps/desktop/package.json package-lock.json apps/desktop/src apps/desktop/index.html
 git commit -m "$(cat <<'EOF'
-Add HashRouter shell and capture-aligned Chit topbar.
+Add HashRouter shell and capture-aligned Paiku topbar.
 
 EOF
 )"
@@ -512,7 +512,7 @@ EOF
 ```tsx
 it("shows snippet and Copy without approval copy", async () => {
   invoke.mockResolvedValue({
-    mcpBinary: "/Apps/Chit.app/Contents/MacOS/personal-os-mcp",
+    mcpBinary: "/Apps/Paiku.app/Contents/MacOS/personal-os-mcp",
     packPath: "/Users/me/.personal-os/personal-os",
   });
   render(<ConnectMcp />);
@@ -598,7 +598,7 @@ Desktop companion: remove pending queue paragraphs and `list_pending` row; docum
 Example:
 
 ```md
-- Chit: capture-aligned Home / Connect MCP hash routes, full-window desk layout, and immediate MCP writes (approval queue removed).
+- Paiku: capture-aligned Home / Connect MCP hash routes, full-window desk layout, and immediate MCP writes (approval queue removed).
 ```
 
 - [ ] **Step 4: Commit**
@@ -606,7 +606,7 @@ Example:
 ```bash
 git add apps/desktop/README.md docs/mcp-and-api.md CHANGELOG.md
 git commit -m "$(cat <<'EOF'
-Document immediate MCP writes and Chit hash navigation.
+Document immediate MCP writes and Paiku hash navigation.
 
 EOF
 )"

@@ -4,14 +4,17 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
-### Added
-
-- macOS CLI installer: `scripts/install-chit.sh` (install latest GitHub Releases DMG into `/Applications` and clear quarantine). Use `curl -fsSL …/install-chit.sh | bash`.
-
 ### Fixed
 
 - Importing an older pack without `_meta/shelves.json` adds missing shelves and leaves existing shelf names, descriptions, and colors as they are.
 - An imported note whose path is already used gets a numeric suffix, and Mac archive junk is ignored.
+
+## [0.2.0] - 2026-12-06
+
+### Changed
+
+- Desktop app renamed from **Chit** to **Paiku**. Bundle id `app.paiku.desktop`; default pack folder `~/Paiku`; config under `~/.paiku/` (`paiku.json`, terminal + restart state). Legacy `~/.personal-os/personal-os` and `chit.json` are still detected and migrated.
+- macOS CLI installer is now `scripts/install-paiku.sh` (`install-chit.sh` remains as a thin redirect).
 
 ## [0.1.9] - 2026-12-06
 

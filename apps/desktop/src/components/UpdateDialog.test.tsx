@@ -82,19 +82,19 @@ describe("UpdateDialog", () => {
             current: "0.1.6",
             latest: "0.1.7",
             notes: "Bug fixes",
-            assetName: "Chit_0.1.7_aarch64.dmg",
-            assetUrl: "https://example.com/Chit.dmg",
+            assetName: "Paiku_0.1.7_aarch64.dmg",
+            assetUrl: "https://example.com/Paiku.dmg",
             assetDigest: "sha256:abc",
           };
         case "download_update":
           expect(args).toEqual({
-            assetUrl: "https://example.com/Chit.dmg",
+            assetUrl: "https://example.com/Paiku.dmg",
             assetDigest: "sha256:abc",
           });
-          return { path: "/tmp/chit-update.dmg" };
+          return { path: "/tmp/paiku-update.dmg" };
         case "install_and_restart":
           expect(args).toEqual({
-            dmgPath: "/tmp/chit-update.dmg",
+            dmgPath: "/tmp/paiku-update.dmg",
             restart: restartState,
           });
           return undefined;
@@ -119,7 +119,7 @@ describe("UpdateDialog", () => {
     await waitFor(() => {
       expect(getRestartState).toHaveBeenCalled();
       expect(invoke).toHaveBeenCalledWith("install_and_restart", {
-        dmgPath: "/tmp/chit-update.dmg",
+        dmgPath: "/tmp/paiku-update.dmg",
         restart: restartState,
       });
     });
@@ -192,8 +192,8 @@ describe("UpdateDialog", () => {
           current: "0.1.6",
           latest: "0.1.7",
           notes: null,
-          assetName: "Chit.dmg",
-          assetUrl: "https://example.com/Chit.dmg",
+          assetName: "Paiku.dmg",
+          assetUrl: "https://example.com/Paiku.dmg",
           assetDigest: null,
         };
       }
@@ -227,8 +227,8 @@ describe("UpdateDialog", () => {
           current: "0.1.6",
           latest: "0.1.7",
           notes: null,
-          assetName: "Chit.dmg",
-          assetUrl: "https://example.com/Chit.dmg",
+          assetName: "Paiku.dmg",
+          assetUrl: "https://example.com/Paiku.dmg",
           assetDigest: null,
         };
       }
@@ -266,8 +266,8 @@ describe("UpdateDialog", () => {
           current: "0.1.6",
           latest: "0.1.7",
           notes: null,
-          assetName: "Chit.dmg",
-          assetUrl: "https://example.com/Chit.dmg",
+          assetName: "Paiku.dmg",
+          assetUrl: "https://example.com/Paiku.dmg",
           assetDigest: null,
         };
       }
@@ -303,8 +303,8 @@ describe("UpdateDialog", () => {
             current: "0.1.6",
             latest: "0.1.7",
             notes: null,
-            assetName: "Chit.dmg",
-            assetUrl: "https://example.com/Chit.dmg",
+            assetName: "Paiku.dmg",
+            assetUrl: "https://example.com/Paiku.dmg",
             assetDigest: null,
           };
         }
@@ -352,12 +352,12 @@ describe("UpdateDialog", () => {
             current: "0.1.6",
             latest: "0.1.7",
             notes: null,
-            assetName: "Chit.dmg",
-            assetUrl: "https://example.com/Chit.dmg",
+            assetName: "Paiku.dmg",
+            assetUrl: "https://example.com/Paiku.dmg",
             assetDigest: null,
           };
         case "download_update":
-          return { path: "/tmp/chit-update.dmg" };
+          return { path: "/tmp/paiku-update.dmg" };
         case "install_and_restart":
           installCalls += 1;
           if (installCalls === 1) throw new Error("install helper failed");
@@ -381,7 +381,7 @@ describe("UpdateDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: /install & restart/i }));
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("install_and_restart", {
-        dmgPath: "/tmp/chit-update.dmg",
+        dmgPath: "/tmp/paiku-update.dmg",
         restart: restartState,
       });
       expect(installCalls).toBe(2);

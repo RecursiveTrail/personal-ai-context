@@ -1,4 +1,4 @@
-# Chit embedded terminal
+# Paiku embedded terminal
 
 Date: 2026-11-29  
 Status: approved for planning  
@@ -6,7 +6,7 @@ Scope: desktop app (`apps/desktop`) — interactive multi-tab shell on `#/termin
 
 ## Goal
 
-Give Chit a real interactive terminal so users can run any CLI inside the app (Claude Code, Cursor CLI, ChatGPT CLI, shell tools, etc.) without leaving the companion.
+Give Paiku a real interactive terminal so users can run any CLI inside the app (Claude Code, Cursor CLI, ChatGPT CLI, shell tools, etc.) without leaving the companion.
 
 ## Decisions
 
@@ -15,7 +15,7 @@ Give Chit a real interactive terminal so users can run any CLI inside the app (C
 | Purpose | General interactive shell (PTY), not a single-app launcher |
 | Placement | Full page route `#/terminal` with topbar link **Terminal** |
 | Starting cwd | User home directory |
-| Session lifetime | Persist across in-app navigation; die on Chit quit |
+| Session lifetime | Persist across in-app navigation; die on Paiku quit |
 | Tabs | Multiple sessions in v1 (create / close) |
 | Implementation | xterm.js in React + Rust PTY manager via `portable-pty` |
 | Output encoding | `terminal://data` carries UTF-8 text (lossy for rare non-UTF8 bytes is acceptable in v1) |
@@ -53,7 +53,7 @@ Topbar: Home | Connect MCP | Terminal
          - lives for app lifetime
 ```
 
-Sessions are owned by the Tauri process. Leaving `#/terminal` does not kill PTYs; the React Terminal view stays mounted but hidden so scrollback continues. Quitting Chit closes all PTYs. The pack store, HTTP sync, and `personal-os-mcp` stay independent of the terminal.
+Sessions are owned by the Tauri process. Leaving `#/terminal` does not kill PTYs; the React Terminal view stays mounted but hidden so scrollback continues. Quitting Paiku closes all PTYs. The pack store, HTTP sync, and `personal-os-mcp` stay independent of the terminal.
 
 ## UI
 

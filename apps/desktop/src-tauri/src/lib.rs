@@ -1,4 +1,4 @@
-pub mod chit_config;
+pub mod paiku_config;
 pub mod fs_write;
 pub mod http;
 pub mod mcp;
@@ -34,13 +34,13 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 /// Suggested shelf names for the desk UI (not created on disk until a note is saved).
-pub const DEFAULT_SHELVES: [&str; 6] = chit_config::SUGGESTED_SHELVES;
+pub const DEFAULT_SHELVES: [&str; 6] = paiku_config::SUGGESTED_SHELVES;
 
 pub const DEFAULT_HTTP_ADDR: &str = "127.0.0.1:8787";
 
-/// `~/.personal-os/personal-os` (legacy default; prefer `chit_config::default_pack_dir`).
+/// Default pack root: `~/Paiku`.
 pub fn default_pack_dir() -> Result<PathBuf, String> {
-    chit_config::default_pack_dir()
+    paiku_config::default_pack_dir()
 }
 
 /// Ensure the pack root directory exists. Shelf folders are created when notes are saved.
@@ -224,7 +224,7 @@ async fn get_status(host: State<'_, Host>) -> Result<Status, String> {
 #[tauri::command]
 async fn set_pack_path(host: State<'_, Host>, path: String) -> Result<Status, String> {
     let status = host.set_pack_path(&path)?;
-    chit_config::set_pack_path_persisted(Path::new(&status.pack_path))?;
+    paiku_config::set_pack_path_persisted(Path::new(&status.pack_path))?;
     Ok(status)
 }
 
@@ -316,7 +316,7 @@ async fn pick_pack_folder(
         return Ok(None);
     };
     let status = host.set_pack_path(&path)?;
-    chit_config::set_pack_path_persisted(Path::new(&status.pack_path))?;
+    paiku_config::set_pack_path_persisted(Path::new(&status.pack_path))?;
     Ok(Some(status))
 }
 
@@ -448,7 +448,7 @@ async fn take_restart_state() -> Result<Option<RestartState>, String> {
     restart_state::take_restart_state_at(&restart_state::restart_state_path()?)
 }
 
-/// Persist restart state before install & relaunch (`~/.personal-os/chit-restart.json`).
+/// Persist restart state before install & relaunch (`~/.paiku/paiku-restart.json`).
 #[tauri::command]
 async fn save_restart_state(state: RestartState) -> Result<(), String> {
     restart_state::save_restart_state(&restart_state::restart_state_path()?, &state)
@@ -544,7 +544,7 @@ const MENU_OPEN_FOLDER: &str = "open-folder";
 const MENU_CHANGE_PACK: &str = "change-pack-folder";
 /// Menu item id for File → Preferences….
 const MENU_PREFERENCES: &str = "preferences";
-/// Menu item id for Chit (app) → Check for Updates… (below About on macOS).
+/// Menu item id for Paiku (app) → Check for Updates… (below About on macOS).
 const MENU_CHECK_UPDATES: &str = "check-updates";
 /// Menu item id for View → Open Pack Folder.
 const MENU_OPEN_PACK: &str = "open-pack-folder";
@@ -646,7 +646,7 @@ fn insert_check_updates_in_app_menu(
     Ok(())
 }
 
-/// Default app menu: File (terminal/pack/prefs) + View (open pack); Check for Updates under Chit/Help.
+/// Default app menu: File (terminal/pack/prefs) + View (open pack); Check for Updates under Paiku/Help.
 fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
     let open = MenuItemBuilder::with_id(MENU_OPEN_FOLDER, "Open Terminal Folder…")
@@ -682,9 +682,9 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                     sub.prepend(&check_updates)?;
                     updates_placed = true;
                 }
-                // macOS app menu is named after the product ("Chit").
+                // macOS app menu is named after the product ("Paiku").
                 name if cfg!(target_os = "macos")
-                    && (name == "Chit" || name.eq_ignore_ascii_case("chit")) =>
+                    && (name == "Paiku" || name.eq_ignore_ascii_case("paiku")) =>
                 {
                     insert_check_updates_in_app_menu(&sub, &check_updates)?;
                     updates_placed = true;
@@ -760,7 +760,7 @@ pub fn run() {
                             Ok(Some(path)) => {
                                 match host.set_pack_path(&path) {
                                     Ok(status) => {
-                                        if let Err(error) = chit_config::set_pack_path_persisted(
+                                        if let Err(error) = paiku_config::set_pack_path_persisted(
                                             Path::new(&status.pack_path),
                                         ) {
                                             eprintln!("persist pack path failed: {error}");
@@ -795,27 +795,26 @@ pub fn run() {
         })
         .setup(|app| {
             let bind: SocketAddr = DEFAULT_HTTP_ADDR.parse()?;
-            let cfg = chit_config::load();
-            let legacy = default_pack_dir()?;
-            let pack = match chit_config::resolve_pack_path(&cfg, &legacy) {
+            let cfg = paiku_config::load();
+            let legacy_chit = paiku_config::legacy_chit_pack_dir()?;
+            let default_pack = default_pack_dir()?;
+            let pack = match paiku_config::resolve_pack_path(&cfg, &legacy_chit, &default_pack) {
                 Some(path) => {
-                    if cfg.pack_path.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()).is_none() {
-                        let _ = chit_config::set_pack_path_persisted(&path);
+                    if cfg
+                        .pack_path
+                        .as_ref()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .is_none()
+                    {
+                        let _ = paiku_config::set_pack_path_persisted(&path);
                     }
                     path
                 }
                 None => {
-                    let picked = tauri::async_runtime::block_on(pick_folder_dialog_titled(
-                        app.handle(),
-                        None,
-                        "Choose Pack Folder",
-                    ))?;
-                    let Some(path) = picked else {
-                        return Err("pack folder required on first launch".into());
-                    };
-                    let path = PathBuf::from(path);
-                    chit_config::set_pack_path_persisted(&path)?;
-                    path
+                    // Brand-new install: use ~/Paiku (user can Change Pack Folder later).
+                    let _ = paiku_config::set_pack_path_persisted(&default_pack);
+                    default_pack
                 }
             };
             let host = tauri::async_runtime::block_on(Host::start(pack, bind))?;

@@ -57,7 +57,7 @@ npm run tauri:dev -w @personal-os/desktop
 curl -s http://127.0.0.1:8787/health
 ```
 
-The window opens on `~/.personal-os/personal-os` and serves HTTP at `127.0.0.1:8787`. Root `npm test` and `npm run build` cover the Node and browser workspaces. The desktop package has no npm test script, and the root build does not bundle the Tauri app. Use Cargo for the Rust crate and `tauri:build` for an installable bundle:
+The window opens on `~/Paiku` and serves HTTP at `127.0.0.1:8787`. Root `npm test` and `npm run build` cover the Node and browser workspaces. The desktop package has no npm test script, and the root build does not bundle the Tauri app. Use Cargo for the Rust crate and `tauri:build` for an installable bundle:
 
 ```sh
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
@@ -108,8 +108,8 @@ Avoid transport-specific business logic. If an operation changes pack semantics,
 - Fixture packs and examples match the shipped parser, serializer, and manifest.
 - MCP names, arguments, HTTP routes, environment variables, and Cursor configuration are verified against source.
 - Manual capture → export → unpack → MCP search succeeds when behavior changed across that boundary.
-- When shipping a Chit desktop build for the in-app updater: tag semver matching `apps/desktop` (`0.1.7` or `v0.1.7`), and attach arch-named DMGs such as `Chit_<ver>_aarch64.dmg`, `Chit_<ver>_x86_64.dmg`, or `Chit_<ver>_universal.dmg`. Prefer publishing asset digests when available.
-- Mention the CLI installer in release notes until notarization exists: `curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-chit.sh | bash` (see `scripts/install-chit.sh`).
+- When shipping a Paiku desktop build for the in-app updater: tag semver matching `apps/desktop` (`0.1.7` or `v0.1.7`), and attach arch-named DMGs such as `Paiku_<ver>_aarch64.dmg`, `Paiku_<ver>_x86_64.dmg`, or `Paiku_<ver>_universal.dmg`. Prefer publishing asset digests when available.
+- Mention the CLI installer in release notes until notarization exists: `curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.sh | bash` (see `scripts/install-paiku.sh`).
 
 ## Design history
 

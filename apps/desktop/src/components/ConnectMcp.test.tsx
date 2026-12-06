@@ -19,8 +19,8 @@ afterEach(() => cleanup());
 describe("ConnectMcp", () => {
   it("shows setup prompt and Copy prompt; JSON is secondary", async () => {
     invoke.mockResolvedValue({
-      mcpBinary: "/Apps/Chit.app/Contents/MacOS/personal-os-mcp",
-      packPath: "/Users/me/.personal-os/personal-os",
+      mcpBinary: "/Apps/Paiku.app/Contents/MacOS/personal-os-mcp",
+      packPath: "/Users/me/Paiku",
     });
     render(<ConnectMcp />);
     expect(

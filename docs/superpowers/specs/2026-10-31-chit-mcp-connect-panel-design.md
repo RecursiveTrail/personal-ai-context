@@ -1,4 +1,4 @@
-# Chit MCP connect panel
+# Paiku MCP connect panel
 
 Date: 2026-10-31  
 Status: approved for planning  
@@ -6,7 +6,7 @@ Scope: desktop app (`apps/desktop`) only
 
 ## Goal
 
-Chit shows a collapsible **Connect MCP** section under the brand header so a user can copy a Cursor `mcpServers` snippet with real paths for this machine, and understand that MCP writes need desk approval.
+Paiku shows a collapsible **Connect MCP** section under the brand header so a user can copy a Cursor `mcpServers` snippet with real paths for this machine, and understand that MCP writes need desk approval.
 
 ## Decisions
 

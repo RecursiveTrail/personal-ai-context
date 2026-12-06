@@ -1,6 +1,6 @@
 import type { McpConnectInfo } from "./tauriApi";
 
-/** Cursor MCP settings JSON for this Chit install. */
+/** Cursor MCP settings JSON for this Paiku install. */
 export function cursorMcpSnippet(info: McpConnectInfo): string {
   return JSON.stringify(
     {

@@ -1,6 +1,6 @@
 # Personal OS Capture
 
-React/Vite browser app for creating, editing, deleting, and exporting Personal OS notes. Version 1 stays local-first: the browser profile is the working store. When [Chit](../desktop/README.md) is running, capture also syncs that store to the on-disk pack over localhost.
+React/Vite browser app for creating, editing, deleting, and exporting Personal OS notes. Version 1 stays local-first: the browser profile is the working store. When [Paiku](../desktop/README.md) is running, capture also syncs that store to the on-disk pack over localhost.
 
 ## Run locally
 
@@ -31,14 +31,14 @@ Changing browser, profile, hostname, port, or clearing site data can expose a di
 
 The desk offers the default shelves `preferences`, `routines`, `ai-collaboration`, `goals`, `work`, and `personal`, plus any custom shelves created in this browser. It does not currently edit tags, although the shared note model and exported format support them.
 
-## Chit companion sync
+## Paiku companion sync
 
-When Chit is up, the header shows **Companion online**; otherwise **Offline (local only)**. Capture talks only to `http://127.0.0.1:8787` (see [apps/desktop/README.md](../desktop/README.md)).
+When Paiku is up, the header shows **Companion online**; otherwise **Offline (local only)**. Capture talks only to `http://127.0.0.1:8787` (see [apps/desktop/README.md](../desktop/README.md)).
 
 - On load and whenever the window gains focus, capture checks `/health`, then `POST`s the browser notes to `/sync` and replaces `localStorage` with the merged list the companion returns.
 - Merge is last-write-wins on each note’s `updated` timestamp. Equal timestamps take the incoming note only when content differs; identical notes are not rewritten. `created` is kept from the first copy stored. Notes that exist only on the companion stay.
-- HTTP sync writes apply immediately to Chit’s on-disk pack when the companion is reachable.
-- Deleting a note in capture also sends a best-effort `DELETE /notes/:id` when the companion is reachable. A delete made while Chit was down is not inferred from a missing id and the note can return on the next sync — remove it in the Chit desk or with `DELETE /notes/:id` once the companion is up.
+- HTTP sync writes apply immediately to Paiku’s on-disk pack when the companion is reachable.
+- Deleting a note in capture also sends a best-effort `DELETE /notes/:id` when the companion is reachable. A delete made while Paiku was down is not inferred from a missing id and the note can return on the next sync — remove it in the Paiku desk or with `DELETE /notes/:id` once the companion is up.
 - Zip export remains the plugin install path for Claude Code, Cursor, and Codex / ChatGPT desktop (`apps/context-mcp`). Companion sync does not replace that flow.
 
 ## Speech-to-text caveats

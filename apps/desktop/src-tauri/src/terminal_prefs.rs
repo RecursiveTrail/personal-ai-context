@@ -1,5 +1,5 @@
 //! Persisted terminal preferences (workspace cwd + theme) at
-//! `~/.personal-os/chit-terminal.json`.
+//! `~/.paiku/paiku-terminal.json`.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -65,8 +65,15 @@ pub fn default_prefs() -> TerminalPrefs {
     }
 }
 
-/// `~/.personal-os/chit-terminal.json`
+/// `~/.paiku/paiku-terminal.json`
 pub fn prefs_path() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .ok_or("cannot resolve home directory (HOME/USERPROFILE unset)")?;
+    Ok(PathBuf::from(home).join(".paiku").join("paiku-terminal.json"))
+}
+
+fn legacy_chit_prefs_path() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .ok_or("cannot resolve home directory (HOME/USERPROFILE unset)")?;
@@ -93,7 +100,17 @@ pub fn save_prefs_to(path: &Path, prefs: &TerminalPrefs) -> Result<(), String> {
 
 pub fn load_prefs() -> TerminalPrefs {
     match prefs_path() {
-        Ok(p) => load_prefs_from(&p),
+        Ok(p) if p.is_file() => load_prefs_from(&p),
+        Ok(p) => {
+            if let Ok(legacy) = legacy_chit_prefs_path() {
+                if legacy.is_file() {
+                    let prefs = load_prefs_from(&legacy);
+                    let _ = save_prefs_to(&p, &prefs);
+                    return prefs;
+                }
+            }
+            default_prefs()
+        }
         Err(_) => default_prefs(),
     }
 }

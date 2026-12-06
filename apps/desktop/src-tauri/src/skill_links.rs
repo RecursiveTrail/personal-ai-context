@@ -1,6 +1,6 @@
 //! Symlink pack skills into a user-chosen agent skills directory.
 
-use crate::chit_config;
+use crate::paiku_config;
 use crate::skills::SkillsStore;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,7 +31,7 @@ pub fn link_skill(
     skill_id: &str,
     target_dir: &str,
 ) -> Result<SkillLink, String> {
-    let config_file = chit_config::config_path()?;
+    let config_file = paiku_config::config_path()?;
     link_skill_with_config(pack, skills, skill_id, target_dir, &config_file)
 }
 
@@ -103,7 +103,7 @@ pub fn link_skill_with_config(
 }
 
 pub fn unlink_skill(skill_id: &str, link_path: &str) -> Result<bool, String> {
-    let config_file = chit_config::config_path()?;
+    let config_file = paiku_config::config_path()?;
     unlink_skill_with_config(skill_id, link_path, &config_file)
 }
 
@@ -135,7 +135,7 @@ pub fn unlink_skill_with_config(
 }
 
 pub fn list_links_for(skill_id: &str, pack: &Path, skill_rel: &str) -> Vec<SkillLink> {
-    let Ok(config_file) = chit_config::config_path() else {
+    let Ok(config_file) = paiku_config::config_path() else {
         return Vec::new();
     };
     list_links_for_with_config(skill_id, pack, skill_rel, &config_file)
@@ -147,7 +147,7 @@ pub fn list_links_for_with_config(
     skill_rel: &str,
     config_file: &Path,
 ) -> Vec<SkillLink> {
-    let cfg = chit_config::load_from(config_file);
+    let cfg = paiku_config::load_from(config_file);
     let Some(paths) = cfg.skill_links.get(skill_id) else {
         return Vec::new();
     };
@@ -183,17 +183,17 @@ pub fn list_links_for_with_config(
 }
 
 fn record_link(config_file: &Path, skill_id: &str, link_path: &Path) -> Result<(), String> {
-    let mut cfg = chit_config::load_from(config_file);
+    let mut cfg = paiku_config::load_from(config_file);
     let entry = cfg.skill_links.entry(skill_id.to_string()).or_default();
     let s = link_path.to_string_lossy().into_owned();
     if !entry.iter().any(|p| p == &s) {
         entry.push(s);
     }
-    chit_config::save_to(config_file, &cfg)
+    paiku_config::save_to(config_file, &cfg)
 }
 
 fn forget_link(config_file: &Path, skill_id: &str, link_path: &Path) -> Result<(), String> {
-    let mut cfg = chit_config::load_from(config_file);
+    let mut cfg = paiku_config::load_from(config_file);
     let s = link_path.to_string_lossy().into_owned();
     if let Some(entry) = cfg.skill_links.get_mut(skill_id) {
         entry.retain(|p| p != &s);
@@ -201,7 +201,7 @@ fn forget_link(config_file: &Path, skill_id: &str, link_path: &Path) -> Result<(
             cfg.skill_links.remove(skill_id);
         }
     }
-    chit_config::save_to(config_file, &cfg)
+    paiku_config::save_to(config_file, &cfg)
 }
 
 fn create_symlink(source: &Path, link_path: &Path) -> Result<(), String> {
@@ -240,7 +240,7 @@ mod tests {
     #[test]
     fn link_and_unlink_skill_symlink() {
         let dir = tempdir().unwrap();
-        let config = dir.path().join("chit.json");
+        let config = dir.path().join("paiku.json");
         let pack = dir.path().join("pack");
         std::fs::create_dir_all(&pack).unwrap();
         let (id, rel) = write_skill(&pack);
@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn refuses_to_overwrite_regular_file() {
         let dir = tempdir().unwrap();
-        let config = dir.path().join("chit.json");
+        let config = dir.path().join("paiku.json");
         let pack = dir.path().join("pack");
         std::fs::create_dir_all(&pack).unwrap();
         let (id, rel) = write_skill(&pack);

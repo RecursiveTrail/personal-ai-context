@@ -1,4 +1,4 @@
-//! Post-update restart state at `~/.personal-os/chit-restart.json`.
+//! Post-update restart state at `~/.paiku/paiku-restart.json`.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -23,14 +23,12 @@ pub struct RestartState {
     pub saved_at: String,
 }
 
-/// `~/.personal-os/chit-restart.json` (same config dir as terminal prefs).
+/// `~/.paiku/paiku-restart.json` (same config dir as terminal prefs).
 pub fn restart_state_path() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .ok_or("cannot resolve home directory (HOME/USERPROFILE unset)")?;
-    Ok(PathBuf::from(home)
-        .join(".personal-os")
-        .join("chit-restart.json"))
+    Ok(PathBuf::from(home).join(".paiku").join("paiku-restart.json"))
 }
 
 pub fn load_restart_state(path: &Path) -> Result<Option<RestartState>, String> {

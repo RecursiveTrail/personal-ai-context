@@ -1,4 +1,4 @@
-# Chit Terminal Workspace Folder + Theme Implementation Plan
+# Paiku Terminal Workspace Folder + Theme Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -146,7 +146,7 @@ Use `serde` with `#[serde(rename_all = "camelCase")]` on structs. Create parent 
 ```bash
 git add apps/desktop/src-tauri/src/terminal_prefs.rs apps/desktop/src-tauri/src/lib.rs
 git commit -m "$(cat <<'EOF'
-Add Chit terminal prefs load/save and presets.
+Add Paiku terminal prefs load/save and presets.
 
 EOF
 )"

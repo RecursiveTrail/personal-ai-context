@@ -1,4 +1,4 @@
-# Chit responsive desk, capture-aligned nav, and immediate MCP writes
+# Paiku responsive desk, capture-aligned nav, and immediate MCP writes
 
 Date: 2026-11-03  
 Status: approved for planning  
@@ -6,14 +6,14 @@ Scope: desktop app (`apps/desktop`) — React desk, Tauri/MCP write path, docs/t
 
 ## Goal
 
-Chit fills the window and resizes cleanly; navigation matches the capture app’s topbar/hash-route pattern; **Connect MCP** is a full page; MCP agent writes apply to the pack immediately with no approval queue or Pending UI.
+Paiku fills the window and resizes cleanly; navigation matches the capture app’s topbar/hash-route pattern; **Connect MCP** is a full page; MCP agent writes apply to the pack immediately with no approval queue or Pending UI.
 
 ## Decisions
 
 | Choice | Decision |
 |--------|----------|
 | Navigation | `react-router-dom` **HashRouter** — `#/` desk, `#/connect` Connect MCP (hash URLs match capture; router leaves room for more screens) |
-| Header | Capture-style `topbar`: brand **Chit** + tagline, clickable brand → home; `deskNav` text links **Home** and **Connect MCP** with `isActive` / `aria-current` |
+| Header | Capture-style `topbar`: brand **Paiku** + tagline, clickable brand → home; `deskNav` text links **Home** and **Connect MCP** with `isActive` / `aria-current` |
 | Visual system | Reuse capture’s CSS variables and fonts (warm canvas, teal primary, Newsreader + Source Sans 3). Drop the black brand bar |
 | Desk layout | Full-viewport three columns (shelves \| notes \| editor). Not capture’s centered `1080px` max-width — that would recreate empty side space |
 | Connect page | Full in-app route replacing the desk; centered content width like capture content pages; snippet + Copy; no approval copy |
@@ -27,7 +27,7 @@ Chit fills the window and resizes cleanly; navigation matches the capture app’
 ### Chrome
 
 1. Persistent header modeled on capture’s `topbar` / `topbarInner` / `brand` / `deskNav`.
-2. Brand: **Chit** (display font) and existing tagline (“The local consciousness layer…”). Capture-style absolute `brandHome` control over the brand block navigates to `#/`.
+2. Brand: **Paiku** (display font) and existing tagline (“The local consciousness layer…”). Capture-style absolute `brandHome` control over the brand block navigates to `#/`.
 3. Nav buttons: **Home** → `#/`; **Connect MCP** → `#/connect`. Active route uses capture’s `isActive` weight/color treatment.
 4. No separate gray “Connect MCP” disclosure strip under the header.
 

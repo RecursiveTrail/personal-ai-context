@@ -1,8 +1,8 @@
-# Chit MCP Connect Panel Implementation Plan
+# Paiku MCP Connect Panel Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add a collapsed **Connect MCP** panel under Chit’s brand header that shows a Cursor-ready JSON snippet with resolved `personal-os-mcp` and pack paths, plus Copy and an approval reminder.
+**Goal:** Add a collapsed **Connect MCP** panel under Paiku’s brand header that shows a Cursor-ready JSON snippet with resolved `personal-os-mcp` and pack paths, plus Copy and an approval reminder.
 
 **Architecture:** Pure Rust helper resolves sibling `personal-os-mcp` from an exe directory and pairs it with `Host` pack path; exposed as Tauri `mcp_connect_info`. React `ConnectMcp` panel loads that info, builds Cursor JSON, and copies to clipboard. Spec: `docs/superpowers/specs/2026-10-31-chit-mcp-connect-panel-design.md`.
 
@@ -175,7 +175,7 @@ afterEach(() => cleanup());
 
 it("is collapsed by default and shows snippet after expand when info loads", async () => {
   invoke.mockResolvedValue({
-    mcpBinary: "/Apps/Chit.app/Contents/MacOS/personal-os-mcp",
+    mcpBinary: "/Apps/Paiku.app/Contents/MacOS/personal-os-mcp",
     packPath: "/Users/me/.personal-os/personal-os",
   });
   render(<ConnectMcp />);
@@ -283,7 +283,7 @@ EOF
 
 In `## Cursor MCP`, add after the intro paragraph (before the JSON example):
 
-> Chit also shows this snippet under **Connect MCP** in the window header (paths filled for this install).
+> Paiku also shows this snippet under **Connect MCP** in the window header (paths filled for this install).
 
 Keep the existing manual JSON example.
 
@@ -292,7 +292,7 @@ Keep the existing manual JSON example.
 Under `### Added`:
 
 ```markdown
-- Chit **Connect MCP** panel: collapsed under the brand header; copy Cursor `mcpServers` JSON with resolved `personal-os-mcp` and pack paths; notes that MCP writes need desk Approve.
+- Paiku **Connect MCP** panel: collapsed under the brand header; copy Cursor `mcpServers` JSON with resolved `personal-os-mcp` and pack paths; notes that MCP writes need desk Approve.
 ```
 
 - [ ] **Step 3: Commit**

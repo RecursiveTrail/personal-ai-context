@@ -1,4 +1,4 @@
-# Chit terminal workspace folder and theme
+# Paiku terminal workspace folder and theme
 
 Date: 2026-11-29  
 Status: approved for planning  
@@ -27,7 +27,7 @@ Let users pick a workspace folder (VS Code–like File menu + shortcut) so **new
 - `cd` into the active tab when folder changes
 - Prefs inside pack `_meta/`
 - ANSI 16 palette editor, opacity, cursor style knobs
-- App-wide Chit UI theming / full `#/settings` route
+- App-wide Paiku UI theming / full `#/settings` route
 - Pack format, MCP, or HTTP sync changes
 
 ## Architecture
@@ -80,7 +80,7 @@ Native File menu lives in the Tauri window menu. Theme panel is React-only on `#
 
 | Id | Role |
 |----|------|
-| `default` | Current Chit dark terminal |
+| `default` | Current Paiku dark terminal |
 | `solarized-dark` | Solarized Dark–inspired fg/bg/cursor |
 | `monokai` | Monokai-inspired fg/bg/cursor |
 

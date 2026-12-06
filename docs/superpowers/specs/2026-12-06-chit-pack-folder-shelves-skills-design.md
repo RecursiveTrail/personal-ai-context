@@ -1,11 +1,11 @@
-# Chit pack folder, shelves UX, and skill linking
+# Paiku pack folder, shelves UX, and skill linking
 
 Date: 2026-12-06  
-Scope: `apps/desktop` (Chit)
+Scope: `apps/desktop` (Paiku)
 
 ## Goals
 
-1. First launch requires choosing a pack folder; that folder is the pack root.
+1. Default pack root is `~/Paiku` (Change Pack Folder still available).
 2. Do not pre-create empty default shelf directories.
 3. List only shelves that contain notes; never list `skills` or `_meta`.
 4. Desk empty state explains shelves and offers Create note / New shelf.
@@ -14,8 +14,8 @@ Scope: `apps/desktop` (Chit)
 
 ## Pack path
 
-- Persist `pack_path` (and optional `skill_links`) in `~/.personal-os/chit.json`.
-- Resolve order: saved path → if missing, migrate existing `~/.personal-os/personal-os` when that directory exists → else blocking native folder picker. Cancel with no path exits the app.
+- Persist `pack_path` (and optional `skill_links`) in `~/.paiku/paiku.json`.
+- Resolve order: saved path → legacy `~/.personal-os/personal-os` if present → existing `~/Paiku` → else create `~/Paiku`.
 - `ensure_pack_layout` only creates the pack root directory.
 - Suggested shelf names remain UI-only chips (`preferences`, `routines`, `ai-collaboration`, `goals`, `work`, `personal`).
 
@@ -31,7 +31,7 @@ Scope: `apps/desktop` (Chit)
 - `link_skill(skill_id, target_dir)` creates `<target_dir>/<filename>.md` → absolute pack skill path.
 - Refuse overwrite of regular files; replace existing symlink after check.
 - `unlink_skill` removes a symlink only when it points at our skill file.
-- Record links in `chit.json` for UI; re-validate on list.
+- Record links in `paiku.json` for UI; re-validate on list.
 
 ## Menus
 

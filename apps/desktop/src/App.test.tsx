@@ -58,7 +58,7 @@ async function defaultInvoke(cmd: string, args: any) {
     case "mcp_connect_info":
       return {
         mcpBinary: "/bin/personal-os-mcp",
-        packPath: "/Users/me/.personal-os/personal-os",
+        packPath: "/Users/me/Paiku",
       };
     case "terminal_list":
       return [];
@@ -120,7 +120,7 @@ describe("launch update banner", () => {
           current: "0.1.6",
           latest: "0.1.7",
           notes: null,
-          assetName: "Chit_0.1.7_aarch64.dmg",
+          assetName: "Paiku_0.1.7_aarch64.dmg",
           assetUrl: "https://example.com/a.dmg",
           assetDigest: null,
         };
@@ -140,7 +140,7 @@ describe("launch update banner", () => {
           current: "0.1.6",
           latest: "0.1.7",
           notes: null,
-          assetName: "Chit_0.1.7_aarch64.dmg",
+          assetName: "Paiku_0.1.7_aarch64.dmg",
           assetUrl: "https://example.com/a.dmg",
           assetDigest: null,
         };
@@ -281,7 +281,7 @@ describe("desk", () => {
       if (cmd === "mcp_connect_info") {
         return {
           mcpBinary: "/bin/personal-os-mcp",
-          packPath: "/Users/me/.personal-os/personal-os",
+          packPath: "/Users/me/Paiku",
         };
       }
       if (cmd === "get_terminal_prefs") {
@@ -365,7 +365,7 @@ describe("desk", () => {
     renderApp("/terminal");
     expect(await screen.findByRole("tab", { name: "Terminal 1" })).toBeTruthy();
     expect(screen.getByTestId("terminal-cwd")).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: "Chit" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Paiku" })).toBeNull();
     expect(screen.queryByText(/local consciousness layer/i)).toBeNull();
   });
 });

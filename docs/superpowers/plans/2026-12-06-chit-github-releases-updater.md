@@ -1,8 +1,8 @@
-# Chit GitHub Releases Updater Implementation Plan
+# Paiku GitHub Releases Updater Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Let installed Chit check GitHub Releases for a newer version, download the macOS DMG, install & restart, and restore route + terminal tabs (cwd/title).
+**Goal:** Let installed Paiku check GitHub Releases for a newer version, download the macOS DMG, install & restart, and restore route + terminal tabs (cwd/title).
 
 **Architecture:** Custom Rust `updater` module calls the public GitHub Releases latest API (no gist). Frontend File menu + launch banner drive a dialog. macOS install mounts the DMG and replaces the running `.app`, after writing `~/.personal-os/chit-restart.json`. Spec: `docs/superpowers/specs/2026-12-06-chit-github-releases-updater-design.md`.
 
@@ -14,7 +14,7 @@
 - Never auto-install; user confirms **Install & Restart**.
 - macOS in-app replace only in v1; other OS → open release page.
 - Terminal restore = recreate tabs (title + cwd) only — no scrollback.
-- Refuse self-replace when not running from a `Chit.app` bundle (e.g. `tauri dev`).
+- Refuse self-replace when not running from a `Paiku.app` bundle (e.g. `tauri dev`).
 - Do not edit `AGENTS.md` / `docs/agent-kb/` until asked after the last task.
 - Use `CARGO_TARGET_DIR` under `$TMPDIR` on exFAT; ignore `._*` files.
 
@@ -70,11 +70,11 @@ fn is_newer_compares_semver() {
 #[test]
 fn pick_dmg_prefers_host_arch() {
     let assets = vec![
-        ("Chit_0.1.7_x86_64.dmg".into(), "http://x".into()),
-        ("Chit_0.1.7_aarch64.dmg".into(), "http://a".into()),
+        ("Paiku_0.1.7_x86_64.dmg".into(), "http://x".into()),
+        ("Paiku_0.1.7_aarch64.dmg".into(), "http://a".into()),
     ];
     let (name, url) = pick_dmg_asset(&assets, "aarch64").unwrap();
-    assert_eq!(name, "Chit_0.1.7_aarch64.dmg");
+    assert_eq!(name, "Paiku_0.1.7_aarch64.dmg");
     assert_eq!(url, "http://a");
 }
 ```
@@ -89,7 +89,7 @@ CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/personal-os-desktop-target
 - [ ] **Step 3: Implement helpers + `check_for_updates`**
 
 - GET `https://api.github.com/repos/RecursiveTrail/personal-ai-context/releases/latest`
-- Headers: `Accept: application/vnd.github+json`, `User-Agent: Chit/<version>`
+- Headers: `Accept: application/vnd.github+json`, `User-Agent: Paiku/<version>`
 - On macOS with matching DMG → `Available` or `UpToDate`
 - On non-macOS with newer tag → `Unsupported` + `html_url`
 - Network/JSON errors → `Error`
@@ -137,7 +137,7 @@ EOF
 
 ```bash
 git commit -m "$(cat <<'EOF'
-Persist Chit restart state for post-update relaunch.
+Persist Paiku restart state for post-update relaunch.
 
 EOF
 )"
@@ -176,7 +176,7 @@ EOF
 
 **Interfaces:**
 - `running_app_bundle() -> Result<PathBuf, String>` — walk up from `current_exe` to `*.app`
-- `install_dmg_over_app(dmg: &Path, app_bundle: &Path) -> Result<(), String>` — hdiutil attach, find Chit.app, ditto/replace, detach
+- `install_dmg_over_app(dmg: &Path, app_bundle: &Path) -> Result<(), String>` — hdiutil attach, find Paiku.app, ditto/replace, detach
 - Command `install_and_restart(dmg_path, restart: RestartState)`: save restart → install → `open` app → `app.exit(0)`
 - If `running_app_bundle` fails → return error string telling UI to open release page instead
 
@@ -190,7 +190,7 @@ EOF
 
 ```bash
 git commit -m "$(cat <<'EOF'
-Install Chit DMG over running app bundle and relaunch.
+Install Paiku DMG over running app bundle and relaunch.
 
 EOF
 )"
@@ -272,7 +272,7 @@ EOF
 
 ```bash
 git commit -m "$(cat <<'EOF'
-Document Chit GitHub Releases updater.
+Document Paiku GitHub Releases updater.
 
 EOF
 )"

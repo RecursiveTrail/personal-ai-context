@@ -105,7 +105,7 @@ Build first, then use absolute paths:
 - **HTTP does not listen:** include `--http`; `PORT` alone does not enable HTTP.
 - **Invalid port:** use an integer from 1 to 65535.
 
-## Desktop companion
+## Desktop companion (Paiku)
 
 `@personal-os/desktop` is a parallel entry point to the Node server above. The Tauri window is a desk for that pack: a capture-aligned topbar, a three-column Home (`#/`) with shelves, notes, and an editor, and a full-page Connect MCP (`#/connect`). Rust keeps an in-memory index and HTTP on `127.0.0.1:8787`. Agents launch the separate `personal-os-mcp` binary for stdio MCP. The GUI process keeps its own stdio. Both processes can use one pack directory; each holds its own index.
 

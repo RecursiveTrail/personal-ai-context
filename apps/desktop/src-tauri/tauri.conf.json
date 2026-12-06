@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Chit",
-  "version": "0.1.9",
-  "identifier": "app.chit.desktop",
+  "productName": "Paiku",
+  "version": "0.2.0",
+  "identifier": "app.paiku.desktop",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Chit",
+        "title": "Paiku",
         "width": 800,
         "height": 600
       }

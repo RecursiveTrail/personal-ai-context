@@ -1,4 +1,4 @@
-# Chit minimal terminal UI, Explorer, and pack skills
+# Paiku minimal terminal UI, Explorer, and pack skills
 
 Date: 2026-11-29  
 Status: approved for planning  

@@ -1,8 +1,8 @@
-# Chit Embedded Terminal Implementation Plan
+# Paiku Embedded Terminal Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add a multi-tab interactive PTY terminal to Chit at `#/terminal` so users can run any CLI (Claude Code, Cursor, ChatGPT, shell tools) inside the companion.
+**Goal:** Add a multi-tab interactive PTY terminal to Paiku at `#/terminal` so users can run any CLI (Claude Code, Cursor, ChatGPT, shell tools) inside the companion.
 
 **Architecture:** Rust owns a `TerminalSessions` map of `portable-pty` sessions for the app lifetime; Tauri commands create/write/resize/close and events stream UTF-8 output. React keeps a hidden-mounted Terminal page with xterm.js tabs so scrollback survives navigation. Spec: `docs/superpowers/specs/2026-11-29-chit-embedded-terminal-design.md`.
 
@@ -13,7 +13,7 @@
 - Route: `#/terminal` full page; topbar link **Terminal** beside Home / Connect MCP.
 - Starting cwd: user home (`HOME` / `USERPROFILE`).
 - Shell: `$SHELL` when set; else `/bin/zsh` (macOS), `/bin/bash` (Linux), `powershell.exe` (Windows).
-- Sessions persist across in-app navigation; die on Chit quit.
+- Sessions persist across in-app navigation; die on Paiku quit.
 - Multi-tab in v1; titles `Terminal 1`, `Terminal 2`, ….
 - Terminal UI stays mounted (hidden) when route ≠ `#/terminal`.
 - Events: `terminal://data` `{ id, data }` UTF-8; `terminal://exit` `{ id, code? }`.
@@ -400,7 +400,7 @@ Expected: all `terminal::` tests PASS.
 ```bash
 git add apps/desktop/src-tauri/Cargo.toml apps/desktop/src-tauri/Cargo.lock apps/desktop/src-tauri/src/terminal.rs apps/desktop/src-tauri/src/lib.rs
 git commit -m "$(cat <<'EOF'
-Add Rust PTY session manager for Chit terminal.
+Add Rust PTY session manager for Paiku terminal.
 
 EOF
 )"
@@ -483,7 +483,7 @@ app.manage(Arc::new(terminal::TerminalSessions::new()));
 
 Add the five commands to `generate_handler![...]`.
 
-Implement `Drop for TerminalSessions` (or an explicit `shutdown`) that kills every remaining child so quitting Chit leaves no orphan shells.
+Implement `Drop for TerminalSessions` (or an explicit `shutdown`) that kills every remaining child so quitting Paiku leaves no orphan shells.
 
 - [ ] **Step 2: Capabilities**
 
@@ -517,7 +517,7 @@ Expected: PASS (including existing host/MCP tests).
 ```bash
 git add apps/desktop/src-tauri/src/lib.rs apps/desktop/src-tauri/capabilities/default.json
 git commit -m "$(cat <<'EOF'
-Expose Chit terminal PTY sessions over Tauri commands.
+Expose Paiku terminal PTY sessions over Tauri commands.
 
 EOF
 )"
@@ -694,7 +694,7 @@ Expected: PASS.
 ```bash
 git add apps/desktop/src/lib/tauriApi.ts apps/desktop/src/lib/terminalEvents.ts apps/desktop/src/components/TerminalPage.tsx apps/desktop/src/components/TerminalPage.test.tsx apps/desktop/src/App.tsx apps/desktop/src/App.test.tsx apps/desktop/src/App.css
 git commit -m "$(cat <<'EOF'
-Add Chit Terminal page chrome with persistent mount.
+Add Paiku Terminal page chrome with persistent mount.
 
 EOF
 )"
@@ -868,7 +868,7 @@ Check: open Terminal → shell prompt → `ls` → new tab → leave to Home →
 ```bash
 git add apps/desktop/package.json package-lock.json apps/desktop/src/components/XtermPane.tsx apps/desktop/src/components/TerminalPage.tsx apps/desktop/src/components/TerminalPage.test.tsx apps/desktop/src/App.css
 git commit -m "$(cat <<'EOF'
-Wire xterm.js panes to Chit PTY sessions.
+Wire xterm.js panes to Paiku PTY sessions.
 
 EOF
 )"
@@ -889,14 +889,14 @@ EOF
 
 Under **Desk**, add:
 
-- **Terminal** (`#/terminal`) — multi-tab interactive shell (user home cwd). Sessions survive navigating to Home / Connect MCP; quitting Chit ends them. Same trust model as a local terminal (no command sandbox).
+- **Terminal** (`#/terminal`) — multi-tab interactive shell (user home cwd). Sessions survive navigating to Home / Connect MCP; quitting Paiku ends them. Same trust model as a local terminal (no command sandbox).
 
 Keep Home / Connect MCP descriptions accurate.
 
 - [ ] **Step 2: Update `CHANGELOG.md` under `[Unreleased]` → Added**
 
 ```markdown
-- Chit: embedded multi-tab terminal at `#/terminal` (xterm.js + Rust PTY) starting in the user home directory; sessions persist across in-app navigation.
+- Paiku: embedded multi-tab terminal at `#/terminal` (xterm.js + Rust PTY) starting in the user home directory; sessions persist across in-app navigation.
 ```
 
 - [ ] **Step 3: Commit**
@@ -904,7 +904,7 @@ Keep Home / Connect MCP descriptions accurate.
 ```bash
 git add apps/desktop/README.md CHANGELOG.md
 git commit -m "$(cat <<'EOF'
-Document Chit embedded terminal.
+Document Paiku embedded terminal.
 
 EOF
 )"
@@ -915,7 +915,7 @@ EOF
 Propose only — wait for yes/no:
 
 - `AGENTS.md` repository map / desk bullet mentioning Terminal route
-- `docs/agent-kb/` workflow note for using CLIs inside Chit
+- `docs/agent-kb/` workflow note for using CLIs inside Paiku
 
 ---
 

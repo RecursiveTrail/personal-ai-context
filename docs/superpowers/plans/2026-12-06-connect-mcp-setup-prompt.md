@@ -54,11 +54,11 @@ import { mcpSetupPrompt } from "./mcpSetupPrompt";
 describe("mcpSetupPrompt", () => {
   it("includes binary, pack path, and personal-os server name", () => {
     const text = mcpSetupPrompt({
-      mcpBinary: "/Apps/Chit.app/Contents/MacOS/personal-os-mcp",
+      mcpBinary: "/Apps/Paiku.app/Contents/MacOS/personal-os-mcp",
       packPath: "/Users/me/.personal-os/personal-os",
     });
     expect(text).toContain("personal-os");
-    expect(text).toContain("/Apps/Chit.app/Contents/MacOS/personal-os-mcp");
+    expect(text).toContain("/Apps/Paiku.app/Contents/MacOS/personal-os-mcp");
     expect(text).toContain("/Users/me/.personal-os/personal-os");
     expect(text).toContain('--pack');
     expect(text).toMatch(/Claude Code|Cursor CLI|Antigravity/);
@@ -154,7 +154,7 @@ afterEach(() => cleanup());
 describe("ConnectMcp", () => {
   it("shows setup prompt and Copy prompt; JSON is secondary", async () => {
     invoke.mockResolvedValue({
-      mcpBinary: "/Apps/Chit.app/Contents/MacOS/personal-os-mcp",
+      mcpBinary: "/Apps/Paiku.app/Contents/MacOS/personal-os-mcp",
       packPath: "/Users/me/.personal-os/personal-os",
     });
     render(<ConnectMcp />);
@@ -378,7 +378,7 @@ Under `## Cursor MCP`, add one sentence before the JSON example: Connect leads w
 Under `## [Unreleased]` → `### Added` (create the heading if missing next to existing Fixed/Added):
 
 ```markdown
-- Chit **Connect MCP**: copyable setup prompt for Claude / Cursor CLI / Antigravity; Cursor `mcpServers` JSON moved to a collapsed secondary section.
+- Paiku **Connect MCP**: copyable setup prompt for Claude / Cursor CLI / Antigravity; Cursor `mcpServers` JSON moved to a collapsed secondary section.
 ```
 
 - [ ] **Step 3: Run full desktop test suite**
