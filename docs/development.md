@@ -108,8 +108,22 @@ Avoid transport-specific business logic. If an operation changes pack semantics,
 - Fixture packs and examples match the shipped parser, serializer, and manifest.
 - MCP names, arguments, HTTP routes, environment variables, and Cursor configuration are verified against source.
 - Manual capture → export → unpack → MCP search succeeds when behavior changed across that boundary.
-- When shipping a Paiku desktop build for the in-app updater: tag semver matching `apps/desktop` (`0.1.7` or `v0.1.7`), and attach arch-named DMGs such as `Paiku_<ver>_aarch64.dmg`, `Paiku_<ver>_x86_64.dmg`, or `Paiku_<ver>_universal.dmg`. Prefer publishing asset digests when available.
-- Mention the CLI installer in release notes until notarization exists: `curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.sh | bash` (see `scripts/install-paiku.sh`).
+- When shipping a Paiku desktop build for the in-app updater: tag semver matching `apps/desktop` (`0.2.1` or `v0.2.1`). Attach macOS DMGs (`Paiku_<ver>_aarch64.dmg`, etc.). Pushing the tag runs CI for `Paiku_<ver>_amd64.AppImage` and `Paiku_<ver>_x64-setup.exe` when the desktop release workflow is enabled.
+- Paste this install block into the GitHub Release body:
+
+```markdown
+### Install
+
+**macOS**
+curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.sh | bash
+
+**Linux (x86_64)**
+curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku-linux.sh | bash
+
+**Windows (x64, PowerShell)**
+irm https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.ps1 | iex
+```
+
 
 ## Design history
 

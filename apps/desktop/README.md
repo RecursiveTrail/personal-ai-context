@@ -18,23 +18,31 @@ Pack format: [docs/pack-format.md](../../docs/pack-format.md). Tools and routes:
 
 Default pack root: **`~/Paiku`**. Config: `~/.paiku/paiku.json` (and `paiku-terminal.json`). Legacy `~/.personal-os/` paths are still reused when present.
 
-## Install (macOS)
+## Install
 
-Release DMGs are ad-hoc signed (not Apple-notarized). Finder installs often show **“Paiku is damaged”**; use the CLI installer — it copies into `/Applications` and clears quarantine:
+Release builds are unsigned/ad-hoc. Prefer the CLI installers so OS warnings are handled consistently.
+
+**macOS**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.sh | bash
 ```
 
-Pin a version with `PAIKU_VERSION=0.2.1` (optional). Requires `curl`, `hdiutil`, `ditto`, and `python3` (stock on macOS).
-
-If you still have **Chit** installed, do not use its in-app updater for the Paiku rename — run the CLI installer above (it removes `/Applications/Chit.app`).
-
-If the app is already under `/Applications`:
+**Linux (x86_64)**
 
 ```sh
-xattr -cr /Applications/Paiku.app && open -a Paiku
+curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku-linux.sh | bash
 ```
+
+**Windows (x64, PowerShell)**
+
+```powershell
+irm https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.ps1 | iex
+```
+
+Optional version pin: `PAIKU_VERSION=x.y.z` (Unix) or `$env:PAIKU_VERSION='x.y.z'` (Windows). Full install notes are in the [root README](../../README.md#install).
+
+If you still have **Chit** installed, do not use its in-app updater for the Paiku rename — run the macOS CLI installer above (it removes `/Applications/Chit.app`).
 
 ## How to use
 
