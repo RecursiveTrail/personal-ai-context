@@ -18,6 +18,7 @@ import {
   terminalClose,
   terminalCreate,
   terminalList,
+  terminalWrite,
   type RestartTerminal,
   type TerminalPrefs,
   type TerminalTheme,
@@ -395,7 +396,15 @@ export function TerminalPage({
             onSelectFile={setPreviewPath}
           />
           {previewPath ? (
-            <FilePreview relativePath={previewPath} onClose={() => setPreviewPath(null)} />
+            <FilePreview
+              relativePath={previewPath}
+              onClose={() => setPreviewPath(null)}
+              canAddToTerminal={Boolean(activeId)}
+              onAddToTerminal={(ref) => {
+                if (!activeId) return;
+                void terminalWrite(activeId, `${ref} `);
+              }}
+            />
           ) : null}
           <div className="terminalMainColumn">
             {activeId ? (

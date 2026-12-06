@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { formatLineRef, lineRangeFromSelection } from "../lib/lineRef";
 import { readWorkspaceFile, type WorkspaceFileContent } from "../lib/tauriApi";
 import { MarkdownViewer } from "./MarkdownViewer";
 
 type Props = {
   relativePath: string;
   onClose: () => void;
+  onAddToTerminal?: (ref: string) => void;
+  canAddToTerminal?: boolean;
 };
 
 function fileName(path: string): string {
@@ -34,11 +37,21 @@ function languageHint(path: string): string {
   return map[ext] ?? (ext ? ext.toUpperCase() : "Text");
 }
 
-function CodeView({ content }: { content: string }) {
+function CodeView({
+  content,
+  onMouseUp,
+}: {
+  content: string;
+  onMouseUp: (root: HTMLElement) => void;
+}) {
   const lines = content.replace(/\n$/, "").split("\n");
   const gutterWidth = String(Math.max(lines.length, 1)).length;
   return (
-    <pre className="fileCodeView" tabIndex={0}>
+    <pre
+      className="fileCodeView"
+      tabIndex={0}
+      onMouseUp={(e) => onMouseUp(e.currentTarget)}
+    >
       <code>
         {lines.map((line, index) => (
           <div key={index} className="fileCodeLine">
@@ -53,16 +66,25 @@ function CodeView({ content }: { content: string }) {
   );
 }
 
-export function FilePreview({ relativePath, onClose }: Props) {
+export function FilePreview({
+  relativePath,
+  onClose,
+  onAddToTerminal,
+  canAddToTerminal = false,
+}: Props) {
   const [content, setContent] = useState<WorkspaceFileContent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [selection, setSelection] = useState<{ start: number; end: number } | null>(null);
+  const paneRef = useRef<HTMLElement | null>(null);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
     setContent(null);
+    setSelection(null);
     void readWorkspaceFile(relativePath)
       .then((result) => {
         if (!cancelled) {
@@ -81,11 +103,55 @@ export function FilePreview({ relativePath, onClose }: Props) {
     };
   }, [relativePath]);
 
+  useEffect(() => {
+    if (!selection) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSelection(null);
+    };
+
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (toolbarRef.current?.contains(target)) return;
+      if (paneRef.current?.contains(target)) {
+        const body = paneRef.current.querySelector(".filePreviewBody");
+        if (body?.contains(target)) return;
+      }
+      setSelection(null);
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("mousedown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("mousedown", onPointerDown);
+    };
+  }, [selection]);
+
   const isMarkdown = /\.md$/i.test(relativePath);
   const name = fileName(relativePath);
+  const lineRef = selection
+    ? formatLineRef(relativePath, selection.start, selection.end)
+    : null;
+
+  const handleCodeMouseUp = (root: HTMLElement) => {
+    const range = lineRangeFromSelection(root, window.getSelection());
+    setSelection(range);
+  };
+
+  const handleCopy = () => {
+    if (!lineRef) return;
+    void navigator.clipboard.writeText(lineRef);
+  };
+
+  const handleAdd = () => {
+    if (!lineRef || !canAddToTerminal) return;
+    onAddToTerminal?.(lineRef);
+  };
 
   return (
-    <section className="filePreviewPane" aria-label="File preview">
+    <section ref={paneRef} className="filePreviewPane" aria-label="File preview">
       <div className="filePreviewTabBar" role="tablist" aria-label="Open files">
         <div className="filePreviewTab isActive" role="tab" aria-selected title={relativePath}>
           <span className="filePreviewTabName">{name}</span>
@@ -120,11 +186,30 @@ export function FilePreview({ relativePath, onClose }: Props) {
               variant="desk"
             />
           ) : (
-            <CodeView content={content.content} />
+            <CodeView content={content.content} onMouseUp={handleCodeMouseUp} />
           )
         ) : null}
         {content?.kind === "binary" || content?.kind === "tooLarge" ? (
           <p className="filePreviewStatus">{content.message}</p>
+        ) : null}
+        {selection && lineRef && !isMarkdown && content?.kind === "text" ? (
+          <div
+            ref={toolbarRef}
+            className="selectionToolbar"
+            role="toolbar"
+            aria-label="Selection actions"
+          >
+            <button
+              type="button"
+              disabled={!canAddToTerminal}
+              onClick={handleAdd}
+            >
+              Add to Terminal
+            </button>
+            <button type="button" onClick={handleCopy}>
+              Copy
+            </button>
+          </div>
         ) : null}
       </div>
     </section>

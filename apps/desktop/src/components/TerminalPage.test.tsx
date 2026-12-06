@@ -312,6 +312,56 @@ describe("TerminalPage", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: "File preview" })).toBeNull());
   });
 
+  it("writes the line ref to the active terminal when Add to Terminal is clicked", async () => {
+    prefs = { workspaceCwd: "/tmp/ws", theme: defaultTheme, fileTreeOpen: true };
+    invoke.mockImplementation(async (cmd: string, args: any) => {
+      switch (cmd) {
+        case "terminal_list":
+          return sessions;
+        case "terminal_create": {
+          counter += 1;
+          const s = { id: `term_${counter}`, title: `Terminal ${counter}` };
+          sessions = [...sessions, s];
+          return s;
+        }
+        case "get_terminal_prefs":
+          return prefs;
+        case "list_workspace_dir":
+          return [
+            { name: "main.rs", path: "main.rs", kind: "file" },
+            { name: "src", path: "src", kind: "dir" },
+          ];
+        case "read_workspace_file":
+          return { kind: "text", path: args.relativePath, content: "one\ntwo\nthree\n" };
+        case "terminal_write":
+          return undefined;
+        default:
+          return undefined;
+      }
+    });
+    render(<TerminalPage visible />);
+    await screen.findByRole("tab", { name: "Terminal 1" });
+    fireEvent.click(await screen.findByRole("button", { name: "main.rs" }));
+    await waitFor(() => expect(document.querySelector(".fileCodeView")).toBeTruthy());
+    const root = document.querySelector(".fileCodeView") as HTMLElement;
+    const texts = root.querySelectorAll(".fileCodeText");
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    const range = document.createRange();
+    range.setStart(texts[0].firstChild!, 0);
+    range.setEnd(texts[1].firstChild!, (texts[1].firstChild!.textContent ?? "").length);
+    sel.addRange(range);
+    fireEvent.mouseUp(root);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add to Terminal" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("terminal_write", {
+        id: "term_1",
+        data: "main.rs:1-2 ",
+      }),
+    );
+  });
+
   it("opens Preferences from the menu event and saves theme edits", async () => {
     render(<TerminalPage visible />);
     await waitFor(() => expect(handlers.has("terminal://open-preferences")).toBe(true));
