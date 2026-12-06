@@ -123,3 +123,52 @@ export const setTerminalPrefs = (prefs: TerminalPrefs) =>
 export const pickWorkspaceFolder = () => invoke<string | null>("pick_workspace_folder");
 
 export const clearWorkspaceFolder = () => invoke<TerminalPrefs>("clear_workspace_folder");
+
+export type RestartTerminal = {
+  title: string;
+  cwd: string | null;
+};
+
+export type RestartState = {
+  version: number;
+  route: string;
+  terminals: RestartTerminal[];
+  activeIndex: number;
+  savedAt: string;
+};
+
+export type UpdateCheckResult =
+  | { status: "upToDate"; current: string; latest: string }
+  | {
+      status: "available";
+      current: string;
+      latest: string;
+      notes: string | null;
+      assetName: string;
+      assetUrl: string;
+      assetDigest: string | null;
+    }
+  | { status: "unsupported"; current: string; latest: string; releaseUrl: string }
+  | { status: "error"; message: string };
+
+export type DownloadUpdateResult = { path: string };
+
+export type DownloadProgress = {
+  received: number;
+  total: number | null;
+};
+
+export const checkForUpdates = () => invoke<UpdateCheckResult>("check_for_updates");
+
+export const downloadUpdate = (assetUrl: string, assetDigest: string | null) =>
+  invoke<DownloadUpdateResult>("download_update", { assetUrl, assetDigest });
+
+export const installAndRestart = (dmgPath: string, restart: RestartState) =>
+  invoke<void>("install_and_restart", { dmgPath, restart });
+
+export const openReleasePage = (url: string) => invoke<void>("open_release_page", { url });
+
+export const takeRestartState = () => invoke<RestartState | null>("take_restart_state");
+
+export const saveRestartState = (state: RestartState) =>
+  invoke<void>("save_restart_state", { state });

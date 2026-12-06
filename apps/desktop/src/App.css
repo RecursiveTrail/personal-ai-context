@@ -350,6 +350,20 @@ button:disabled { cursor: default; opacity: 0.55; }
   border-color: var(--danger);
   color: var(--on-danger);
 }
+.modalActions .primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
+}
+.updateDialog {
+  width: min(28rem, calc(100% - 32px));
+}
+.updateNotes {
+  white-space: pre-wrap;
+  max-height: 10rem;
+  overflow: auto;
+  font-size: 0.95rem;
+}
 
 .terminalWorkspace {
   flex: 1;

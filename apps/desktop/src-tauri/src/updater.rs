@@ -503,6 +503,52 @@ fn spawn_deferred_install_helper(pid: u32, dmg: &Path, app_bundle: &Path) -> Res
     Ok(())
 }
 
+/// Open a release URL in the system browser (unsupported platforms / manual download).
+#[tauri::command]
+pub async fn open_release_page(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("release URL must be http(s)".into());
+    }
+    open_url_in_browser(trimmed)
+}
+
+fn open_url_in_browser(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to open release page: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to open release page: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Command::new("xdg-open")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to open release page: {e}"))?;
+        Ok(())
+    }
+}
+
 /// Persist restart state, spawn a detached post-exit install helper, then exit.
 /// The helper waits for this PID to die before mounting/ditto/`open -n`.
 #[tauri::command]

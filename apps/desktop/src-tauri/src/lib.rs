@@ -439,8 +439,12 @@ async fn terminal_close(
 
 /// Menu item id for File → Open Folder….
 const MENU_OPEN_FOLDER: &str = "open-folder";
+/// Menu item id for File → Check for Updates….
+const MENU_CHECK_UPDATES: &str = "check-updates";
 /// Event carrying the full `TerminalPrefs` payload after prefs change.
 const PREFS_EVENT: &str = "terminal://prefs";
+/// Frontend opens the in-app update dialog.
+const UPDATER_OPEN_EVENT: &str = "updater://open";
 
 /// Apply a dialog result: `None` (cancel) leaves prefs untouched; `Some` sets
 /// `workspace_cwd`, persists via `save`, and returns the new snapshot. On save failure
@@ -508,22 +512,28 @@ async fn pick_workspace_folder(
     pick_workspace_folder_impl(&app, &prefs, Some(&window)).await
 }
 
-/// Default app menu with **Open Folder…** (`CmdOrCtrl+O`) prepended to the File submenu.
+/// Default app menu with **Open Folder…** and **Check for Updates…** on the File submenu.
 fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
     let open = MenuItemBuilder::with_id(MENU_OPEN_FOLDER, "Open Folder…")
         .accelerator("CmdOrCtrl+O")
         .build(app)?;
+    let check_updates =
+        MenuItemBuilder::with_id(MENU_CHECK_UPDATES, "Check for Updates…").build(app)?;
     for item in menu.items()? {
         if let MenuItemKind::Submenu(sub) = item {
             if sub.text()? == "File" {
+                sub.prepend(&check_updates)?;
                 sub.prepend(&open)?;
                 return Ok(menu);
             }
         }
     }
     // No File submenu in the default menu on this platform: add one.
-    let file = SubmenuBuilder::new(app, "File").item(&open).build()?;
+    let file = SubmenuBuilder::new(app, "File")
+        .item(&open)
+        .item(&check_updates)
+        .build()?;
     menu.insert(&file, if cfg!(target_os = "macos") { 1 } else { 0 })?;
     Ok(menu)
 }
@@ -534,7 +544,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .menu(|app| build_app_menu(app))
         .on_menu_event(|app, event| {
-            if event.id().as_ref() == MENU_OPEN_FOLDER {
+            let id = event.id().as_ref();
+            if id == MENU_OPEN_FOLDER {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let Some(prefs) = app.try_state::<Arc<Mutex<TerminalPrefs>>>() else {
@@ -547,6 +558,8 @@ pub fn run() {
                         eprintln!("open folder failed: {error}");
                     }
                 });
+            } else if id == MENU_CHECK_UPDATES {
+                let _ = app.emit(UPDATER_OPEN_EVENT, ());
             }
         })
         .setup(|app| {
@@ -587,7 +600,8 @@ pub fn run() {
             save_restart_state,
             updater::check_for_updates,
             updater::download_update,
-            updater::install_and_restart
+            updater::install_and_restart,
+            updater::open_release_page
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
