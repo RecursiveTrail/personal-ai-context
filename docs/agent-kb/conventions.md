@@ -31,7 +31,7 @@ Do not pull Node or gray-matter into the browser entry.
 
 ## Paiku UI (desktop)
 
-- On macOS, the terminal grid is a native overlay over WKWebView. Do not assume a webview modal alone is visible on `#/terminal` — hide the overlay via `chromeObscured` and/or `.modalBackdrop` (see [workflows](workflows.md#paiku-skills-and-terminal-workspace)).
+- On macOS, the terminal grid is a native overlay (GhosttyKit Metal when linked); `@xterm` is lazy-loaded only as a fallback. Do not assume a webview modal alone is visible on `#/terminal` — hide the overlay via `chromeObscured` and/or `.modalBackdrop` (see [workflows](workflows.md#paiku-skills-and-terminal-workspace)).
 - Prefer `CARGO_TARGET_DIR` on a local disk (e.g. `~/.cache/paiku-desktop-target`) when building/running Tauri from a volume that rejects `._` AppleDouble files.
 
 ## Code style

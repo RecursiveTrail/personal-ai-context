@@ -43,19 +43,33 @@ button:disabled { cursor: default; opacity: 0.55; }
   overflow: hidden;
 }
 
-.topbar { flex: none; background: transparent; border-bottom: 1px solid var(--line); }
+.topbar {
+  flex: none;
+  background: transparent;
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+}
 .topbarInner {
   min-height: 44px;
+  max-height: 52px;
   padding: 6px 16px;
   display: flex;
   align-items: center;
   gap: 16px;
+  overflow: hidden;
 }
 .topbarLeading {
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
+  overflow: hidden;
+  scrollbar-width: none;
+}
+.topbarLeading::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 .topbarLeading:empty { display: none; }
 .terminalHeaderChrome {
@@ -64,6 +78,7 @@ button:disabled { cursor: default; opacity: 0.55; }
   gap: 12px;
   min-width: 0;
   flex: 1;
+  overflow: hidden;
 }
 .terminalHeaderChrome .terminalCwd {
   flex: none;
@@ -72,7 +87,21 @@ button:disabled { cursor: default; opacity: 0.55; }
   font-size: 0.9rem;
   color: var(--ink);
 }
-.deskNav { display: flex; align-items: center; gap: 18px; margin-left: auto; flex: none; }
+.deskNav {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-left: auto;
+  flex: none;
+  flex-shrink: 0;
+  overflow: hidden;
+  scrollbar-width: none;
+}
+.deskNav::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
 .deskNav a {
   color: var(--outline);
   font-size: 0.98rem;
@@ -335,13 +364,21 @@ button:disabled { cursor: default; opacity: 0.55; }
 }
 .terminalTabs {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: 0;
   flex: 1;
   min-width: 0;
   min-height: 34px;
-  overflow-x: auto;
+  max-height: 40px;
+  /* Any overflow:auto/x-auto here paints a vertical scrollbar at the deskNav edge. */
+  overflow: hidden;
+  scrollbar-width: none;
   padding-left: 4px;
+}
+.terminalTabs::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 .terminalTab {
   display: flex;
@@ -451,11 +488,14 @@ button:disabled { cursor: default; opacity: 0.55; }
   background: var(--term-bg);
   overflow: hidden;
 }
-.xtermPane { position: absolute; inset: 0; padding: 4px; }
-/* Keep the layout box for bounds reporting; hide the web canvas under the native grid. */
-.xtermPane.isNativeHost .xterm {
-  opacity: 0;
+.xtermPane { position: absolute; inset: 0; padding: 2px; }
+/* Empty measure host while the macOS native grid owns painting (no web xterm). */
+.xtermPane.isNativeHost {
   pointer-events: none;
+  padding: 0;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
 .clipboardPrompt {
   position: absolute;

@@ -81,7 +81,7 @@ export function ThemePreferences({
 
       <section className="themeLayer" aria-label="Terminal theme">
         <h3 className="themeLayerTitle">Terminal</h3>
-        <p className="themeLayerHint">Shell / xterm colors and font</p>
+        <p className="themeLayerHint">Shell colors and font</p>
         <div className="terminalThemePanel" role="region" aria-label="Terminal colors">
           <label className="themeField">
             <span>Preset</span>

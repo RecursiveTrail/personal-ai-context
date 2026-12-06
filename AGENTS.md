@@ -41,7 +41,7 @@ Node.js 20+ (desktop also needs Rust and [Tauri 2 prerequisites](https://v2.taur
 - **Pack format is the contract** between capture and server. Change it via TDD in `pack-core`, then fixtures, then consumers. Canonical spec: [`docs/pack-format.md`](docs/pack-format.md).
 - Keep `@personal-os/pack-core` browser-safe; parsing/`node:*` stay behind `/parse` and `/node` entry points.
 - Put shared server behavior in `packService.ts`; keep MCP and HTTP adapters thin.
-- **Paiku native terminal (macOS):** the grid is an NSView over the WKWebView. App modals and other webview chrome must hide that overlay (`chromeObscured` and/or `.modalBackdrop`) or the dialog paints underneath and looks blank — see [Paiku Skills and Terminal workspace](docs/agent-kb/workflows.md#paiku-skills-and-terminal-workspace).
+- **Paiku native terminal (macOS):** GhosttyKit Metal when vendored, else NSView PTY paint — never a hidden web xterm underlay. App modals must hide the overlay (`chromeObscured` and/or `.modalBackdrop`) or the dialog paints underneath — see [Paiku Skills and Terminal workspace](docs/agent-kb/workflows.md#paiku-skills-and-terminal-workspace).
 
 ## Doc hygiene (required)
 

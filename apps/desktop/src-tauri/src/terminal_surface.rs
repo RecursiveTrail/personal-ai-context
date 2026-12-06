@@ -15,15 +15,19 @@ use crate::terminal::TerminalSessions;
 
 const SCROLLBACK: usize = 10_000;
 const MAX_PENDING: usize = 2 * 1024 * 1024;
-const PAD: f64 = 4.0;
+const PAD: f64 = 2.0;
+/// Match xterm's default line-height so glyphs aren't cramped or sparse.
+const LINE_HEIGHT: f64 = 1.2;
 const CLIPBOARD_ASK: &str = "terminal://clipboard-ask";
 
 pub struct SurfaceHub {
     pending: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     dropped: Mutex<Vec<String>>,
     scheduled: AtomicBool,
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(ghostty_kit)))]
     view: std::sync::atomic::AtomicPtr<std::ffi::c_void>,
+    #[cfg(ghostty_kit)]
+    ghostty: crate::ghostty_surface::GhosttyOverlay,
 }
 
 impl SurfaceHub {
@@ -32,8 +36,10 @@ impl SurfaceHub {
             pending: Arc::new(Mutex::new(HashMap::new())),
             dropped: Mutex::new(Vec::new()),
             scheduled: AtomicBool::new(false),
-            #[cfg(target_os = "macos")]
+            #[cfg(all(target_os = "macos", not(ghostty_kit)))]
             view: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
+            #[cfg(ghostty_kit)]
+            ghostty: crate::ghostty_surface::GhosttyOverlay::new(),
         }
     }
 
@@ -64,6 +70,8 @@ impl SurfaceHub {
     pub fn drop_session(self: &Arc<Self>, app: &AppHandle, id: &str) {
         #[cfg(target_os = "macos")]
         {
+            #[cfg(ghostty_kit)]
+            self.ghostty.remove(id);
             self.dropped.lock().push(id.to_string());
             self.pending.lock().remove(id);
             self.schedule(app);
@@ -71,6 +79,20 @@ impl SurfaceHub {
         #[cfg(not(target_os = "macos"))]
         {
             let _ = (self, app, id);
+        }
+    }
+
+    /// Inject text into the native surface when it owns the shell (Ghostty).
+    /// Returns true when handled natively so callers can skip the Paiku PTY.
+    pub fn inject_text(&self, id: &str, data: &str) -> bool {
+        #[cfg(ghostty_kit)]
+        {
+            self.ghostty.inject_text(id, data)
+        }
+        #[cfg(not(ghostty_kit))]
+        {
+            let _ = (self, id, data);
+            false
         }
     }
 
@@ -127,25 +149,35 @@ impl SurfaceHub {
 
     /// Returns false when there is no view yet, so the caller does not spin.
     fn flush_main(&self) -> bool {
-        let batches = std::mem::take(&mut *self.pending.lock());
-        let dropped = std::mem::take(&mut *self.dropped.lock());
-        let ptr = self.view.load(Ordering::Acquire);
-        if ptr.is_null() {
-            if !batches.is_empty() {
-                let mut pending = self.pending.lock();
-                for (id, bytes) in batches {
-                    pending.entry(id).or_default().extend(bytes);
-                }
-            }
-            if !dropped.is_empty() {
-                self.dropped.lock().extend(dropped);
-            }
-            return false;
+        #[cfg(ghostty_kit)]
+        {
+            // Ghostty owns IO in the spike; discard buffered PTY paint batches.
+            let _ = std::mem::take(&mut *self.pending.lock());
+            let _ = std::mem::take(&mut *self.dropped.lock());
+            true
         }
-        // The superview owns the NSView for the process lifetime.
-        let view = unsafe { &*(ptr as *const TermView) };
-        view.ingest(batches, dropped);
-        true
+        #[cfg(not(ghostty_kit))]
+        {
+            let batches = std::mem::take(&mut *self.pending.lock());
+            let dropped = std::mem::take(&mut *self.dropped.lock());
+            let ptr = self.view.load(Ordering::Acquire);
+            if ptr.is_null() {
+                if !batches.is_empty() {
+                    let mut pending = self.pending.lock();
+                    for (id, bytes) in batches {
+                        pending.entry(id).or_default().extend(bytes);
+                    }
+                }
+                if !dropped.is_empty() {
+                    self.dropped.lock().extend(dropped);
+                }
+                return false;
+            }
+            // The superview owns the NSView for the process lifetime.
+            let view = unsafe { &*(ptr as *const TermView) };
+            view.ingest(batches, dropped);
+            true
+        }
     }
 
     fn apply_bounds_mac(
@@ -155,59 +187,88 @@ impl SurfaceHub {
         sessions: &Arc<TerminalSessions>,
         bounds: SurfaceBounds,
     ) -> bool {
-        let Some(mtm) = objc2::MainThreadMarker::new() else {
-            return false;
-        };
-        let content_ptr = match window.ns_view() {
-            Ok(ptr) if !ptr.is_null() => ptr,
-            _ => return false,
-        };
-        let content = unsafe { &*(content_ptr as *const objc2_app_kit::NSView) };
-        if self.view.load(Ordering::Acquire).is_null() {
-            let view = TermView::create(
-                mtm,
-                TermIvars {
-                    sessions: Arc::clone(sessions),
-                    app: app.clone(),
-                    grids: std::cell::RefCell::new(HashMap::new()),
-                    active: std::cell::RefCell::new(None),
-                    cols: std::cell::Cell::new(80),
-                    rows: std::cell::Cell::new(24),
-                    cell_w: std::cell::Cell::new(8.0),
-                    cell_h: std::cell::Cell::new(16.0),
-                    ascender: std::cell::Cell::new(12.0),
-                    font_key: std::cell::RefCell::new((String::new(), 0)),
-                    fg: std::cell::Cell::new([0xd4, 0xd4, 0xd4]),
-                    bg: std::cell::Cell::new([0x1e, 0x1e, 0x1e]),
-                    cursor_color: std::cell::Cell::new([0xdc, 0x8a, 0x78]),
-                    clipboard: std::cell::RefCell::new("ask".to_string()),
-                    shown: std::cell::Cell::new(false),
-                },
-            );
-            let ptr = objc2::rc::Retained::as_ptr(&view) as *mut std::ffi::c_void;
-            attach_view(content, &view);
-            self.view.store(ptr, Ordering::Release);
-            // Superview retains the view. Drop our Retained so we don't double-free.
-            drop(view);
+        #[cfg(ghostty_kit)]
+        {
+            let _ = (app, sessions);
+            match self.ghostty.apply(window, &bounds) {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("[paiku] ghostty surface: {e}");
+                    false
+                }
+            }
         }
-        let ptr = self.view.load(Ordering::Acquire);
-        if ptr.is_null() {
-            return false;
+        #[cfg(not(ghostty_kit))]
+        {
+            let Some(mtm) = objc2::MainThreadMarker::new() else {
+                return false;
+            };
+            let content_ptr = match window.ns_view() {
+                Ok(ptr) if !ptr.is_null() => ptr,
+                _ => return false,
+            };
+            let content = unsafe { &*(content_ptr as *const objc2_app_kit::NSView) };
+            if self.view.load(Ordering::Acquire).is_null() {
+                let view = TermView::create(
+                    mtm,
+                    TermIvars {
+                        sessions: Arc::clone(sessions),
+                        app: app.clone(),
+                        grids: std::cell::RefCell::new(HashMap::new()),
+                        active: std::cell::RefCell::new(None),
+                        cols: std::cell::Cell::new(80),
+                        rows: std::cell::Cell::new(24),
+                        cell_w: std::cell::Cell::new(8.0),
+                        cell_h: std::cell::Cell::new(16.0),
+                        ascender: std::cell::Cell::new(12.0),
+                        font_key: std::cell::RefCell::new((String::new(), 0)),
+                        fg: std::cell::Cell::new([0xd4, 0xd4, 0xd4]),
+                        bg: std::cell::Cell::new([0x1e, 0x1e, 0x1e]),
+                        cursor_color: std::cell::Cell::new([0xdc, 0x8a, 0x78]),
+                        ansi: std::cell::Cell::new(DEFAULT_ANSI),
+                        clipboard: std::cell::RefCell::new("ask".to_string()),
+                        shown: std::cell::Cell::new(false),
+                    },
+                );
+                let ptr = objc2::rc::Retained::as_ptr(&view) as *mut std::ffi::c_void;
+                attach_view(content, &view);
+                self.view.store(ptr, Ordering::Release);
+                // Superview retains the view. Drop our Retained so we don't double-free.
+                drop(view);
+            }
+            let ptr = self.view.load(Ordering::Acquire);
+            if ptr.is_null() {
+                return false;
+            }
+            let view = unsafe { &*(ptr as *const TermView) };
+            view.apply(content, sessions, &bounds);
+            self.flush_main();
+            true
         }
-        let view = unsafe { &*(ptr as *const TermView) };
-        view.apply(content, sessions, &bounds);
-        self.flush_main();
-        true
     }
 
     fn paste_mac(&self, sessions: &Arc<TerminalSessions>, id: &str) {
-        let ptr = self.view.load(Ordering::Acquire);
-        if ptr.is_null() {
+        #[cfg(ghostty_kit)]
+        {
             let _ = sessions;
-            return;
+            let Ok(text) = crate::clipboard::read_text() else {
+                return;
+            };
+            if text.is_empty() {
+                return;
+            }
+            let _ = self.ghostty.inject_text(id, &text);
         }
-        let view = unsafe { &*(ptr as *const TermView) };
-        view.paste_into(id);
+        #[cfg(not(ghostty_kit))]
+        {
+            let ptr = self.view.load(Ordering::Acquire);
+            if ptr.is_null() {
+                let _ = sessions;
+                return;
+            }
+            let view = unsafe { &*(ptr as *const TermView) };
+            view.paste_into(id);
+        }
     }
 }
 
@@ -219,19 +280,59 @@ pub struct SurfaceBounds {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// `window.innerHeight` — used to detect windowed titlebar / safe-area underlap.
+    #[serde(default)]
+    pub viewport_height: f64,
     pub session_id: String,
+    /// Working directory for Ghostty-owned shells (empty = Ghostty default).
+    #[serde(default)]
+    pub cwd: String,
     pub font_family: String,
     pub font_size: f64,
     pub foreground: String,
     pub background: String,
     pub cursor: String,
+    /// 16 ANSI colors (normal + bright), matching xterm's theme palette.
+    #[serde(default)]
+    pub ansi: Vec<String>,
     pub clipboard_access: String,
 }
+
+pub const DEFAULT_ANSI: [[u8; 3]; 16] = [
+    [0, 0, 0],
+    [205, 49, 49],
+    [13, 188, 121],
+    [229, 229, 16],
+    [36, 114, 200],
+    [188, 63, 188],
+    [17, 168, 205],
+    [229, 229, 229],
+    [102, 102, 102],
+    [241, 76, 76],
+    [35, 209, 139],
+    [245, 245, 67],
+    [59, 142, 234],
+    [214, 112, 214],
+    [41, 184, 219],
+    [255, 255, 255],
+];
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
     pub fg: [u8; 3],
     pub bg: [u8; 3],
+    pub ansi: [[u8; 3]; 16],
+}
+
+/// Parse up to 16 `#rrggbb` colors; missing/invalid entries keep `DEFAULT_ANSI`.
+pub fn parse_ansi_palette(colors: &[String]) -> [[u8; 3]; 16] {
+    let mut out = DEFAULT_ANSI;
+    for (i, hex) in colors.iter().take(16).enumerate() {
+        if let Some(rgb) = parse_hex(hex) {
+            out[i] = rgb;
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,6 +342,9 @@ pub struct Span {
     pub text: String,
     pub fg: [u8; 3],
     pub bg: [u8; 3],
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
 }
 
 pub fn parse_hex(input: &str) -> Option<[u8; 3]> {
@@ -271,6 +375,51 @@ pub fn css_rect_to_view_local(
         view_height - y - height
     };
     (x, origin_y, width, height)
+}
+
+/// Extra CSS-Y offset so native frames match the web content in windowed mode.
+///
+/// When the WKWebView NSView is taller than the CSS viewport (titlebar / safe
+/// area underlap), `getBoundingClientRect` y=0 is below the view's top. Fullscreen
+/// usually reports equal heights, so the inset collapses to zero.
+pub fn css_top_inset(webview_height: f64, viewport_height: f64, layout_inset: f64) -> f64 {
+    let layout = layout_inset.max(0.0);
+    if layout > 0.5 {
+        return layout;
+    }
+    if viewport_height <= 1.0 || webview_height <= 1.0 {
+        return 0.0;
+    }
+    (webview_height - viewport_height).clamp(0.0, 80.0)
+}
+
+/// Place a CSS rect into the content view: webview origin + flipped local Y, with
+/// optional top inset for windowed titlebar / safe-area underlap.
+pub fn compose_surface_frame(
+    webview_origin_x: f64,
+    webview_origin_y: f64,
+    webview_height: f64,
+    flipped: bool,
+    css_x: f64,
+    css_y: f64,
+    css_w: f64,
+    css_h: f64,
+    css_y_inset: f64,
+) -> (f64, f64, f64, f64) {
+    let (lx, ly, lw, lh) = css_rect_to_view_local(
+        webview_height,
+        flipped,
+        css_x,
+        css_y + css_y_inset,
+        css_w,
+        css_h,
+    );
+    (
+        webview_origin_x + lx,
+        webview_origin_y + ly,
+        lw,
+        lh,
+    )
 }
 
 /// Pick a real PostScript font name from a CSS `font-family` stack.
@@ -316,6 +465,21 @@ pub fn grid_size(width: f64, height: f64, cell_w: f64, cell_h: f64) -> (u16, u16
     (cols.max(2), rows.max(2))
 }
 
+/// Spread leftover pane pixels across cells so the grid uses the full width/height.
+pub fn stretch_cell_size(inner_w: f64, inner_h: f64, cols: u16, rows: u16) -> (f64, f64) {
+    let cell_w = if cols == 0 {
+        1.0
+    } else {
+        (inner_w / f64::from(cols)).max(1.0)
+    };
+    let cell_h = if rows == 0 {
+        1.0
+    } else {
+        (inner_h / f64::from(rows)).max(1.0)
+    };
+    (cell_w, cell_h)
+}
+
 pub fn row_spans(screen: &vt100::Screen, row: u16, palette: Palette) -> Vec<Span> {
     let cols = screen.size().1;
     let mut spans: Vec<Span> = Vec::new();
@@ -328,8 +492,11 @@ pub fn row_spans(screen: &vt100::Screen, row: u16, palette: Palette) -> Vec<Span
             col = col.saturating_add(1);
             continue;
         }
-        let mut fg = resolve_color(cell.fgcolor(), palette.fg);
-        let mut bg = resolve_color(cell.bgcolor(), palette.bg);
+        let bold = cell.bold();
+        let italic = cell.italic();
+        let underline = cell.underline();
+        let mut fg = resolve_color(cell.fgcolor(), palette.fg, &palette.ansi, bold);
+        let mut bg = resolve_color(cell.bgcolor(), palette.bg, &palette.ansi, false);
         if cell.inverse() {
             std::mem::swap(&mut fg, &mut bg);
         }
@@ -340,7 +507,12 @@ pub fn row_spans(screen: &vt100::Screen, row: u16, palette: Palette) -> Vec<Span
         };
         let width = if cell.is_wide() { 2 } else { 1 };
         if let Some(last) = spans.last_mut() {
-            if last.fg == fg && last.bg == bg {
+            if last.fg == fg
+                && last.bg == bg
+                && last.bold == bold
+                && last.italic == italic
+                && last.underline == underline
+            {
                 last.text.push_str(&ch);
                 last.cols = last.cols.saturating_add(width);
                 col = col.saturating_add(width);
@@ -353,41 +525,35 @@ pub fn row_spans(screen: &vt100::Screen, row: u16, palette: Palette) -> Vec<Span
             text: ch,
             fg,
             bg,
+            bold,
+            italic,
+            underline,
         });
         col = col.saturating_add(width);
     }
     spans
 }
 
-fn resolve_color(color: vt100::Color, default: [u8; 3]) -> [u8; 3] {
+fn resolve_color(
+    color: vt100::Color,
+    default: [u8; 3],
+    ansi: &[[u8; 3]; 16],
+    bold: bool,
+) -> [u8; 3] {
     match color {
         vt100::Color::Default => default,
-        vt100::Color::Idx(index) => ansi_index(index),
+        vt100::Color::Idx(index) => {
+            // Classic terminal: bold + color 0–7 selects the bright pair.
+            let idx = if bold && index < 8 { index + 8 } else { index };
+            ansi_index(idx, ansi)
+        }
         vt100::Color::Rgb(r, g, b) => [r, g, b],
     }
 }
 
-fn ansi_index(index: u8) -> [u8; 3] {
-    const NAMED: [[u8; 3]; 16] = [
-        [0, 0, 0],
-        [205, 49, 49],
-        [13, 188, 121],
-        [229, 229, 16],
-        [36, 114, 200],
-        [188, 63, 188],
-        [17, 168, 205],
-        [229, 229, 229],
-        [102, 102, 102],
-        [241, 76, 76],
-        [35, 209, 139],
-        [245, 245, 67],
-        [59, 142, 234],
-        [214, 112, 214],
-        [41, 184, 219],
-        [255, 255, 255],
-    ];
+fn ansi_index(index: u8, ansi: &[[u8; 3]; 16]) -> [u8; 3] {
     if index < 16 {
-        return NAMED[index as usize];
+        return ansi[index as usize];
     }
     if index >= 232 {
         let v = 8 + 10 * (index - 232);
@@ -546,6 +712,7 @@ struct TermIvars {
     fg: std::cell::Cell<[u8; 3]>,
     bg: std::cell::Cell<[u8; 3]>,
     cursor_color: std::cell::Cell<[u8; 3]>,
+    ansi: std::cell::Cell<[[u8; 3]; 16]>,
     clipboard: std::cell::RefCell<String>,
     shown: std::cell::Cell<bool>,
 }
@@ -635,15 +802,27 @@ impl TermView {
         if let Some(cursor) = parse_hex(&bounds.cursor) {
             self.ivars().cursor_color.set(cursor);
         }
+        if !bounds.ansi.is_empty() {
+            self.ivars().ansi.set(parse_ansi_palette(&bounds.ansi));
+        }
         self.sync_font(&bounds.font_family, bounds.font_size);
 
         let show = bounds.visible && bounds.width > 1.0 && bounds.height > 1.0;
-        let frame = view_frame(content, bounds.x, bounds.y, bounds.width, bounds.height);
+        let frame = view_frame(
+            content,
+            bounds.x,
+            bounds.y,
+            bounds.width,
+            bounds.height,
+            bounds.viewport_height,
+        );
         self.ns().setFrame(frame);
         self.ns().setHidden(!show);
         if show {
-            let inner_w = (bounds.width - PAD * 2.0).max(1.0);
-            let inner_h = (bounds.height - PAD * 2.0).max(1.0);
+            // Size the PTY from the real NSView box so cols match what agents paint into.
+            let box_size = self.ns().bounds().size;
+            let inner_w = (box_size.width - PAD * 2.0).max(1.0);
+            let inner_h = (box_size.height - PAD * 2.0).max(1.0);
             let (cols, rows) = grid_size(
                 inner_w,
                 inner_h,
@@ -687,11 +866,12 @@ impl TermView {
         let ascender = font.ascender().max(1.0);
         let descender = font.descender();
         let leading = font.leading();
-        let cell_h = (ascender - descender + leading)
-            .ceil()
+        let natural_h = (ascender - descender + leading)
             .max(measured.height)
             .max(1.0);
-        let cell_w = measured.width.max(1.0);
+        let cell_h = (natural_h * LINE_HEIGHT).ceil().max(1.0);
+        // Cap runaway advances (non-mono fallbacks) so PTY cols track the pane.
+        let cell_w = measured.width.max(1.0).min((size * 0.85).max(1.0));
         self.ivars().cell_w.set(cell_w);
         self.ivars().cell_h.set(cell_h);
         self.ivars().ascender.set(ascender);
@@ -718,6 +898,9 @@ impl TermView {
     fn paint(&self) {
         use objc2_app_kit::NSStringDrawing;
         let ns = self.ns();
+        if let Some(ctx) = objc2_app_kit::NSGraphicsContext::currentContext() {
+            ctx.setShouldAntialias(true);
+        }
         let bg = self.ivars().bg.get();
         color_rgb(bg).setFill();
         objc2_app_kit::NSRectFill(ns.bounds());
@@ -729,18 +912,26 @@ impl TermView {
             return;
         };
         let screen = parser.screen();
-        let (rows, _) = screen.size();
+        let (rows, cols) = screen.size();
         let palette = Palette {
             fg: self.ivars().fg.get(),
             bg,
+            ansi: self.ivars().ansi.get(),
         };
-        let font = {
-            let (name, tenths) = self.ivars().font_key.borrow().clone();
-            let size = if tenths == 0 { 14.0 } else { tenths as f64 / 10.0 };
-            font_named(if name.is_empty() { "Menlo" } else { &name }, size)
+        let (font_name, tenths) = self.ivars().font_key.borrow().clone();
+        let size = if tenths == 0 { 14.0 } else { tenths as f64 / 10.0 };
+        let name = if font_name.is_empty() {
+            "Menlo"
+        } else {
+            font_name.as_str()
         };
-        let cell_w = self.ivars().cell_w.get();
-        let cell_h = self.ivars().cell_h.get();
+        let font = font_named(name, size);
+        let bold_font = bold_font_named(name, size);
+        let bounds = ns.bounds();
+        let inner_w = (bounds.size.width - PAD * 2.0).max(1.0);
+        let inner_h = (bounds.size.height - PAD * 2.0).max(1.0);
+        let (cell_w, cell_h) = stretch_cell_size(inner_w, inner_h, cols, rows);
+        let text_y_nudge = ((cell_h - self.ivars().ascender.get()).max(0.0) * 0.35).min(cell_h * 0.2);
         // Flipped NSView: drawAtPoint uses the top-left of the string's bounding box.
         for row in 0..rows {
             for span in row_spans(screen, row, palette) {
@@ -755,13 +946,26 @@ impl TermView {
                 }
                 if span.text.chars().any(|ch| ch != ' ') {
                     let text = objc2_foundation::NSString::from_str(&span.text);
-                    let attrs = text_attrs(&font, &color_rgb(span.fg));
+                    let face = if span.bold { &bold_font } else { &font };
+                    let attrs = text_attrs(face, &color_rgb(span.fg));
                     unsafe {
                         text.drawAtPoint_withAttributes(
-                            objc2_foundation::NSPoint::new(x, y),
+                            objc2_foundation::NSPoint::new(x, y + text_y_nudge),
                             Some(&attrs),
                         );
                     }
+                }
+                if span.underline {
+                    color_rgb(span.fg).setStroke();
+                    let path = objc2_app_kit::NSBezierPath::new();
+                    let y_line = y + cell_h - 1.5;
+                    path.moveToPoint(objc2_foundation::NSPoint::new(x, y_line));
+                    path.lineToPoint(objc2_foundation::NSPoint::new(
+                        x + span.cols as f64 * cell_w,
+                        y_line,
+                    ));
+                    path.setLineWidth(1.0);
+                    path.stroke();
                 }
             }
         }
@@ -780,7 +984,7 @@ impl TermView {
                     let attrs = text_attrs(&font, &color_rgb(bg));
                     unsafe {
                         text.drawAtPoint_withAttributes(
-                            objc2_foundation::NSPoint::new(x, y),
+                            objc2_foundation::NSPoint::new(x, y + text_y_nudge),
                             Some(&attrs),
                         );
                     }
@@ -919,26 +1123,74 @@ impl TermView {
 }
 
 #[cfg(target_os = "macos")]
-fn view_frame(
+fn titlebar_layout_inset(
+    content: &objc2_app_kit::NSView,
+    webview: &objc2_app_kit::NSView,
+) -> f64 {
+    // FullSizeContentView / safe-area: CSS y=0 sits below the webview's top while
+    // the NSView still fills the content view — common in windowed mode.
+    let safe = webview.safeAreaInsets().top.max(0.0);
+    let Some(window) = content.window() else {
+        return safe;
+    };
+    let layout = window.contentLayoutRect();
+    let wv_in_window = webview.convertRect_toView(webview.bounds(), None);
+    let wv_top = wv_in_window.origin.y + wv_in_window.size.height;
+    let layout_top = layout.origin.y + layout.size.height;
+    let from_layout = (wv_top - layout_top).clamp(0.0, wv_in_window.size.height);
+    from_layout.max(safe)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn view_frame(
     content: &objc2_app_kit::NSView,
     x: f64,
     y: f64,
     width: f64,
     height: f64,
+    viewport_height: f64,
 ) -> objc2_foundation::NSRect {
     // getBoundingClientRect is CSS top-left. Map into the content view using the
-    // webview's frame in that space (parent is not flipped).
-    let (origin_x, origin_y, view_h) = if let Some(webview) = find_webview(content) {
-        let frame = webview.frame();
-        (frame.origin.x, frame.origin.y, frame.size.height)
-    } else {
-        let bounds = content.bounds();
-        (0.0, 0.0, bounds.size.height)
-    };
-    let (_, local_y, _, _) = css_rect_to_view_local(view_h, false, x, y, width, height);
+    // webview's frame in that space (parent is not flipped), plus any windowed
+    // titlebar / viewport underlap so the grid doesn't sit on the HTML header.
+    let (origin_x, origin_y, view_h, layout_inset, flipped) =
+        if let Some(webview) = find_webview(content) {
+            let frame = webview.frame();
+            (
+                frame.origin.x,
+                frame.origin.y,
+                frame.size.height,
+                titlebar_layout_inset(content, &webview),
+                webview.isFlipped(),
+            )
+        } else {
+            let bounds = content.bounds();
+            (
+                0.0,
+                0.0,
+                bounds.size.height,
+                0.0,
+                content.isFlipped(),
+            )
+        };
+    let inset = css_top_inset(view_h, viewport_height, layout_inset);
+    let (lx, ly, lw, lh) = css_rect_to_view_local(view_h, flipped, x, y + inset, width, height);
+    if let Some(webview) = find_webview(content) {
+        // convertRect honors bounds.origin / transforms for position; keep the CSS
+        // width/height so a bad scale doesn't shrink the grid (half-width agent UI).
+        let local = objc2_foundation::NSRect::new(
+            objc2_foundation::NSPoint::new(lx, ly),
+            objc2_foundation::NSSize::new(lw, lh),
+        );
+        let mut frame = webview.convertRect_toView(local, Some(content));
+        frame.size.width = lw;
+        frame.size.height = lh;
+        return frame;
+    }
+    let _ = (origin_x, origin_y);
     objc2_foundation::NSRect::new(
-        objc2_foundation::NSPoint::new(origin_x + x, origin_y + local_y),
-        objc2_foundation::NSSize::new(width, height),
+        objc2_foundation::NSPoint::new(origin_x + lx, origin_y + ly),
+        objc2_foundation::NSSize::new(lw, lh),
     )
 }
 
@@ -947,6 +1199,21 @@ fn font_named(name: &str, size: f64) -> objc2::rc::Retained<objc2_app_kit::NSFon
     let ns_name = objc2_foundation::NSString::from_str(name);
     objc2_app_kit::NSFont::fontWithName_size(&ns_name, size)
         .unwrap_or_else(|| objc2_app_kit::NSFont::systemFontOfSize(size))
+}
+
+fn bold_font_named(name: &str, size: f64) -> objc2::rc::Retained<objc2_app_kit::NSFont> {
+    for candidate in [
+        format!("{name}-Bold"),
+        format!("{name}Bold"),
+        format!("{name} Bold"),
+        "Menlo-Bold".to_string(),
+    ] {
+        let ns_name = objc2_foundation::NSString::from_str(&candidate);
+        if let Some(font) = objc2_app_kit::NSFont::fontWithName_size(&ns_name, size) {
+            return font;
+        }
+    }
+    font_named(name, size)
 }
 
 #[cfg(target_os = "macos")]
@@ -998,6 +1265,30 @@ mod tests {
     }
 
     #[test]
+    fn stretch_cell_size_fills_the_pane() {
+        let (w, h) = stretch_cell_size(100.0, 48.0, 10, 3);
+        assert!((w - 10.0).abs() < f64::EPSILON);
+        assert!((h - 16.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn bold_indexed_color_uses_bright_pair() {
+        let mut parser = vt100::Parser::new(4, 20, 0);
+        parser.process(b"\x1b[1;31mHi");
+        let spans = row_spans(
+            parser.screen(),
+            0,
+            Palette {
+                fg: [255, 255, 255],
+                bg: [0, 0, 0],
+                ansi: DEFAULT_ANSI,
+            },
+        );
+        assert!(spans[0].bold);
+        assert_eq!(spans[0].fg, DEFAULT_ANSI[9]);
+    }
+
+    #[test]
     fn plain_text_lands_on_the_first_row() {
         let mut parser = vt100::Parser::new(4, 20, 0);
         parser.process(b"hello");
@@ -1007,6 +1298,7 @@ mod tests {
             Palette {
                 fg: [1, 1, 1],
                 bg: [0, 0, 0],
+                ansi: DEFAULT_ANSI,
             },
         );
         assert_eq!(spans[0].text.starts_with("hello"), true);
@@ -1023,10 +1315,36 @@ mod tests {
             Palette {
                 fg: [255, 255, 255],
                 bg: [0, 0, 0],
+                ansi: DEFAULT_ANSI,
             },
         );
         assert_eq!(spans[0].text.starts_with("Hi"), true);
         assert_eq!(spans[0].fg, [205, 49, 49]);
+    }
+
+    #[test]
+    fn ansi_palette_override_replaces_named_red() {
+        let mut ansi = DEFAULT_ANSI;
+        ansi[1] = [0xd2, 0x0f, 0x39];
+        let mut parser = vt100::Parser::new(4, 20, 0);
+        parser.process(b"\x1b[31mHi");
+        let spans = row_spans(
+            parser.screen(),
+            0,
+            Palette {
+                fg: [255, 255, 255],
+                bg: [0, 0, 0],
+                ansi,
+            },
+        );
+        assert_eq!(spans[0].fg, [0xd2, 0x0f, 0x39]);
+    }
+
+    #[test]
+    fn parse_ansi_palette_fills_from_hex() {
+        let parsed = parse_ansi_palette(&["#5c5f77".into(), "nope".into()]);
+        assert_eq!(parsed[0], [0x5c, 0x5f, 0x77]);
+        assert_eq!(parsed[1], DEFAULT_ANSI[1]);
     }
 
     #[test]
@@ -1074,6 +1392,26 @@ mod tests {
     fn css_rect_keeps_y_for_flipped_views() {
         let (x, y, w, h) = css_rect_to_view_local(800.0, true, 220.0, 60.0, 500.0, 700.0);
         assert_eq!((x, y, w, h), (220.0, 60.0, 500.0, 700.0));
+    }
+
+    #[test]
+    fn css_top_inset_uses_layout_then_viewport_gap() {
+        assert_eq!(css_top_inset(600.0, 572.0, 28.0), 28.0);
+        assert_eq!(css_top_inset(600.0, 572.0, 0.0), 28.0);
+        assert_eq!(css_top_inset(800.0, 800.0, 0.0), 0.0);
+        assert_eq!(css_top_inset(600.0, 0.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn compose_surface_frame_applies_windowed_top_inset() {
+        // Same CSS pane as a 600pt webview: without inset AppKit y=37; with 28pt
+        // titlebar underlap the native frame must sit 28pt lower (y=9).
+        let (_, y_raw, _, _) =
+            compose_surface_frame(0.0, 0.0, 600.0, false, 220.0, 50.0, 500.0, 513.0, 0.0);
+        let (_, y_inset, _, _) =
+            compose_surface_frame(0.0, 0.0, 600.0, false, 220.0, 50.0, 500.0, 513.0, 28.0);
+        assert_eq!(y_raw, 37.0);
+        assert_eq!(y_inset, 9.0);
     }
 
     #[test]

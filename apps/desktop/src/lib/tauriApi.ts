@@ -114,12 +114,18 @@ export type TerminalSurfaceBounds = {
   y: number;
   width: number;
   height: number;
+  /** `window.innerHeight` — pairs with native webview height for windowed inset. */
+  viewportHeight?: number;
   sessionId: string;
+  /** Working directory for Ghostty-owned shells. */
+  cwd?: string;
   fontFamily: string;
   fontSize: number;
   foreground: string;
   background: string;
   cursor: string;
+  /** 16 ANSI colors (normal + bright), same as xterm theme. */
+  ansi?: string[];
   clipboardAccess: string;
 };
 

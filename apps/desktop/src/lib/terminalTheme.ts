@@ -47,6 +47,30 @@ function contrastingCursor(theme: TerminalTheme): { cursor: string; cursorAccent
   return { cursor, cursorAccent };
 }
 
+/** 16 ANSI colors (normal + bright) for the native grid, matching `toXtermTheme`. */
+export function ansiPaletteHex(theme: TerminalTheme): string[] {
+  const t = toXtermTheme(theme);
+  const fallback = theme.foreground;
+  return [
+    t.black,
+    t.red,
+    t.green,
+    t.yellow,
+    t.blue,
+    t.magenta,
+    t.cyan,
+    t.white,
+    t.brightBlack,
+    t.brightRed,
+    t.brightGreen,
+    t.brightYellow,
+    t.brightBlue,
+    t.brightMagenta,
+    t.brightCyan,
+    t.brightWhite,
+  ].map((c) => c ?? fallback);
+}
+
 /** Full xterm theme including ANSI colors matched to the preset (or fg/bg/cursor only). */
 export function toXtermTheme(theme: TerminalTheme): ITheme {
   const { cursor, cursorAccent } = contrastingCursor(theme);

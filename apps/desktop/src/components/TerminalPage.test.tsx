@@ -454,6 +454,66 @@ describe("TerminalPage", () => {
     });
   });
 
+  it("unmounts web xterm once native owns the grid and keeps a measure pane when obscured", async () => {
+    const rect = {
+      x: 10,
+      y: 20,
+      width: 400,
+      height: 300,
+      top: 20,
+      left: 10,
+      bottom: 320,
+      right: 410,
+      toJSON() {
+        return this;
+      },
+    };
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(rect as DOMRect);
+    let boundsCalls = 0;
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "terminal_surface_set_bounds") {
+        boundsCalls += 1;
+        // Claim ownership on the first report; later hide calls return false.
+        return boundsCalls === 1;
+      }
+      if (cmd === "get_terminal_prefs") {
+        return {
+          workspaceCwd: null,
+          theme: {
+            preset: "paiku-soft",
+            fontFamily: "monospace",
+            fontSize: 14,
+            foreground: "#4c4f69",
+            background: "#eff1f5",
+            cursor: "#dc8a78",
+          },
+          clipboardAccess: "ask",
+          workbenchThemeId: "paiku-soft",
+          editorThemeId: "paiku-soft",
+        };
+      }
+      if (cmd === "terminal_list") return [];
+      if (cmd === "terminal_create") return { id: "s1", title: "Terminal 1", cwd: null };
+      return undefined;
+    });
+    const { rerender } = render(<TerminalPage visible />);
+    await screen.findByRole("tab", { name: "Terminal 1" });
+    await waitFor(() => {
+      expect(document.querySelector(".xtermPane.isNativeHost")).toBeTruthy();
+      expect(document.querySelector(".xtermPane .xterm")).toBeNull();
+    });
+    rerender(<TerminalPage visible chromeObscured />);
+    await waitFor(() => {
+      const hideCalls = invoke.mock.calls.filter(
+        ([cmd, args]) =>
+          cmd === "terminal_surface_set_bounds" && args?.bounds?.visible === false,
+      );
+      expect(hideCalls.length).toBeGreaterThan(0);
+    });
+    expect(document.querySelector(".xtermPane.isNativeHost")).toBeTruthy();
+    expect(document.querySelector(".xtermPane .xterm")).toBeNull();
+  });
+
   it("sets --term-* CSS vars on the terminal column only", async () => {
     render(<TerminalPage visible />);
     const page = await screen.findByRole("region", { name: "Terminal" });

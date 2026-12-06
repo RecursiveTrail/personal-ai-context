@@ -11,6 +11,12 @@ pub mod store;
 pub mod sync;
 pub mod terminal;
 pub mod terminal_surface;
+#[cfg(ghostty_kit)]
+pub mod ghostty_sys;
+#[cfg(ghostty_kit)]
+pub mod ghostty_ffi;
+#[cfg(ghostty_kit)]
+pub mod ghostty_surface;
 pub mod restart_state;
 pub mod terminal_prefs;
 pub mod updater;
@@ -563,9 +569,14 @@ async fn terminal_create(
 #[tauri::command]
 async fn terminal_write(
     sessions: State<'_, Arc<TerminalSessions>>,
+    surface: State<'_, Arc<SurfaceHub>>,
     id: String,
     data: String,
 ) -> Result<(), String> {
+    // Ghostty owns the visible shell — inject there so agents/paste land on-screen.
+    if surface.inject_text(&id, &data) {
+        return Ok(());
+    }
     sessions.write(&id, &data)
 }
 

@@ -1,0 +1,646 @@
+//! GhosttyKit Metal terminal host over the WKWebView pane (macOS).
+//!
+//! Ghostty owns the child shell and GPU grid. Paiku owns framing, tab
+//! switching (one surface per session), theme font size, overlay hide,
+//! and injecting text (paste / agent write) into the focused surface.
+
+use crate::ghostty_ffi;
+use crate::ghostty_sys;
+use crate::terminal_surface::{parse_hex, view_frame, SurfaceBounds};
+use dispatch2::DispatchQueue;
+use objc2::rc::Retained;
+use objc2::{AnyThread, DefinedClass, MainThreadOnly};
+use objc2_app_kit::{NSEventModifierFlags, NSTrackingArea, NSTrackingAreaOptions};
+use parking_lot::Mutex;
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::ffi::{c_void, CString};
+use std::ptr;
+use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::Once;
+use tauri::WebviewWindow;
+
+static INIT: Once = Once::new();
+static GHOSTTY_APP: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static INIT_ERROR: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+struct HostIvars {
+    surface: Cell<*mut c_void>,
+}
+
+objc2::define_class!(
+    #[unsafe(super(objc2_app_kit::NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = HostIvars]
+    struct GhosttyHostView;
+
+    impl GhosttyHostView {
+        #[unsafe(method(isOpaque))]
+        fn is_opaque(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &objc2_app_kit::NSEvent) {
+            self.focus_and_mouse(event, true);
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &objc2_app_kit::NSEvent) {
+            self.focus_and_mouse(event, false);
+        }
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, event: &objc2_app_kit::NSEvent) {
+            self.send_mouse_button(
+                event,
+                ghostty_sys::ghostty_input_mouse_state_e_GHOSTTY_MOUSE_PRESS,
+                ghostty_sys::ghostty_input_mouse_button_e_GHOSTTY_MOUSE_RIGHT,
+            );
+        }
+
+        #[unsafe(method(rightMouseUp:))]
+        fn right_mouse_up(&self, event: &objc2_app_kit::NSEvent) {
+            self.send_mouse_button(
+                event,
+                ghostty_sys::ghostty_input_mouse_state_e_GHOSTTY_MOUSE_RELEASE,
+                ghostty_sys::ghostty_input_mouse_button_e_GHOSTTY_MOUSE_RIGHT,
+            );
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &objc2_app_kit::NSEvent) {
+            self.send_mouse_pos(event);
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &objc2_app_kit::NSEvent) {
+            self.send_mouse_pos(event);
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &objc2_app_kit::NSEvent) {
+            let surface = self.ivars().surface.get();
+            if surface.is_null() {
+                return;
+            }
+            // Ghostty packs precision in bit 0 of scroll mods, then input mods.
+            let mut scroll_mods = ghostty_mods(event.modifierFlags()) as i32;
+            if event.hasPreciseScrollingDeltas() {
+                scroll_mods |= 1;
+            }
+            unsafe {
+                ghostty_sys::ghostty_surface_mouse_scroll(
+                    surface,
+                    event.scrollingDeltaX(),
+                    event.scrollingDeltaY(),
+                    scroll_mods,
+                );
+            }
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &objc2_app_kit::NSEvent) {
+            self.send_key(event, ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS);
+        }
+
+        #[unsafe(method(keyUp:))]
+        fn key_up(&self, event: &objc2_app_kit::NSEvent) {
+            self.send_key(
+                event,
+                ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_RELEASE,
+            );
+        }
+
+        #[unsafe(method(flagsChanged:))]
+        fn flags_changed(&self, event: &objc2_app_kit::NSEvent) {
+            self.send_key(event, ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS);
+        }
+    }
+);
+
+impl GhosttyHostView {
+    fn ns(&self) -> &objc2_app_kit::NSView {
+        unsafe { &*(self as *const Self as *const objc2_app_kit::NSView) }
+    }
+
+    fn create(mtm: objc2::MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(HostIvars {
+            surface: Cell::new(ptr::null_mut()),
+        });
+        let frame = objc2_foundation::NSRect::new(
+            objc2_foundation::NSPoint::new(0.0, 0.0),
+            objc2_foundation::NSSize::new(0.0, 0.0),
+        );
+        let view: Retained<Self> =
+            unsafe { objc2::msg_send![super(this), initWithFrame: frame] };
+        unsafe {
+            let opts = NSTrackingAreaOptions::MouseMoved
+                | NSTrackingAreaOptions::ActiveInKeyWindow
+                | NSTrackingAreaOptions::InVisibleRect
+                | NSTrackingAreaOptions::EnabledDuringMouseDrag;
+            let area = NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                objc2_foundation::NSRect::new(
+                    objc2_foundation::NSPoint::new(0.0, 0.0),
+                    objc2_foundation::NSSize::new(0.0, 0.0),
+                ),
+                opts,
+                Some(view.ns()),
+                None,
+            );
+            view.ns().addTrackingArea(&area);
+        }
+        view
+    }
+
+    fn focus_and_mouse(&self, event: &objc2_app_kit::NSEvent, press: bool) {
+        if let Some(window) = self.ns().window() {
+            let responder =
+                unsafe { &*(self as *const Self as *const objc2_app_kit::NSResponder) };
+            let _ = window.makeFirstResponder(Some(responder));
+        }
+        let surface = self.ivars().surface.get();
+        if !surface.is_null() {
+            unsafe {
+                ghostty_ffi::surface_set_focus(surface, true);
+            }
+        }
+        let state = if press {
+            ghostty_sys::ghostty_input_mouse_state_e_GHOSTTY_MOUSE_PRESS
+        } else {
+            ghostty_sys::ghostty_input_mouse_state_e_GHOSTTY_MOUSE_RELEASE
+        };
+        self.send_mouse_button(
+            event,
+            state,
+            ghostty_sys::ghostty_input_mouse_button_e_GHOSTTY_MOUSE_LEFT,
+        );
+        self.send_mouse_pos(event);
+    }
+
+    fn send_mouse_button(
+        &self,
+        event: &objc2_app_kit::NSEvent,
+        state: ghostty_sys::ghostty_input_mouse_state_e,
+        button: ghostty_sys::ghostty_input_mouse_button_e,
+    ) {
+        let surface = self.ivars().surface.get();
+        if surface.is_null() {
+            return;
+        }
+        let mods = ghostty_mods(event.modifierFlags());
+        unsafe {
+            ghostty_sys::ghostty_surface_mouse_button(surface, state, button, mods);
+        }
+    }
+
+    fn send_mouse_pos(&self, event: &objc2_app_kit::NSEvent) {
+        let surface = self.ivars().surface.get();
+        if surface.is_null() {
+            return;
+        }
+        let win_pt = event.locationInWindow();
+        let local = self.ns().convertPoint_fromView(win_pt, None);
+        let mods = ghostty_mods(event.modifierFlags());
+        unsafe {
+            ghostty_sys::ghostty_surface_mouse_pos(surface, local.x, local.y, mods);
+        }
+    }
+
+    fn send_key(&self, event: &objc2_app_kit::NSEvent, action: ghostty_sys::ghostty_input_action_e) {
+        let surface = self.ivars().surface.get();
+        if surface.is_null() {
+            return;
+        }
+        let mods = ghostty_mods(event.modifierFlags());
+        let consumed = ghostty_mods(
+            event.modifierFlags()
+                - (NSEventModifierFlags::Control | NSEventModifierFlags::Command),
+        );
+        let chars = event.characters().map(|s| s.to_string()).unwrap_or_default();
+        let unshifted = event
+            .charactersByApplyingModifiers(NSEventModifierFlags::empty())
+            .and_then(|s| s.to_string().chars().next())
+            .map(|c| c as u32)
+            .unwrap_or(0);
+
+        // Skip private-use function-key characters; Ghostty encodes those via keycode.
+        let text_owned = if chars.len() == 1 {
+            let c = chars.chars().next().unwrap() as u32;
+            if c < 0x20 || (0xF700..=0xF8FF).contains(&c) {
+                None
+            } else {
+                CString::new(chars).ok()
+            }
+        } else if chars.is_empty() {
+            None
+        } else {
+            CString::new(chars).ok()
+        };
+
+        let mut key = ghostty_sys::ghostty_input_key_s {
+            action,
+            mods,
+            consumed_mods: consumed,
+            keycode: u32::from(event.keyCode()),
+            text: ptr::null(),
+            unshifted_codepoint: unshifted,
+            composing: false,
+        };
+        if let Some(ref c) = text_owned {
+            key.text = c.as_ptr();
+        }
+        unsafe {
+            let _ = ghostty_sys::ghostty_surface_key(surface, key);
+        }
+    }
+}
+
+fn ghostty_mods(flags: NSEventModifierFlags) -> ghostty_sys::ghostty_input_mods_e {
+    let mut mods: u32 = ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_NONE;
+    if flags.contains(NSEventModifierFlags::Shift) {
+        mods |= ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_SHIFT;
+    }
+    if flags.contains(NSEventModifierFlags::Control) {
+        mods |= ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_CTRL;
+    }
+    if flags.contains(NSEventModifierFlags::Option) {
+        mods |= ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_ALT;
+    }
+    if flags.contains(NSEventModifierFlags::Command) {
+        mods |= ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_SUPER;
+    }
+    if flags.contains(NSEventModifierFlags::CapsLock) {
+        mods |= ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_CAPS;
+    }
+    mods
+}
+
+fn scheme_for_background(hex: &str) -> ghostty_sys::ghostty_color_scheme_e {
+    match parse_hex(hex) {
+        Some([r, g, b]) => {
+            // Relative luminance — light backgrounds get the light scheme.
+            let y = 0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b);
+            if y >= 140.0 {
+                ghostty_sys::ghostty_color_scheme_e_GHOSTTY_COLOR_SCHEME_LIGHT
+            } else {
+                ghostty_sys::ghostty_color_scheme_e_GHOSTTY_COLOR_SCHEME_DARK
+            }
+        }
+        None => ghostty_sys::ghostty_color_scheme_e_GHOSTTY_COLOR_SCHEME_DARK,
+    }
+}
+
+unsafe extern "C" fn wakeup_cb(_userdata: *mut c_void) {
+    DispatchQueue::main().exec_async(|| {
+        let app = GHOSTTY_APP.load(Ordering::Acquire);
+        if !app.is_null() {
+            unsafe { ghostty_ffi::app_tick(app) };
+        }
+    });
+}
+
+unsafe extern "C" fn action_cb(
+    _app: ghostty_sys::ghostty_app_t,
+    _target: ghostty_sys::ghostty_target_s,
+    _action: ghostty_sys::ghostty_action_s,
+) -> bool {
+    false
+}
+
+unsafe extern "C" fn read_clipboard_cb(
+    _userdata: *mut c_void,
+    _loc: ghostty_sys::ghostty_clipboard_e,
+    _state: *mut c_void,
+) -> bool {
+    false
+}
+
+unsafe extern "C" fn confirm_read_clipboard_cb(
+    _userdata: *mut c_void,
+    _str: *const std::os::raw::c_char,
+    _state: *mut c_void,
+    _request: ghostty_sys::ghostty_clipboard_request_e,
+) {
+}
+
+unsafe extern "C" fn write_clipboard_cb(
+    _userdata: *mut c_void,
+    _loc: ghostty_sys::ghostty_clipboard_e,
+    _content: *const ghostty_sys::ghostty_clipboard_content_s,
+    _len: usize,
+    _confirm: bool,
+) {
+}
+
+unsafe extern "C" fn close_surface_cb(_userdata: *mut c_void, _process_alive: bool) {}
+
+fn ensure_ghostty_app() -> Result<ghostty_sys::ghostty_app_t, String> {
+    INIT.call_once(|| match bootstrap_app() {
+        Ok(app) => GHOSTTY_APP.store(app, Ordering::Release),
+        Err(e) => {
+            INIT_ERROR.store(Box::into_raw(Box::new(e)) as *mut c_void, Ordering::Release);
+        }
+    });
+    let err = INIT_ERROR.load(Ordering::Acquire);
+    if !err.is_null() {
+        return Err(unsafe { &*(err as *const String) }.clone());
+    }
+    let app = GHOSTTY_APP.load(Ordering::Acquire);
+    if app.is_null() {
+        Err("ghostty app unavailable".into())
+    } else {
+        Ok(app)
+    }
+}
+
+fn bootstrap_app() -> Result<ghostty_sys::ghostty_app_t, String> {
+    ghostty_ffi::init()?;
+    unsafe {
+        let cfg = ghostty_ffi::config_new();
+        if cfg.is_null() {
+            return Err("ghostty_config_new failed".into());
+        }
+        ghostty_sys::ghostty_config_load_default_files(cfg);
+        ghostty_ffi::config_finalize(cfg);
+        let runtime = ghostty_sys::ghostty_runtime_config_s {
+            userdata: ptr::null_mut(),
+            supports_selection_clipboard: true,
+            wakeup_cb: Some(wakeup_cb),
+            action_cb: Some(action_cb),
+            read_clipboard_cb: Some(read_clipboard_cb),
+            confirm_read_clipboard_cb: Some(confirm_read_clipboard_cb),
+            write_clipboard_cb: Some(write_clipboard_cb),
+            close_surface_cb: Some(close_surface_cb),
+        };
+        let app = ghostty_ffi::app_new(&runtime, cfg);
+        if app.is_null() {
+            ghostty_ffi::config_free(cfg);
+            return Err("ghostty_app_new failed".into());
+        }
+        // Config must outlive the app; leak intentionally for process lifetime.
+        let _leak_cfg = cfg;
+        Ok(app)
+    }
+}
+
+fn find_webview(content: &objc2_app_kit::NSView) -> Option<Retained<objc2_app_kit::NSView>> {
+    let subs = content.subviews();
+    for i in 0..subs.count() {
+        let view = subs.objectAtIndex(i);
+        if view.class().name().to_string_lossy().contains("WebView") {
+            return Some(view);
+        }
+    }
+    None
+}
+
+fn attach_above_webview(content: &objc2_app_kit::NSView, host: &GhosttyHostView) {
+    let as_view = host.ns();
+    if let Some(webview) = find_webview(content) {
+        content.addSubview_positioned_relativeTo(
+            as_view,
+            objc2_app_kit::NSWindowOrderingMode::Above,
+            Some(&webview),
+        );
+    } else {
+        content.addSubview(as_view);
+    }
+}
+
+struct HostSlot {
+    ptr: *mut c_void,
+}
+
+// Safety: host NSViews are only touched on the AppKit main thread via apply/remove/inject.
+unsafe impl Send for HostSlot {}
+
+/// Per-session Ghostty surfaces framed over the terminal pane.
+pub struct GhosttyOverlay {
+    hosts: Mutex<HashMap<String, HostSlot>>,
+}
+
+impl GhosttyOverlay {
+    pub fn new() -> Self {
+        Self {
+            hosts: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn remove(&self, session_id: &str) {
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return;
+        };
+        let _ = mtm;
+        let Some(slot) = self.hosts.lock().remove(session_id) else {
+            return;
+        };
+        let host = unsafe { &*(slot.ptr as *const GhosttyHostView) };
+        let surface = host.ivars().surface.get();
+        if !surface.is_null() {
+            host.ivars().surface.set(ptr::null_mut());
+            unsafe {
+                ghostty_ffi::surface_free(surface);
+            }
+        }
+        host.ns().removeFromSuperview();
+    }
+
+    /// Inject UTF-8 into a surface (paste / agent write). Returns false if missing.
+    pub fn inject_text(&self, session_id: &str, text: &str) -> bool {
+        if text.is_empty() {
+            return true;
+        }
+        let hosts = self.hosts.lock();
+        let Some(slot) = hosts.get(session_id) else {
+            return false;
+        };
+        let host = unsafe { &*(slot.ptr as *const GhosttyHostView) };
+        let surface = host.ivars().surface.get();
+        if surface.is_null() {
+            return false;
+        }
+        let cleaned = text.replace('\0', "");
+        let Ok(c) = CString::new(cleaned.as_str()) else {
+            return false;
+        };
+        unsafe {
+            ghostty_sys::ghostty_surface_text(surface, c.as_ptr(), cleaned.len());
+        }
+        true
+    }
+
+    pub fn apply(&self, window: &WebviewWindow, bounds: &SurfaceBounds) -> Result<(), String> {
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return Err("Ghostty surface requires main thread".into());
+        };
+        let content_ptr = window
+            .ns_view()
+            .map_err(|e| format!("ns_view: {e}"))?;
+        if content_ptr.is_null() {
+            return Err("null content view".into());
+        }
+        let content = unsafe { &*(content_ptr as *const objc2_app_kit::NSView) };
+        let app = ensure_ghostty_app()?;
+        let show = bounds.visible && bounds.width > 1.0 && bounds.height > 1.0;
+        let session = bounds.session_id.clone();
+
+        // Hide every host first; reveal the active session below.
+        {
+            let hosts = self.hosts.lock();
+            for slot in hosts.values() {
+                let host = unsafe { &*(slot.ptr as *const GhosttyHostView) };
+                host.ns().setHidden(true);
+                let surface = host.ivars().surface.get();
+                if !surface.is_null() {
+                    unsafe {
+                        ghostty_ffi::surface_set_occlusion(surface, true);
+                        ghostty_ffi::surface_set_focus(surface, false);
+                    }
+                }
+            }
+        }
+
+        if !show || session.is_empty() {
+            return Ok(());
+        }
+
+        let need_create = !self.hosts.lock().contains_key(&session);
+        if need_create {
+            let host = GhosttyHostView::create(mtm);
+            attach_above_webview(content, &host);
+            let nsview_ptr = Retained::as_ptr(&host) as *mut c_void;
+            let font_size = if bounds.font_size > 0.0 {
+                bounds.font_size as f32
+            } else {
+                0.0
+            };
+
+            // Agent-friendly env + cwd for the Ghostty-owned shell.
+            let cwd_c = if bounds.cwd.is_empty() {
+                None
+            } else {
+                CString::new(bounds.cwd.as_str()).ok()
+            };
+            let term_k = CString::new("TERM").unwrap();
+            let term_v = CString::new("xterm-256color").unwrap();
+            let color_k = CString::new("COLORTERM").unwrap();
+            let color_v = CString::new("truecolor").unwrap();
+            let mut env = [
+                ghostty_sys::ghostty_env_var_s {
+                    key: term_k.as_ptr(),
+                    value: term_v.as_ptr(),
+                },
+                ghostty_sys::ghostty_env_var_s {
+                    key: color_k.as_ptr(),
+                    value: color_v.as_ptr(),
+                },
+            ];
+
+            unsafe {
+                let mut surface_cfg = ghostty_ffi::surface_config_new();
+                surface_cfg.platform_tag = ghostty_sys::ghostty_platform_e_GHOSTTY_PLATFORM_MACOS;
+                surface_cfg.platform = ghostty_sys::ghostty_platform_u {
+                    macos: ghostty_sys::ghostty_platform_macos_s {
+                        nsview: nsview_ptr,
+                    },
+                };
+                surface_cfg.userdata = nsview_ptr;
+                surface_cfg.scale_factor = content
+                    .window()
+                    .map(|w| w.backingScaleFactor())
+                    .unwrap_or(2.0);
+                surface_cfg.font_size = font_size;
+                surface_cfg.working_directory = cwd_c
+                    .as_ref()
+                    .map(|c| c.as_ptr())
+                    .unwrap_or(ptr::null());
+                surface_cfg.command = ptr::null();
+                surface_cfg.env_vars = env.as_mut_ptr();
+                surface_cfg.env_var_count = env.len();
+                surface_cfg.initial_input = ptr::null();
+                surface_cfg.wait_after_command = false;
+                surface_cfg.context =
+                    ghostty_sys::ghostty_surface_context_e_GHOSTTY_SURFACE_CONTEXT_WINDOW;
+                let surface = ghostty_ffi::surface_new(app, &surface_cfg);
+                if surface.is_null() {
+                    return Err("ghostty_surface_new failed".into());
+                }
+                host.ivars().surface.set(surface);
+                ghostty_sys::ghostty_surface_set_color_scheme(
+                    surface,
+                    scheme_for_background(&bounds.background),
+                );
+            }
+            // Keep CStrings alive through surface_new.
+            drop((cwd_c, term_k, term_v, color_k, color_v));
+
+            self.hosts.lock().insert(
+                session.clone(),
+                HostSlot {
+                    ptr: Retained::as_ptr(&host) as *mut c_void,
+                },
+            );
+            std::mem::forget(host);
+        }
+
+        let hosts = self.hosts.lock();
+        let Some(slot) = hosts.get(&session) else {
+            return Err("host missing after create".into());
+        };
+        let host = unsafe { &*(slot.ptr as *const GhosttyHostView) };
+        let as_view = host.ns();
+
+        let frame = view_frame(
+            content,
+            bounds.x,
+            bounds.y,
+            bounds.width,
+            bounds.height,
+            bounds.viewport_height,
+        );
+        as_view.setFrame(frame);
+        as_view.setHidden(false);
+
+        let surface = host.ivars().surface.get();
+        if !surface.is_null() {
+            let scale = content
+                .window()
+                .map(|w| w.backingScaleFactor())
+                .unwrap_or(2.0);
+            // Ghostty wants framebuffer pixels (backing), not points.
+            let w_px = (frame.size.width * scale).max(1.0) as u32;
+            let h_px = (frame.size.height * scale).max(1.0) as u32;
+            unsafe {
+                ghostty_ffi::surface_set_content_scale(surface, scale, scale);
+                ghostty_ffi::surface_set_size(surface, w_px, h_px);
+                ghostty_sys::ghostty_surface_set_color_scheme(
+                    surface,
+                    scheme_for_background(&bounds.background),
+                );
+                ghostty_ffi::surface_set_occlusion(surface, false);
+                ghostty_ffi::surface_set_focus(surface, true);
+                ghostty_ffi::surface_refresh(surface);
+            }
+            // Claim keyboard focus when the pane is shown.
+            if let Some(window) = as_view.window() {
+                let responder =
+                    unsafe { &*(host as *const GhosttyHostView as *const objc2_app_kit::NSResponder) };
+                let _ = window.makeFirstResponder(Some(responder));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Default for GhosttyOverlay {
+    fn default() -> Self {
+        Self::new()
+    }
+}

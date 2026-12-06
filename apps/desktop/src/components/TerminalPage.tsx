@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useRef,
@@ -16,16 +18,21 @@ import {
 import { FilePreview } from "./FilePreview";
 import { FileTree } from "./FileTree";
 import { PaneSplitter } from "./PaneSplitter";
-import { XtermPane } from "./XtermPane";
 import { ThemePreferences } from "./ThemePreferences";
+
+/** Web xterm is a fallback only (non-macOS / native probe miss) — keep it out of the macOS path. */
+const XtermPane = lazy(async () => {
+  const mod = await import("./XtermPane");
+  return { default: mod.XtermPane };
+});
 import { chromeCssVars, chromeTokens } from "../lib/terminalChrome";
+import { ansiPaletteHex, DEFAULT_THEME } from "../lib/terminalTheme";
 import {
   DEFAULT_THEME_PRESET_ID,
   editorCssVars,
   getThemePreset,
   workbenchCssVars,
 } from "../lib/themePresets";
-import { DEFAULT_THEME } from "../lib/terminalTheme";
 import {
   clipboardAccessOf,
   getTerminalPrefs,
@@ -97,7 +104,8 @@ export function TerminalPage({
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [treeWidth, setTreeWidth] = useState(DEFAULT_TREE_WIDTH);
   const [previewWidth, setPreviewWidth] = useState(DEFAULT_PREVIEW_WIDTH);
-  const [nativeGrid, setNativeGrid] = useState(false);
+  /** null = probing with a measure pane; true = macOS native; false = web xterm fallback. */
+  const [nativeGrid, setNativeGrid] = useState<boolean | null>(null);
   const [askPaste, setAskPaste] = useState(false);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const panesRef = useRef<HTMLDivElement | null>(null);
@@ -129,18 +137,24 @@ export function TerminalPage({
 
   useEffect(() => {
     const theme = prefsRef.current?.theme ?? DEFAULT_THEME;
+    const ansi = ansiPaletteHex(theme);
+    const activeCwd =
+      tabsRef.current.find((t) => t.id === activeId)?.cwd ?? "";
     const hiddenBounds = {
       visible: false,
       x: 0,
       y: 0,
       width: 0,
       height: 0,
+      viewportHeight: window.innerHeight,
       sessionId: "",
+      cwd: activeCwd || "",
       fontFamily: theme.fontFamily,
       fontSize: theme.fontSize,
       foreground: theme.foreground,
       background: theme.background,
       cursor: theme.cursor,
+      ansi,
       clipboardAccess: clipboardAccessOf(prefsRef.current?.clipboardAccess),
     };
     const report = () => {
@@ -149,8 +163,18 @@ export function TerminalPage({
         askPaste ||
         prefsOpen ||
         document.querySelector(".modalBackdrop") != null;
-      const el = panesRef.current?.querySelector(".xtermPane.isActive");
-      const rect = el?.getBoundingClientRect();
+      // Prefer the panes box itself — empty abspos hosts can under-report width in WKWebView,
+      // which shrinks PTY cols and leaves Cursor/Grok agent UI in a half-width scroll column.
+      const panes = panesRef.current;
+      const host = panes?.querySelector(".xtermPane.isActive");
+      const paneRect = panes?.getBoundingClientRect();
+      const hostRect = host?.getBoundingClientRect();
+      const rect =
+        paneRect && paneRect.width > 1 && paneRect.height > 1
+          ? paneRect
+          : hostRect && hostRect.width > 1 && hostRect.height > 1
+            ? hostRect
+            : null;
       const show =
         visible &&
         !!activeId &&
@@ -158,6 +182,8 @@ export function TerminalPage({
         !!rect &&
         rect.width > 1 &&
         rect.height > 1;
+      const cwd =
+        tabsRef.current.find((t) => t.id === activeId)?.cwd ?? "";
       void setTerminalSurface(
         show
           ? {
@@ -166,21 +192,25 @@ export function TerminalPage({
               y: rect.y,
               width: rect.width,
               height: rect.height,
+              viewportHeight: window.innerHeight,
               sessionId: activeId,
+              cwd: cwd || "",
               fontFamily: theme.fontFamily,
               fontSize: theme.fontSize,
               foreground: theme.foreground,
               background: theme.background,
               cursor: theme.cursor,
+              ansi,
               clipboardAccess: clipboardAccessOf(prefsRef.current?.clipboardAccess),
             }
           : { ...hiddenBounds, sessionId: activeId ?? "" },
       ).then(
         (owns) => {
-          setNativeGrid((prev) => (prev === owns ? prev : owns));
+          // Sticky once native: never remount xterm for overlay hide/show.
+          setNativeGrid((prev) => (prev === true ? true : owns));
         },
         () => {
-          /* The page still works when the native grid is unavailable. */
+          setNativeGrid((prev) => (prev === true ? true : false));
         },
       );
     };
@@ -239,6 +269,7 @@ export function TerminalPage({
     previewPath,
     prefs?.theme,
     prefs?.clipboardAccess,
+    nativeGrid,
   ]);
 
   const emitSnapshot = useCallback(() => {
@@ -645,17 +676,46 @@ export function TerminalPage({
             {activeId ? (
               <div className="terminalBody">
                 <div className="terminalPanes" ref={panesRef}>
-                  {tabs.map((t) => (
-                    <XtermPane
-                      key={t.id}
-                      sessionId={t.id}
-                      active={t.id === activeId}
-                      theme={prefs?.theme ?? DEFAULT_THEME}
-                      clipboardAccess={clipboardAccessOf(prefs?.clipboardAccess)}
-                      onAllowClipboardApp={() => patchPrefs({ clipboardAccess: "allow" })}
-                      ptyResize={!nativeGrid}
-                    />
-                  ))}
+                  {tabs.map((t) =>
+                    nativeGrid === false ? (
+                      <Suspense
+                        key={t.id}
+                        fallback={
+                          <div
+                            className={["xtermPane", t.id === activeId ? "isActive" : ""]
+                              .filter(Boolean)
+                              .join(" ")}
+                            hidden={t.id !== activeId}
+                            data-testid="terminal-pane"
+                            data-session={t.id}
+                          />
+                        }
+                      >
+                        <XtermPane
+                          sessionId={t.id}
+                          active={t.id === activeId}
+                          theme={prefs?.theme ?? DEFAULT_THEME}
+                          clipboardAccess={clipboardAccessOf(prefs?.clipboardAccess)}
+                          onAllowClipboardApp={() => patchPrefs({ clipboardAccess: "allow" })}
+                        />
+                      </Suspense>
+                    ) : (
+                      // Probe + native measure host — no @xterm on the macOS path.
+                      <div
+                        key={t.id}
+                        className={[
+                          "xtermPane",
+                          "isNativeHost",
+                          t.id === activeId ? "isActive" : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" ")}
+                        hidden={t.id !== activeId}
+                        data-testid="terminal-pane"
+                        data-session={t.id}
+                      />
+                    ),
+                  )}
                   {askPaste ? (
                     <div
                       className="clipboardPrompt"

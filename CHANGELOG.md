@@ -4,6 +4,17 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-06
+
+### Added
+
+- macOS Terminal uses GhosttyKit (libghostty) Metal rendering as the primary grid: per-tab surfaces, retina sizing, keyboard/mouse/scroll, theme light/dark scheme, modal hide, and agent-friendly `TERM`/`COLORTERM` plus working-directory on shell spawn.
+- Paste and `terminal_write` inject into the visible Ghostty surface so agents land on the same shell the user sees.
+
+### Changed
+
+- Paiku desktop version bumped to 0.3.0 for the Ghostty terminal cut.
+
 ## [0.2.9] - 2026-12-06
 
 ### Fixed

@@ -315,7 +315,10 @@ fn build_command(cwd: &Path) -> CommandBuilder {
     let mut cmd = CommandBuilder::new("powershell.exe");
     cmd.cwd(cwd);
     #[cfg(not(windows))]
-    cmd.env("TERM", "xterm-256color");
+    {
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+    }
     ensure_utf8_lang(&mut cmd);
     cmd
 }
@@ -542,6 +545,11 @@ mod tests {
         assert_eq!(
             cmd.get_env("TERM").and_then(|v| v.to_str()),
             Some("xterm-256color")
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            cmd.get_env("COLORTERM").and_then(|v| v.to_str()),
+            Some("truecolor")
         );
         let lang = cmd.get_env("LANG").and_then(|v| v.to_str()).unwrap_or("");
         assert!(lang.to_uppercase().contains("UTF"), "LANG={lang}");

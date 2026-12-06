@@ -21,8 +21,6 @@ type Props = {
   /** Defaults to allow so a pane still pastes when prefs have not loaded. */
   clipboardAccess?: ClipboardAccess;
   onAllowClipboardApp?: () => void;
-  /** When false, the native grid owns PTY resize and this pane only mirrors output. */
-  ptyResize?: boolean;
 };
 
 type ContextMenuState = { x: number; y: number; hasSelection: boolean } | null;
@@ -61,7 +59,6 @@ export function XtermPane({
   theme,
   clipboardAccess = "allow",
   onAllowClipboardApp,
-  ptyResize = true,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -75,8 +72,6 @@ export function XtermPane({
   accessRef.current = clipboardAccess;
   const onAllowRef = useRef(onAllowClipboardApp);
   onAllowRef.current = onAllowClipboardApp;
-  const ptyResizeRef = useRef(ptyResize);
-  ptyResizeRef.current = ptyResize;
   const pendingRef = useRef<((choice: ClipboardChoice) => void) | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(null);
   const [prompt, setPrompt] = useState<PromptKind | null>(null);
@@ -203,7 +198,7 @@ export function XtermPane({
       }
       unlisten = u;
       listenReadyRef.current = true;
-      if (ptyResizeRef.current) void terminalResize(sessionId, term.cols, term.rows);
+      void terminalResize(sessionId, term.cols, term.rows);
     });
     termRef.current = term;
     fitRef.current = fit;
@@ -235,7 +230,7 @@ export function XtermPane({
     } catch {
       /* hidden */
     }
-    if (listenReadyRef.current && ptyResizeRef.current) {
+    if (listenReadyRef.current) {
       void terminalResize(sessionId, term.cols, term.rows);
     }
   }, [theme, sessionId]);
@@ -250,10 +245,10 @@ export function XtermPane({
     } catch {
       /* hidden */
     }
-    if (listenReadyRef.current && ptyResizeRef.current) {
+    if (listenReadyRef.current) {
       void terminalResize(sessionId, term.cols, term.rows);
     }
-    if (ptyResizeRef.current) term.focus();
+    term.focus();
   }, [active, sessionId]);
 
   useEffect(() => {
@@ -266,7 +261,7 @@ export function XtermPane({
       } catch {
         return;
       }
-      if (listenReadyRef.current && ptyResizeRef.current) {
+      if (listenReadyRef.current) {
         void terminalResize(sessionId, termRef.current.cols, termRef.current.rows);
       }
     };
@@ -318,23 +313,15 @@ export function XtermPane({
     });
   };
 
-  const nativeHost = !ptyResize;
-
   return (
     <div
       ref={containerRef}
-      className={[
-        "xtermPane",
-        active ? "isActive" : "",
-        nativeHost ? "isNativeHost" : "",
-      ]
-        .filter(Boolean)
-        .join(" ")}
+      className={["xtermPane", active ? "isActive" : ""].filter(Boolean).join(" ")}
       data-testid="terminal-pane"
       data-session={sessionId}
       hidden={!active}
       onPointerDown={() => {
-        if (ptyResize) termRef.current?.focus();
+        termRef.current?.focus();
       }}
       onClick={() => {
         closeContextMenu();
