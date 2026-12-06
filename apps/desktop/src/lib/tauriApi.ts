@@ -55,6 +55,32 @@ export const upsertSkill = (input: SkillInput) => invoke<Skill>("upsert_skill", 
 
 export const deleteSkill = (idOrPath: string) => invoke<boolean>("delete_skill", { idOrPath });
 
+export type SkillLink = {
+  path: string;
+  ok: boolean;
+};
+
+export const linkSkill = (skillId: string, targetDir: string) =>
+  invoke<SkillLink>("link_skill", { skillId, targetDir });
+
+export const unlinkSkill = (skillId: string, linkPath: string) =>
+  invoke<boolean>("unlink_skill", { skillId, linkPath });
+
+export const listSkillLinks = (skillId: string) =>
+  invoke<SkillLink[]>("list_skill_links", { skillId });
+
+export const openPackFolder = () => invoke<void>("open_pack_folder");
+
+export const pickPackFolder = () => invoke<Status | null>("pick_pack_folder");
+
+export const pickLinkFolder = () => invoke<string | null>("pick_link_folder");
+
+export type Status = {
+  packPath: string;
+  notes: number;
+  httpAddr: string;
+};
+
 export type McpConnectInfo = {
   mcpBinary: string;
   packPath: string;

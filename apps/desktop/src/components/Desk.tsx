@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { DeskEmptyState } from "./DeskEmptyState";
 import { NoteEditor } from "./NoteEditor";
 import { NoteList } from "./NoteList";
 import { ShelfList } from "./ShelfList";
@@ -13,6 +14,7 @@ export function Desk() {
   const [notes, setNotes] = useState<Note[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selected, setSelected] = useState<Note | null>(null);
+  const [defaultShelf, setDefaultShelf] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -40,6 +42,12 @@ export function Desk() {
     } catch (e) {
       setError(String(e));
     }
+  };
+
+  const startNew = (shelfHint?: string) => {
+    setSelectedId(NEW);
+    setSelected(null);
+    setDefaultShelf(shelfHint?.trim() || shelf || "");
   };
 
   const save = async (input: NoteInput) => {
@@ -79,10 +87,7 @@ export function Desk() {
         notes={notes}
         selectedId={selectedId === NEW ? null : selectedId}
         onSelect={(id) => void select(id)}
-        onNew={() => {
-          setSelectedId(NEW);
-          setSelected(null);
-        }}
+        onNew={() => startNew()}
       />
       <main className="detail">
         {error ? (
@@ -92,16 +97,16 @@ export function Desk() {
         ) : null}
         {editing ? (
           <NoteEditor
-            key={selected?.id ?? NEW}
+            key={`${selected?.id ?? NEW}:${defaultShelf}`}
             note={selected}
             shelves={shelves}
-            defaultShelf={shelf ?? ""}
+            defaultShelf={selectedId === NEW ? defaultShelf : (shelf ?? "")}
             busy={busy}
             onSave={(input) => void save(input)}
             onDelete={(note) => void remove(note)}
           />
         ) : (
-          <p className="muted">Select a note or create a new one.</p>
+          <DeskEmptyState onCreateNote={() => startNew()} onNewShelf={(name) => startNew(name)} />
         )}
       </main>
     </div>

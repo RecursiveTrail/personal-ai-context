@@ -146,7 +146,7 @@ impl PersonalOsMcp {
     }
 
     #[tool(
-        description = "List shelves in the personal context pack, including empty on-disk shelf folders",
+        description = "List shelves in the personal context pack that contain at least one note",
         input_schema = no_args_schema(),
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
@@ -373,7 +373,8 @@ mod tests {
         let out = handlers::reload_pack(&store).unwrap();
         assert_eq!(out["ok"], true);
         assert_eq!(out["notes"], 0);
-        assert_eq!(out["shelves"], json!(["preferences", "routines"]));
+        // Empty on-disk shelf dirs are not listed until they contain notes.
+        assert_eq!(out["shelves"], json!([]));
     }
 
     #[test]

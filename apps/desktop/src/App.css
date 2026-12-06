@@ -258,6 +258,28 @@ button:disabled { cursor: default; opacity: 0.55; }
 .note-title { font-weight: 600; }
 .note-meta, .muted { font-size: 0.8rem; color: var(--outline); }
 
+.deskEmpty { max-width: 36rem; display: flex; flex-direction: column; gap: 12px; }
+.deskEmpty h2 { margin: 0; font-size: 1.25rem; }
+.deskEmpty p { margin: 0; color: var(--ink-muted); line-height: 1.45; }
+.deskEmptyActions { display: flex; flex-wrap: wrap; gap: 8px; }
+.shelfChips { display: flex; flex-wrap: wrap; gap: 8px; }
+.shelfChip {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  padding: 6px 10px;
+  border-radius: 6px;
+  font: inherit;
+  cursor: pointer;
+}
+.shelfChip:hover { border-color: var(--primary); }
+.skillLinks { margin-top: 8px; }
+.skillLinks h3 { margin: 0 0 8px; font-size: 0.95rem; }
+.skillLinks ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.skillLinks li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.skillLinks code { font-size: 0.8rem; word-break: break-all; }
+.brokenLink { color: var(--danger); }
+
 .editor { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; }
 .editor label { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; color: var(--outline); }
 .editor input, .editor textarea { font: inherit; color: var(--ink); padding: 6px 8px; border: 1px solid var(--outline-variant); border-radius: 6px; background: var(--surface); }

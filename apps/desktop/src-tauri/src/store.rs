@@ -10,6 +10,11 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 const META_DIR: &str = "_meta";
+const SKILLS_DIR: &str = "skills";
+
+fn is_reserved_shelf(name: &str) -> bool {
+    name == META_DIR || name == SKILLS_DIR
+}
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -58,7 +63,7 @@ fn validate_shelf(shelf: &str) -> Result<()> {
     let bad = shelf.trim().is_empty()
         || shelf != shelf.trim()
         || shelf.starts_with('.')
-        || shelf == META_DIR
+        || is_reserved_shelf(shelf)
         || shelf.contains(['/', '\\', '\0']);
     if bad {
         return Err(StoreError::InvalidInput(format!(
@@ -68,8 +73,9 @@ fn validate_shelf(shelf: &str) -> Result<()> {
     Ok(())
 }
 
-/// Scan `pack_root` like Node `loadPackFromDir`: immediate non-hidden, non-`_meta`
-/// directories are shelves; immediate `*.md` files are notes. Bad notes are logged and skipped.
+/// Scan `pack_root` like Node `loadPackFromDir`: immediate non-hidden, non-reserved
+/// directories may hold notes. Shelves appear only when they contain at least one
+/// parseable note. Bad notes are logged and skipped.
 fn scan(pack_root: &Path) -> Result<(HashMap<String, Note>, BTreeSet<String>)> {
     let entries = std::fs::read_dir(pack_root)
         .map_err(|e| StoreError::PackUnreadable(format!("{} ({e})", pack_root.display())))?;
@@ -78,7 +84,7 @@ fn scan(pack_root: &Path) -> Result<(HashMap<String, Note>, BTreeSet<String>)> {
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == META_DIR || name.starts_with('.') {
+        if name.starts_with('.') || is_reserved_shelf(&name) {
             continue;
         }
         let shelf_path = entry.path();
@@ -92,7 +98,6 @@ fn scan(pack_root: &Path) -> Result<(HashMap<String, Note>, BTreeSet<String>)> {
                 continue;
             }
         };
-        shelves.insert(name.clone());
         for file in files.flatten() {
             let file_name = file.file_name().to_string_lossy().into_owned();
             // Match the Node loader: every immediate Markdown file is a note candidate.
@@ -437,23 +442,26 @@ mod tests {
     fn rejects_bad_shelf_and_empty_title() {
         let (_dir, pack) = empty_pack();
         let mut store = Store::load(pack).unwrap();
-        for shelf in ["../x", "a/b", "", "_meta", ".hidden", "/abs"] {
+        for shelf in ["../x", "a/b", "", "_meta", "skills", ".hidden", "/abs"] {
             assert!(store.upsert_note(input("T", shelf)).is_err(), "{shelf}");
         }
         assert!(store.upsert_note(input("  ", "preferences")).is_err());
     }
 
     #[test]
-    fn load_skips_bad_notes_and_keeps_empty_shelves() {
+    fn load_skips_bad_notes_and_omits_empty_shelves() {
         let (_dir, pack) = empty_pack();
         std::fs::create_dir_all(pack.join("empty")).unwrap();
         std::fs::create_dir_all(pack.join(".git")).unwrap();
+        std::fs::create_dir_all(pack.join("skills")).unwrap();
+        std::fs::write(pack.join("skills/seed.md"), "# skill\n").unwrap();
         std::fs::write(pack.join("preferences/bad.md"), "no frontmatter").unwrap();
         std::fs::write(pack.join("preferences/._x.md"), "junk").unwrap();
         std::fs::write(pack.join("preferences/readme.txt"), "x").unwrap();
         let store = Store::load(pack).unwrap();
         assert_eq!(store.note_count(), 0);
-        assert_eq!(store.list_shelves(), vec!["empty", "preferences"]);
+        assert!(store.list_shelves().is_empty());
+        assert!(!store.list_shelves().iter().any(|s| s == "skills"));
     }
 
     #[test]

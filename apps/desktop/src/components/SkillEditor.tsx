@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
-import type { Skill, SkillInput } from "../lib/tauriApi";
+import type { Skill, SkillInput, SkillLink } from "../lib/tauriApi";
 import { MarkdownViewer } from "./MarkdownViewer";
 
 type Props = {
   /** `null` means a new, unsaved skill. */
   skill: Skill | null;
+  links?: SkillLink[];
   busy: boolean;
   onSave: (input: SkillInput) => void;
   onDelete: (skill: Skill) => void;
+  onLinkTo?: (skill: Skill) => void;
+  onUnlink?: (skill: Skill, linkPath: string) => void;
 };
 
 const parseTags = (raw: string) =>
@@ -17,7 +20,15 @@ const parseTags = (raw: string) =>
     .filter(Boolean);
 
 /** Remount with a `key` when switching skills so the draft resets. */
-export function SkillEditor({ skill, busy, onSave, onDelete }: Props) {
+export function SkillEditor({
+  skill,
+  links = [],
+  busy,
+  onSave,
+  onDelete,
+  onLinkTo,
+  onUnlink,
+}: Props) {
   const [title, setTitle] = useState(skill?.title ?? "");
   const [tags, setTags] = useState((skill?.tags ?? []).join(", "));
   const [body, setBody] = useState(skill?.body ?? "");
@@ -92,6 +103,11 @@ export function SkillEditor({ skill, busy, onSave, onDelete }: Props) {
         <button type="submit" disabled={!canSave}>
           Save
         </button>
+        {skill && onLinkTo ? (
+          <button type="button" disabled={busy} onClick={() => onLinkTo(skill)}>
+            Link to…
+          </button>
+        ) : null}
         {skill ? (
           <button
             type="button"
@@ -103,6 +119,23 @@ export function SkillEditor({ skill, busy, onSave, onDelete }: Props) {
           </button>
         ) : null}
       </div>
+      {skill && links.length > 0 ? (
+        <div className="skillLinks">
+          <h3>Linked copies</h3>
+          <ul>
+            {links.map((link) => (
+              <li key={link.path}>
+                <code className={link.ok ? undefined : "brokenLink"}>{link.path}</code>
+                {onUnlink ? (
+                  <button type="button" disabled={busy} onClick={() => onUnlink(skill, link.path)}>
+                    Unlink
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {skill && confirmDelete ? (
         <div className="modalBackdrop" onClick={() => setConfirmDelete(false)}>
           <div

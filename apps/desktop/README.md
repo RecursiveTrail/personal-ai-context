@@ -18,7 +18,7 @@ npm run tauri:dev -w @personal-os/desktop
 
 Cargo output defaults to `$TMPDIR/personal-os-desktop-target` (not `src-tauri/target`). That avoids macOS AppleDouble `._*` sidecars on exFAT checkouts, which break Tauri’s permission codegen. Override with `CARGO_TARGET_DIR` if you want.
 
-The app uses `~/.personal-os/personal-os` (`%USERPROFILE%\.personal-os\personal-os` on Windows). The first launch creates that directory and the default shelf folders: `preferences`, `routines`, `ai-collaboration`, `goals`, `work`, and `personal`. HTTP listens on `127.0.0.1:8787`.
+On first launch, Chit asks you to **choose a pack folder** (that folder is the pack root). The path is saved in `~/.personal-os/chit.json`. If you already have a legacy pack at `~/.personal-os/personal-os`, Chit reuses it and persists that path. Shelf folders are created when you save notes into them — empty default shelves are not pre-created. HTTP listens on `127.0.0.1:8787`.
 
 ```sh
 curl -s http://127.0.0.1:8787/health
@@ -50,7 +50,7 @@ Hash routes and a capture-aligned topbar:
 
 - **Terminal** (`#/terminal`) — default on launch; multi-tab interactive shell. Sessions survive navigating away; quitting Chit ends them. Same trust model as a local terminal (no command sandbox).
 - **Shelves** (`#/shelves`) — full-window three-column desk.
-- **Skills** (`#/skills`) — list/create/edit/delete Markdown skills with Edit | Preview. Skills are not shelves and do not change the pack-format contract for notes.
+- **Skills** (`#/skills`) — list/create/edit/delete Markdown skills with Edit | Preview. **Link to…** creates a symlink of a skill into a folder you pick (for example an agent skills directory); **Unlink** removes that symlink only. Skills are not shelves and do not change the pack-format contract for notes.
 - **Connect MCP** (`#/connect`) — full page with a copyable setup prompt for Claude / Cursor CLI / Antigravity; Cursor `mcpServers` JSON remains under a collapsed section.
 
 ## Updates
@@ -61,19 +61,21 @@ On macOS, when a newer release includes a matching DMG (`aarch64` / `x86_64`, el
 
 Unpackaged builds (`tauri:dev`) and non-macOS can still report an update and open the release page; in-app replace requires a packaged `.app`.
 
-Home has three columns:
+Shelves desk has three columns:
 
-- **Shelves.** “All notes” plus one entry per shelf.
+- **Shelves.** “All notes” plus shelves that contain at least one note (`skills/` and `_meta/` are never listed).
 - **Notes.** Titles in the selected shelf, and **New note**.
-- **Editor.** Title, shelf, comma-separated tags, and Markdown body. **Save** writes the pack immediately. **Delete** asks for confirmation, then removes the note immediately. An empty title or shelf cannot be saved.
+- **Detail.** When nothing is selected, an explainer describes shelves and offers **Create note** / **New shelf** (plus suggested shelf chips). Otherwise: title, shelf, tags, Markdown body. **Save** writes immediately. **Delete** asks for confirmation. An empty title or shelf cannot be saved.
 
-Terminal workspace and theme:
+Menus and folders:
 
-- **File → Open Folder…** (`⌘O` on macOS, `Ctrl+O` on Windows/Linux) sets the workspace folder. The **active** tab receives a shell `cd`; **new** tabs start in that folder. When no workspace is set (or the saved path is missing), new tabs start in the user home directory.
-- On Terminal, the topbar shows the open folder name (or `Home`) and browser-style session tabs. **File → Open Folder…** sets the workspace (active tab `cd`s; new tabs inherit it).
+- **View → Open Pack Folder** reveals the current pack root (notes + `skills/`) in the OS file manager.
+- **File → Change Pack Folder…** picks a new pack root and persists it in `chit.json`.
+- **File → Open Terminal Folder…** (`⌘O` / `Ctrl+O`) sets the terminal workspace folder (not the pack). The **active** tab receives a shell `cd`; **new** tabs start in that folder. When no workspace is set (or the saved path is missing), new tabs start in the user home directory.
+- On Terminal, the topbar shows the open folder name (or `Home`) and browser-style session tabs.
 - With a workspace open, the left **file tree** lists files and folders (skipping heavy dirs such as `node_modules` and `.git`). Click a file for a split read-only preview; `.md` is rendered as Markdown.
 - **File → Preferences…** (⌘,) opens terminal theme settings (default **Soft / Catppuccin Latte**, plus Solarized Dark and Monokai).
-- Terminal preferences (workspace folder, theme, file-tree open state) persist at `~/.personal-os/chit-terminal.json` (`%USERPROFILE%\.personal-os\chit-terminal.json` on Windows), outside the Personal OS pack.
+- Terminal preferences persist at `~/.personal-os/chit-terminal.json`; pack path and skill links persist at `~/.personal-os/chit.json`.
 
 Desk edits and MCP writes both land in the pack immediately. A leftover `_meta/pending/` directory from older builds is ignored; the note scanner skips `_meta/`.
 

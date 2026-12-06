@@ -9,6 +9,19 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 - Importing an older pack without `_meta/shelves.json` adds missing shelves and leaves existing shelf names, descriptions, and colors as they are.
 - An imported note whose path is already used gets a numeric suffix, and Mac archive junk is ignored.
 
+## [0.1.8] - 2026-12-06
+
+### Added
+
+- Chit: first-launch **Choose Pack Folder** (selected folder is the pack root); path persisted in `~/.personal-os/chit.json`. Legacy `~/.personal-os/personal-os` is reused when present.
+- Chit: **View → Open Pack Folder**, **File → Change Pack Folder…**, and skills **Link to…** / **Unlink** (symlink into a user-chosen directory).
+- Chit desk empty state explains shelves and offers **Create note** / **New shelf** plus suggested shelf chips.
+
+### Changed
+
+- Chit no longer pre-creates empty default shelf folders; the sidebar lists only shelves that contain notes (and never `skills` / `_meta`).
+- **File → Open Folder…** renamed to **Open Terminal Folder…** to distinguish it from the pack.
+
 ## [0.1.7] - 2026-12-06
 
 ### Added

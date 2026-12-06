@@ -223,9 +223,14 @@ describe("desk", () => {
     renderApp();
     expect(await screen.findByText("Morning routine")).toBeTruthy();
     expect(screen.getByText("Goals 2026")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "goals" })).toBeTruthy();
+    const shelvesNav = screen.getByRole("navigation", { name: "Shelves" });
+    expect(shelvesNav.querySelector('button[aria-pressed]')?.textContent).toBeTruthy();
+    const goalsShelf = Array.from(shelvesNav.querySelectorAll("button")).find(
+      (b) => b.textContent === "goals",
+    );
+    expect(goalsShelf).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "goals" }));
+    fireEvent.click(goalsShelf!);
     await waitFor(() => expect(screen.queryByText("Morning routine")).toBeNull());
     expect(invoke).toHaveBeenCalledWith("list_notes", { shelf: "goals" });
   });

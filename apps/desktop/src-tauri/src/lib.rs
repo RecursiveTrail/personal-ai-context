@@ -1,8 +1,10 @@
+pub mod chit_config;
 pub mod fs_write;
 pub mod http;
 pub mod mcp;
 pub mod mcp_connect;
 pub mod pack;
+pub mod skill_links;
 pub mod skills;
 pub mod store;
 pub mod sync;
@@ -31,35 +33,23 @@ use workspace_fs::{DirEntry, FileContent};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-/// Shelves created when the pack directory is missing.
-pub const DEFAULT_SHELVES: [&str; 6] = [
-    "preferences",
-    "routines",
-    "ai-collaboration",
-    "goals",
-    "work",
-    "personal",
-];
+/// Suggested shelf names for the desk UI (not created on disk until a note is saved).
+pub const DEFAULT_SHELVES: [&str; 6] = chit_config::SUGGESTED_SHELVES;
 
 pub const DEFAULT_HTTP_ADDR: &str = "127.0.0.1:8787";
 
-/// `~/.personal-os/personal-os`
+/// `~/.personal-os/personal-os` (legacy default; prefer `chit_config::default_pack_dir`).
 pub fn default_pack_dir() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .ok_or("cannot resolve home directory (HOME/USERPROFILE unset)")?;
-    Ok(PathBuf::from(home).join(".personal-os").join("personal-os"))
+    chit_config::default_pack_dir()
 }
 
-/// Create `pack` and any missing default shelf directories (existing content is untouched).
+/// Ensure the pack root directory exists. Shelf folders are created when notes are saved.
 pub fn ensure_pack_layout(pack: &Path) -> std::io::Result<()> {
-    for shelf in DEFAULT_SHELVES {
-        std::fs::create_dir_all(pack.join(shelf))?;
-    }
-    Ok(())
+    std::fs::create_dir_all(pack)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct Status {
     pub pack_path: String,
     pub notes: usize,
@@ -200,6 +190,23 @@ impl Host {
         drop(watcher);
         Ok(self.status())
     }
+
+    pub fn link_skill(&self, skill_id: &str, target_dir: &str) -> Result<skill_links::SkillLink, String> {
+        let pack = self.pack_path.lock().clone();
+        skill_links::link_skill(&pack, &self.skills_store(), skill_id, target_dir)
+    }
+
+    pub fn unlink_skill(&self, skill_id: &str, link_path: &str) -> Result<bool, String> {
+        skill_links::unlink_skill(skill_id, link_path)
+    }
+
+    pub fn list_skill_links(&self, skill_id: &str) -> Result<Vec<skill_links::SkillLink>, String> {
+        let skill = self
+            .get_skill(skill_id)?
+            .ok_or_else(|| format!("skill not found: {skill_id}"))?;
+        let pack = self.pack_path.lock().clone();
+        Ok(skill_links::list_links_for(skill_id, &pack, &skill.path))
+    }
 }
 
 impl Drop for Host {
@@ -216,7 +223,9 @@ async fn get_status(host: State<'_, Host>) -> Result<Status, String> {
 
 #[tauri::command]
 async fn set_pack_path(host: State<'_, Host>, path: String) -> Result<Status, String> {
-    host.set_pack_path(&path)
+    let status = host.set_pack_path(&path)?;
+    chit_config::set_pack_path_persisted(Path::new(&status.pack_path))?;
+    Ok(status)
 }
 
 #[tauri::command]
@@ -262,6 +271,98 @@ async fn upsert_skill(host: State<'_, Host>, input: SkillInput) -> Result<Skill,
 #[tauri::command]
 async fn delete_skill(host: State<'_, Host>, id_or_path: String) -> Result<bool, String> {
     host.delete_skill(&id_or_path)
+}
+
+#[tauri::command]
+async fn link_skill(
+    host: State<'_, Host>,
+    skill_id: String,
+    target_dir: String,
+) -> Result<skill_links::SkillLink, String> {
+    host.link_skill(&skill_id, &target_dir)
+}
+
+#[tauri::command]
+async fn unlink_skill(
+    host: State<'_, Host>,
+    skill_id: String,
+    link_path: String,
+) -> Result<bool, String> {
+    host.unlink_skill(&skill_id, &link_path)
+}
+
+#[tauri::command]
+async fn list_skill_links(
+    host: State<'_, Host>,
+    skill_id: String,
+) -> Result<Vec<skill_links::SkillLink>, String> {
+    host.list_skill_links(&skill_id)
+}
+
+#[tauri::command]
+async fn open_pack_folder(host: State<'_, Host>) -> Result<(), String> {
+    let path = host.pack_path.lock().clone();
+    open_path_in_file_manager(&path)
+}
+
+#[tauri::command]
+async fn pick_pack_folder(
+    app: AppHandle,
+    window: WebviewWindow,
+    host: State<'_, Host>,
+) -> Result<Option<Status>, String> {
+    let picked = pick_folder_dialog_titled(&app, Some(&window), "Choose Pack Folder").await?;
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+    let status = host.set_pack_path(&path)?;
+    chit_config::set_pack_path_persisted(Path::new(&status.pack_path))?;
+    Ok(Some(status))
+}
+
+/// Native folder picker for skill Link to… (does not change the pack).
+#[tauri::command]
+async fn pick_link_folder(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<Option<String>, String> {
+    pick_folder_dialog_titled(&app, Some(&window), "Link Skill Into Folder").await
+}
+
+fn open_path_in_file_manager(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to open pack folder: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to open pack folder: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to open pack folder: {e}"))?;
+        Ok(())
+    }
 }
 
 #[tauri::command]
@@ -437,12 +538,16 @@ async fn terminal_close(
     sessions.close(&id)
 }
 
-/// Menu item id for File → Open Folder….
+/// Menu item id for File → Open Terminal Folder….
 const MENU_OPEN_FOLDER: &str = "open-folder";
+/// Menu item id for File → Change Pack Folder….
+const MENU_CHANGE_PACK: &str = "change-pack-folder";
 /// Menu item id for File → Preferences….
 const MENU_PREFERENCES: &str = "preferences";
 /// Menu item id for File → Check for Updates….
 const MENU_CHECK_UPDATES: &str = "check-updates";
+/// Menu item id for View → Open Pack Folder.
+const MENU_OPEN_PACK: &str = "open-pack-folder";
 /// Event carrying the full `TerminalPrefs` payload after prefs change.
 const PREFS_EVENT: &str = "terminal://prefs";
 /// Event asking the UI to open the preferences (theme) dialog.
@@ -470,12 +575,13 @@ fn apply_picked_folder(
 }
 
 /// Show the native folder picker without blocking the caller's thread.
-async fn pick_folder_dialog(
+async fn pick_folder_dialog_titled(
     app: &AppHandle,
     parent: Option<&WebviewWindow>,
+    title: &str,
 ) -> Result<Option<String>, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let mut dialog = app.dialog().file().set_title("Open Folder");
+    let mut dialog = app.dialog().file().set_title(title);
     if let Some(window) = parent {
         dialog = dialog.set_parent(window);
     }
@@ -496,7 +602,7 @@ async fn pick_workspace_folder_impl(
     prefs: &Mutex<TerminalPrefs>,
     parent: Option<&WebviewWindow>,
 ) -> Result<Option<String>, String> {
-    let picked = pick_folder_dialog(app, parent).await?;
+    let picked = pick_folder_dialog_titled(app, parent, "Open Terminal Folder").await?;
     let Some((path, snapshot)) = apply_picked_folder(prefs, picked, terminal_prefs::save_prefs)?
     else {
         return Ok(None);
@@ -516,34 +622,55 @@ async fn pick_workspace_folder(
     pick_workspace_folder_impl(&app, &prefs, Some(&window)).await
 }
 
-/// Default app menu with **Open Folder…**, **Preferences…**, and **Check for Updates…** on File.
+/// Default app menu: File (terminal folder, change pack, prefs, updates) + View (open pack).
 fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
-    let open = MenuItemBuilder::with_id(MENU_OPEN_FOLDER, "Open Folder…")
+    let open = MenuItemBuilder::with_id(MENU_OPEN_FOLDER, "Open Terminal Folder…")
         .accelerator("CmdOrCtrl+O")
         .build(app)?;
+    let change_pack =
+        MenuItemBuilder::with_id(MENU_CHANGE_PACK, "Change Pack Folder…").build(app)?;
     let prefs = MenuItemBuilder::with_id(MENU_PREFERENCES, "Preferences…")
         .accelerator("CmdOrCtrl+,")
         .build(app)?;
     let check_updates =
         MenuItemBuilder::with_id(MENU_CHECK_UPDATES, "Check for Updates…").build(app)?;
+    let open_pack = MenuItemBuilder::with_id(MENU_OPEN_PACK, "Open Pack Folder").build(app)?;
+
+    let mut file_found = false;
+    let mut view_found = false;
     for item in menu.items()? {
         if let MenuItemKind::Submenu(sub) = item {
-            if sub.text()? == "File" {
-                sub.prepend(&check_updates)?;
-                sub.prepend(&prefs)?;
-                sub.prepend(&open)?;
-                return Ok(menu);
+            match sub.text()?.as_str() {
+                "File" => {
+                    sub.prepend(&check_updates)?;
+                    sub.prepend(&prefs)?;
+                    sub.prepend(&change_pack)?;
+                    sub.prepend(&open)?;
+                    file_found = true;
+                }
+                "View" => {
+                    sub.prepend(&open_pack)?;
+                    view_found = true;
+                }
+                _ => {}
             }
         }
     }
-    // No File submenu in the default menu on this platform: add one.
-    let file = SubmenuBuilder::new(app, "File")
-        .item(&open)
-        .item(&prefs)
-        .item(&check_updates)
-        .build()?;
-    menu.insert(&file, if cfg!(target_os = "macos") { 1 } else { 0 })?;
+    if !file_found {
+        let file = SubmenuBuilder::new(app, "File")
+            .item(&open)
+            .item(&change_pack)
+            .item(&prefs)
+            .item(&check_updates)
+            .build()?;
+        menu.insert(&file, if cfg!(target_os = "macos") { 1 } else { 0 })?;
+    }
+    if !view_found {
+        let view = SubmenuBuilder::new(app, "View").item(&open_pack).build()?;
+        let insert_at = if cfg!(target_os = "macos") { 3 } else { 1 };
+        menu.insert(&view, insert_at)?;
+    }
     Ok(menu)
 }
 
@@ -564,9 +691,50 @@ pub fn run() {
                         if let Err(error) =
                             pick_workspace_folder_impl(&app, &prefs, window.as_ref()).await
                         {
-                            eprintln!("open folder failed: {error}");
+                            eprintln!("open terminal folder failed: {error}");
                         }
                     });
+                }
+                MENU_CHANGE_PACK => {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let Some(host) = app.try_state::<Host>() else {
+                            return;
+                        };
+                        let window = app.get_webview_window("main");
+                        match pick_folder_dialog_titled(
+                            &app,
+                            window.as_ref(),
+                            "Choose Pack Folder",
+                        )
+                        .await
+                        {
+                            Ok(Some(path)) => {
+                                match host.set_pack_path(&path) {
+                                    Ok(status) => {
+                                        if let Err(error) = chit_config::set_pack_path_persisted(
+                                            Path::new(&status.pack_path),
+                                        ) {
+                                            eprintln!("persist pack path failed: {error}");
+                                        }
+                                    }
+                                    Err(error) => {
+                                        eprintln!("change pack folder failed: {error}");
+                                    }
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(error) => eprintln!("change pack folder failed: {error}"),
+                        }
+                    });
+                }
+                MENU_OPEN_PACK => {
+                    if let Some(host) = app.try_state::<Host>() {
+                        let path = host.pack_path.lock().clone();
+                        if let Err(error) = open_path_in_file_manager(&path) {
+                            eprintln!("open pack folder failed: {error}");
+                        }
+                    }
                 }
                 MENU_PREFERENCES => {
                     let _ = app.emit(OPEN_PREFERENCES_EVENT, ());
@@ -579,7 +747,29 @@ pub fn run() {
         })
         .setup(|app| {
             let bind: SocketAddr = DEFAULT_HTTP_ADDR.parse()?;
-            let pack = default_pack_dir()?;
+            let cfg = chit_config::load();
+            let legacy = default_pack_dir()?;
+            let pack = match chit_config::resolve_pack_path(&cfg, &legacy) {
+                Some(path) => {
+                    if cfg.pack_path.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()).is_none() {
+                        let _ = chit_config::set_pack_path_persisted(&path);
+                    }
+                    path
+                }
+                None => {
+                    let picked = tauri::async_runtime::block_on(pick_folder_dialog_titled(
+                        app.handle(),
+                        None,
+                        "Choose Pack Folder",
+                    ))?;
+                    let Some(path) = picked else {
+                        return Err("pack folder required on first launch".into());
+                    };
+                    let path = PathBuf::from(path);
+                    chit_config::set_pack_path_persisted(&path)?;
+                    path
+                }
+            };
             let host = tauri::async_runtime::block_on(Host::start(pack, bind))?;
             app.manage(host);
             app.manage(Arc::new(TerminalSessions::new()));
@@ -599,6 +789,12 @@ pub fn run() {
             get_skill,
             upsert_skill,
             delete_skill,
+            link_skill,
+            unlink_skill,
+            list_skill_links,
+            open_pack_folder,
+            pick_pack_folder,
+            pick_link_folder,
             mcp_connect_info,
             get_terminal_prefs,
             set_terminal_prefs,
@@ -695,13 +891,13 @@ mod tests {
     }
 
     #[test]
-    fn ensure_pack_creates_default_shelves() {
+    fn ensure_pack_creates_root_only() {
         let dir = tempfile::tempdir().unwrap();
         let pack = dir.path().join("personal-os");
         ensure_pack_layout(&pack).unwrap();
-        assert!(pack.join("preferences").is_dir());
+        assert!(pack.is_dir());
         for shelf in DEFAULT_SHELVES {
-            assert!(pack.join(shelf).is_dir(), "{shelf}");
+            assert!(!pack.join(shelf).exists(), "{shelf} must not be pre-created");
         }
     }
 
@@ -728,7 +924,8 @@ mod tests {
         let status = host.status();
         assert_eq!(status.notes, 0);
         assert_eq!(status.pack_path, pack_a.display().to_string());
-        assert!(pack_a.join("goals").is_dir());
+        assert!(pack_a.is_dir());
+        assert!(!pack_a.join("goals").exists());
 
         let client = reqwest::Client::new();
         let base = format!("http://{}", status.http_addr);
@@ -784,11 +981,13 @@ mod tests {
         let host = Host::start(pack.clone(), "127.0.0.1:0".parse().unwrap())
             .await
             .unwrap();
-        assert!(host.list_shelves().contains(&"work".to_string()));
+        assert!(host.list_shelves().is_empty());
 
         let a = host.upsert_note(note_input("Alpha", "work")).unwrap();
         let b = host.upsert_note(note_input("Beta", "goals")).unwrap();
         assert!(pack.join("work/alpha.md").is_file());
+        assert!(host.list_shelves().contains(&"work".to_string()));
+        assert!(host.list_shelves().contains(&"goals".to_string()));
         assert_eq!(host.list_notes(None).len(), 2);
         let work = host.list_notes(Some("work"));
         assert_eq!(work.len(), 1);

@@ -58,6 +58,14 @@ beforeEach(() => {
       case "delete_skill":
         skills = skills.filter((s) => s.id !== args.idOrPath);
         return true;
+      case "list_skill_links":
+        return [];
+      case "pick_link_folder":
+        return null;
+      case "link_skill":
+        return { path: "/tmp/linked.md", ok: true };
+      case "unlink_skill":
+        return true;
       default:
         return undefined;
     }
