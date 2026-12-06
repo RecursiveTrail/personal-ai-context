@@ -409,6 +409,16 @@ fn normalize_prefs(prefs: TerminalPrefs) -> Result<TerminalPrefs, String> {
         workspace_cwd,
         theme,
         file_tree_open: prefs.file_tree_open,
+        workbench_theme_id: if prefs.workbench_theme_id.trim().is_empty() {
+            "paiku-soft".into()
+        } else {
+            prefs.workbench_theme_id
+        },
+        editor_theme_id: if prefs.editor_theme_id.trim().is_empty() {
+            "paiku-soft".into()
+        } else {
+            prefs.editor_theme_id
+        },
     })
 }
 

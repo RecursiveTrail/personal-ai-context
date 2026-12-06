@@ -4,15 +4,26 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+### Fixed
+
+- Importing an older pack without `_meta/shelves.json` adds missing shelves and leaves existing shelf names, descriptions, and colors as they are.
+- An imported note whose path is already used gets a numeric suffix, and Mac archive junk is ignored.
+
+## [0.2.4] - 2026-12-06
+
 ### Added
 
+- Layered themes: independent Workbench, Editor, and Terminal presets (Paiku Soft, Light+, Quiet Light, Dark+, Solarized Dark, Monokai).
 - File tree: Copy Path, Copy Absolute Path, Reveal in Finder / File Explorer / Open Containing Folder.
+
+### Changed
+
+- Nav label **Connect MCP** renamed to **MCP**.
 
 ### Fixed
 
+- Spurious vertical scrollbars on Terminal, Shelves, Skills, and MCP page hosts.
 - Terminal: visible block cursor; Cmd/Ctrl+C/V copy/paste with selection-aware interrupt.
-- Importing an older pack without `_meta/shelves.json` adds missing shelves and leaves existing shelf names, descriptions, and colors as they are.
-- An imported note whose path is already used gets a numeric suffix, and Mac archive junk is ignored.
 
 ## [0.2.3] - 2026-12-06
 

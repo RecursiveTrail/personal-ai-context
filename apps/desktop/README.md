@@ -87,7 +87,7 @@ Debug `personal-os-mcp` lives under `$TMPDIR/personal-os-desktop-target/debug/` 
 | `#/skills` | Pack-backed skills |
 | `#/connect` | MCP setup prompt + Cursor JSON |
 
-Menus: **File → Change Pack Folder…**, **Open Terminal Folder…**; **View → Open Pack Folder**; **Paiku → Check for Updates…**, then **Preferences…** (terminal theme; Help menu on non-macOS).
+Menus: **File → Change Pack Folder…**, **Open Terminal Folder…**; **View → Open Pack Folder**; **Paiku → Check for Updates…**, then **Preferences…** (Workbench / Editor / Terminal themes; Help menu on non-macOS).
 
 On macOS, when a newer release includes a matching DMG (`aarch64` / `x86_64`, else `universal`), the dialog can **Download** then **Install & Restart**. Unpackaged builds and non-macOS can still open the release page.
 

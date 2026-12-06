@@ -388,7 +388,8 @@ describe("TerminalPage", () => {
     expect(await screen.findByRole("dialog", { name: /preferences/i })).toBeTruthy();
     const saves = () => invoke.mock.calls.filter(([cmd]) => cmd === "set_terminal_prefs");
 
-    fireEvent.change(screen.getByLabelText("Preset"), { target: { value: "monokai" } });
+    const terminalColors = screen.getByRole("region", { name: "Terminal colors" });
+    fireEvent.change(terminalColors.querySelector("select")!, { target: { value: "monokai" } });
     fireEvent.change(screen.getByLabelText("Background"), { target: { value: "#112233" } });
     expect(saves()).toHaveLength(0);
 

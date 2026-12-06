@@ -1,5 +1,6 @@
 import type { ITheme } from "@xterm/xterm";
 import type { TerminalTheme } from "./tauriApi";
+import { THEME_PRESETS, getThemePreset } from "./themePresets";
 
 /** Keep in sync with `preset_theme` in src-tauri/src/terminal_prefs.rs. */
 export const DEFAULT_FONT_FAMILY =
@@ -7,46 +8,24 @@ export const DEFAULT_FONT_FAMILY =
 export const MIN_FONT_SIZE = 10;
 export const MAX_FONT_SIZE = 32;
 
-export type PresetId = "default" | "solarized-dark" | "monokai";
-
-function theme(
-  preset: PresetId,
-  foreground: string,
-  background: string,
-  cursor: string,
-  fontSize = 15,
-): TerminalTheme {
-  return { preset, fontFamily: DEFAULT_FONT_FAMILY, fontSize, foreground, background, cursor };
-}
+export type PresetId = string;
 
 /**
- * Default = Catppuccin Latte — soft light for long agent transcripts,
- * matching the light Shelves / Skills chrome.
+ * Terminal presets from the shared layered theme catalog.
  */
-export const TERMINAL_PRESETS: { id: PresetId; label: string; theme: TerminalTheme }[] = [
-  {
-    id: "default",
-    label: "Soft (Catppuccin Latte)",
-    theme: theme("default", "#4c4f69", "#eff1f5", "#dc8a78", 15),
-  },
-  {
-    id: "solarized-dark",
-    label: "Solarized Dark",
-    theme: theme("solarized-dark", "#839496", "#002b36", "#93a1a1", 14),
-  },
-  {
-    id: "monokai",
-    label: "Monokai",
-    theme: theme("monokai", "#f8f8f2", "#272822", "#f8f8f0", 14),
-  },
-];
+export const TERMINAL_PRESETS: { id: string; label: string; theme: TerminalTheme }[] =
+  THEME_PRESETS.map((p) => ({
+    id: p.id,
+    label: p.label,
+    theme: { ...p.terminal },
+  }));
 
 export function presetTheme(id: string): TerminalTheme | null {
-  const found = TERMINAL_PRESETS.find((p) => p.id === id);
-  return found ? { ...found.theme } : null;
+  const found = getThemePreset(id);
+  return found ? { ...found.terminal } : null;
 }
 
-export const DEFAULT_THEME: TerminalTheme = presetTheme("default")!;
+export const DEFAULT_THEME: TerminalTheme = presetTheme("paiku-soft")!;
 
 const FALLBACK_CURSOR = "#dc8a78";
 
@@ -77,13 +56,15 @@ export function toXtermTheme(theme: TerminalTheme): ITheme {
     cursor,
     cursorAccent,
   };
-  switch (theme.preset) {
-    case "default":
-      // Catppuccin Latte
+  const preset = theme.preset === "default" ? "paiku-soft" : theme.preset;
+  switch (preset) {
+    case "paiku-soft":
+    case "quiet-light":
+      // Catppuccin Latte / Quiet Light ANSI
       return {
         ...base,
         selectionBackground: "#acb0be",
-        selectionForeground: "#4c4f69",
+        selectionForeground: theme.foreground,
         black: "#5c5f77",
         red: "#d20f39",
         green: "#40a02b",
@@ -100,6 +81,49 @@ export function toXtermTheme(theme: TerminalTheme): ITheme {
         brightMagenta: "#ea76cb",
         brightCyan: "#179299",
         brightWhite: "#bcc0cc",
+      };
+    case "light-plus":
+      return {
+        ...base,
+        selectionBackground: "#add6ff",
+        selectionForeground: "#000000",
+        black: "#000000",
+        red: "#cd3131",
+        green: "#00bc00",
+        yellow: "#949800",
+        blue: "#0451a5",
+        magenta: "#bc05bc",
+        cyan: "#0598bc",
+        white: "#555555",
+        brightBlack: "#666666",
+        brightRed: "#cd3131",
+        brightGreen: "#14ce14",
+        brightYellow: "#b5ba00",
+        brightBlue: "#0451a5",
+        brightMagenta: "#bc05bc",
+        brightCyan: "#0598bc",
+        brightWhite: "#a5a5a5",
+      };
+    case "dark-plus":
+      return {
+        ...base,
+        selectionBackground: "#264f78",
+        black: "#000000",
+        red: "#cd3131",
+        green: "#0dbc79",
+        yellow: "#e5e510",
+        blue: "#2472c8",
+        magenta: "#bc3fbc",
+        cyan: "#11a8cd",
+        white: "#e5e5e5",
+        brightBlack: "#666666",
+        brightRed: "#f14c4c",
+        brightGreen: "#23d18b",
+        brightYellow: "#f5f543",
+        brightBlue: "#3b8eea",
+        brightMagenta: "#d670d6",
+        brightCyan: "#29b8db",
+        brightWhite: "#e5e5e5",
       };
     case "solarized-dark":
       return {

@@ -30,10 +30,20 @@ pub struct TerminalPrefs {
     /// Whether the Terminal file tree sidebar is expanded.
     #[serde(default = "default_true")]
     pub file_tree_open: bool,
+    /// Workbench (shell / explorer / pages) theme preset id.
+    #[serde(default = "default_theme_id")]
+    pub workbench_theme_id: String,
+    /// File preview / editor theme preset id.
+    #[serde(default = "default_theme_id")]
+    pub editor_theme_id: String,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_theme_id() -> String {
+    "paiku-soft".into()
 }
 
 fn theme(preset: &str, fg: &str, bg: &str, cursor: &str, font_size: u32) -> TerminalTheme {
@@ -50,7 +60,10 @@ fn theme(preset: &str, fg: &str, bg: &str, cursor: &str, font_size: u32) -> Term
 pub fn preset_theme(id: &str) -> Option<TerminalTheme> {
     match id {
         // Catppuccin Latte — soft light for long agent / CLI transcripts.
-        "default" => Some(theme("default", "#4c4f69", "#eff1f5", "#dc8a78", 15)),
+        "default" | "paiku-soft" => Some(theme("paiku-soft", "#4c4f69", "#eff1f5", "#dc8a78", 15)),
+        "light-plus" => Some(theme("light-plus", "#333333", "#ffffff", "#005fb8", 14)),
+        "quiet-light" => Some(theme("quiet-light", "#333333", "#f5f2e9", "#4b69c6", 14)),
+        "dark-plus" => Some(theme("dark-plus", "#cccccc", "#1e1e1e", "#ffffff", 14)),
         "solarized-dark" => Some(theme("solarized-dark", "#839496", "#002b36", "#93a1a1", 14)),
         "monokai" => Some(theme("monokai", "#f8f8f2", "#272822", "#f8f8f0", 14)),
         _ => None,
@@ -60,8 +73,10 @@ pub fn preset_theme(id: &str) -> Option<TerminalTheme> {
 pub fn default_prefs() -> TerminalPrefs {
     TerminalPrefs {
         workspace_cwd: None,
-        theme: preset_theme("default").expect("default preset"),
+        theme: preset_theme("paiku-soft").expect("paiku-soft preset"),
         file_tree_open: true,
+        workbench_theme_id: default_theme_id(),
+        editor_theme_id: default_theme_id(),
     }
 }
 
@@ -163,10 +178,12 @@ mod tests {
         let path = dir.path().join("chit-terminal.json");
         let prefs = load_prefs_from(&path);
         assert!(prefs.workspace_cwd.is_none());
-        assert_eq!(prefs.theme.preset, "default");
+        assert_eq!(prefs.theme.preset, "paiku-soft");
         assert_eq!(prefs.theme.font_size, 15);
         assert_eq!(prefs.theme.background, "#eff1f5");
         assert_eq!(prefs.theme.foreground, "#4c4f69");
+        assert_eq!(prefs.workbench_theme_id, "paiku-soft");
+        assert_eq!(prefs.editor_theme_id, "paiku-soft");
     }
 
     #[test]
@@ -189,12 +206,12 @@ mod tests {
         let path = dir.path().join("chit-terminal.json");
         fs::write(&path, "{not json").unwrap();
         let prefs = load_prefs_from(&path);
-        assert_eq!(prefs.theme.preset, "default");
+        assert_eq!(prefs.theme.preset, "paiku-soft");
     }
 
     #[test]
     fn validate_clamps_font_size_and_rejects_bad_hex() {
-        let mut t = preset_theme("default").unwrap();
+        let mut t = preset_theme("paiku-soft").unwrap();
         t.font_size = 99;
         let ok = validate_theme(&t).unwrap();
         assert_eq!(ok.font_size, 32);
@@ -205,8 +222,31 @@ mod tests {
 
     #[test]
     fn all_presets_exist() {
-        for id in ["default", "solarized-dark", "monokai"] {
+        for id in [
+            "default",
+            "paiku-soft",
+            "light-plus",
+            "quiet-light",
+            "dark-plus",
+            "solarized-dark",
+            "monokai",
+        ] {
             assert!(preset_theme(id).is_some(), "{id}");
         }
+    }
+
+    #[test]
+    fn legacy_prefs_json_gets_theme_id_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("paiku-terminal.json");
+        fs::write(
+            &path,
+            "{\"theme\":{\"preset\":\"monokai\",\"fontFamily\":\"monospace\",\"fontSize\":14,\"foreground\":\"#f8f8f2\",\"background\":\"#272822\",\"cursor\":\"#f8f8f0\"}}",
+        )
+        .unwrap();
+        let prefs = load_prefs_from(&path);
+        assert_eq!(prefs.theme.preset, "monokai");
+        assert_eq!(prefs.workbench_theme_id, "paiku-soft");
+        assert_eq!(prefs.editor_theme_id, "paiku-soft");
     }
 }

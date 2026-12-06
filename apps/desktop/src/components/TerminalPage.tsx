@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   listenOpenPreferences,
@@ -9,8 +16,14 @@ import { FilePreview } from "./FilePreview";
 import { FileTree } from "./FileTree";
 import { PaneSplitter } from "./PaneSplitter";
 import { XtermPane } from "./XtermPane";
-import { TerminalThemePanel } from "./TerminalThemePanel";
+import { ThemePreferences } from "./ThemePreferences";
 import { chromeCssVars, chromeTokens } from "../lib/terminalChrome";
+import {
+  DEFAULT_THEME_PRESET_ID,
+  editorCssVars,
+  getThemePreset,
+  workbenchCssVars,
+} from "../lib/themePresets";
 import { DEFAULT_THEME } from "../lib/terminalTheme";
 import {
   getTerminalPrefs,
@@ -138,15 +151,32 @@ export function TerminalPage({
     setTerminalPrefs(latest).catch((e) => setStatus({ kind: "error", text: errorText(e) }));
   }, []);
 
-  const changeTheme = (theme: TerminalTheme) => {
+  const patchPrefs = (patch: Partial<TerminalPrefs>) => {
     const base = prefsRef.current;
     if (!base) return;
-    const next = { ...base, theme };
+    const next = { ...base, ...patch };
     prefsRef.current = next;
     setPrefs(next);
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(flushSave, 300);
   };
+
+  const changeTheme = (theme: TerminalTheme) => patchPrefs({ theme });
+
+  const changeWorkbenchTheme = (id: string) => patchPrefs({ workbenchThemeId: id });
+  const changeEditorTheme = (id: string) => patchPrefs({ editorThemeId: id });
+
+  // Apply workbench tokens to the whole app shell.
+  useEffect(() => {
+    if (!prefs) return;
+    const id = prefs.workbenchThemeId ?? DEFAULT_THEME_PRESET_ID;
+    const preset = getThemePreset(id) ?? getThemePreset(DEFAULT_THEME_PRESET_ID)!;
+    const vars = workbenchCssVars(preset.workbench);
+    const root = document.documentElement;
+    for (const [key, value] of Object.entries(vars)) {
+      root.style.setProperty(key, value);
+    }
+  }, [prefs]);
 
   useEffect(
     () => () => {
@@ -331,6 +361,12 @@ export function TerminalPage({
 
   const workspaceLabel = folderDisplayName(prefs?.workspaceCwd ?? null);
   const termChromeStyle = prefs ? chromeCssVars(chromeTokens(prefs.theme)) : undefined;
+  const editorStyle = (() => {
+    if (!prefs) return undefined;
+    const id = prefs.editorThemeId ?? DEFAULT_THEME_PRESET_ID;
+    const preset = getThemePreset(id) ?? getThemePreset(DEFAULT_THEME_PRESET_ID)!;
+    return editorCssVars(preset.editor) as CSSProperties;
+  })();
 
   const headerChrome = (
     <div className="terminalHeaderChrome" style={termChromeStyle}>
@@ -440,6 +476,7 @@ export function TerminalPage({
                     if (!activeId) return;
                     void terminalWrite(activeId, `${ref} `);
                   }}
+                  style={editorStyle}
                 />
               </div>
               <PaneSplitter
@@ -493,8 +530,15 @@ export function TerminalPage({
             onClick={(event) => event.stopPropagation()}
           >
             <h2 id="preferences-title">Preferences</h2>
-            <p className="modalCopy">Terminal appearance</p>
-            <TerminalThemePanel theme={prefs.theme} onChange={changeTheme} />
+            <p className="modalCopy">Workbench, editor, and terminal themes</p>
+            <ThemePreferences
+              workbenchThemeId={prefs.workbenchThemeId ?? DEFAULT_THEME_PRESET_ID}
+              editorThemeId={prefs.editorThemeId ?? DEFAULT_THEME_PRESET_ID}
+              terminalTheme={prefs.theme}
+              onWorkbenchChange={changeWorkbenchTheme}
+              onEditorChange={changeEditorTheme}
+              onTerminalChange={changeTheme}
+            />
             <div className="modalActions">
               <button type="button" onClick={() => setPrefsOpen(false)}>
                 Done

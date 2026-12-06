@@ -121,6 +121,8 @@ export type TerminalPrefs = {
   workspaceCwd: string | null;
   theme: TerminalTheme;
   fileTreeOpen?: boolean;
+  workbenchThemeId?: string;
+  editorThemeId?: string;
 };
 
 export type WorkspaceDirEntry = {

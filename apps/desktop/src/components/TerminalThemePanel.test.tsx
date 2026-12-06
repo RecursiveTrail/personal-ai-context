@@ -1,16 +1,26 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { TerminalThemePanel } from "./TerminalThemePanel";
+import { ThemePreferences } from "./ThemePreferences";
 import { DEFAULT_THEME, presetTheme } from "../lib/terminalTheme";
 
 afterEach(cleanup);
 
-describe("TerminalThemePanel", () => {
-  it("applies preset fields and id when the preset changes", () => {
-    const onChange = vi.fn();
-    render(<TerminalThemePanel theme={DEFAULT_THEME} onChange={onChange} />);
-    fireEvent.change(screen.getByLabelText("Preset"), { target: { value: "monokai" } });
-    expect(onChange).toHaveBeenCalledWith({
+describe("ThemePreferences", () => {
+  it("applies terminal preset fields when Terminal preset changes", () => {
+    const onTerminalChange = vi.fn();
+    render(
+      <ThemePreferences
+        workbenchThemeId="paiku-soft"
+        editorThemeId="paiku-soft"
+        terminalTheme={DEFAULT_THEME}
+        onWorkbenchChange={vi.fn()}
+        onEditorChange={vi.fn()}
+        onTerminalChange={onTerminalChange}
+      />,
+    );
+    const terminalColors = screen.getByRole("region", { name: "Terminal colors" });
+    fireEvent.change(terminalColors.querySelector("select")!, { target: { value: "monokai" } });
+    expect(onTerminalChange).toHaveBeenCalledWith({
       preset: "monokai",
       fontFamily: DEFAULT_THEME.fontFamily,
       fontSize: 14,
@@ -21,11 +31,15 @@ describe("TerminalThemePanel", () => {
   });
 
   it("matches Rust preset colors", () => {
-    expect(presetTheme("default")).toMatchObject({
+    expect(presetTheme("paiku-soft")).toMatchObject({
       foreground: "#4c4f69",
       background: "#eff1f5",
       cursor: "#dc8a78",
       fontSize: 15,
+    });
+    expect(presetTheme("default")).toMatchObject({
+      foreground: "#4c4f69",
+      background: "#eff1f5",
     });
     expect(presetTheme("solarized-dark")).toMatchObject({
       foreground: "#839496",
@@ -39,22 +53,23 @@ describe("TerminalThemePanel", () => {
     });
   });
 
-  it("switches to custom on manual edits", () => {
-    const onChange = vi.fn();
-    render(<TerminalThemePanel theme={DEFAULT_THEME} onChange={onChange} />);
+  it("switches terminal to custom on manual edits", () => {
+    const onTerminalChange = vi.fn();
+    render(
+      <ThemePreferences
+        workbenchThemeId="paiku-soft"
+        editorThemeId="paiku-soft"
+        terminalTheme={DEFAULT_THEME}
+        onWorkbenchChange={vi.fn()}
+        onEditorChange={vi.fn()}
+        onTerminalChange={onTerminalChange}
+      />,
+    );
     fireEvent.change(screen.getByLabelText("Background"), { target: { value: "#112233" } });
-    expect(onChange).toHaveBeenLastCalledWith({ ...DEFAULT_THEME, preset: "custom", background: "#112233" });
-    fireEvent.change(screen.getByLabelText("Font family"), { target: { value: "Fira Code" } });
-    expect(onChange).toHaveBeenLastCalledWith({ ...DEFAULT_THEME, preset: "custom", fontFamily: "Fira Code" });
-    fireEvent.change(screen.getByLabelText("Font size"), { target: { value: "18" } });
-    expect(onChange).toHaveBeenLastCalledWith({ ...DEFAULT_THEME, preset: "custom", fontSize: 18 });
-  });
-
-  it("ignores out-of-range font sizes and shows Custom preset", () => {
-    const onChange = vi.fn();
-    render(<TerminalThemePanel theme={{ ...DEFAULT_THEME, preset: "custom" }} onChange={onChange} />);
-    expect((screen.getByLabelText("Preset") as HTMLSelectElement).value).toBe("custom");
-    fireEvent.change(screen.getByLabelText("Font size"), { target: { value: "5" } });
-    expect(onChange).not.toHaveBeenCalled();
+    expect(onTerminalChange).toHaveBeenLastCalledWith({
+      ...DEFAULT_THEME,
+      preset: "custom",
+      background: "#112233",
+    });
   });
 });

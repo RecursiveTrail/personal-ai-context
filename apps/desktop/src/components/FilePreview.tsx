@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { formatLineRef, lineRangeFromSelection } from "../lib/lineRef";
 import { readWorkspaceFile, type WorkspaceFileContent } from "../lib/tauriApi";
 import { MarkdownViewer } from "./MarkdownViewer";
@@ -8,6 +8,7 @@ type Props = {
   onClose: () => void;
   onAddToTerminal?: (ref: string) => void;
   canAddToTerminal?: boolean;
+  style?: CSSProperties;
 };
 
 function fileName(path: string): string {
@@ -71,6 +72,7 @@ export function FilePreview({
   onClose,
   onAddToTerminal,
   canAddToTerminal = false,
+  style,
 }: Props) {
   const [content, setContent] = useState<WorkspaceFileContent | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -151,7 +153,12 @@ export function FilePreview({
   };
 
   return (
-    <section ref={paneRef} className="filePreviewPane" aria-label="File preview">
+    <section
+      ref={paneRef}
+      className="filePreviewPane"
+      aria-label="File preview"
+      style={style}
+    >
       <div className="filePreviewTabBar" role="tablist" aria-label="Open files">
         <div className="filePreviewTab isActive" role="tab" aria-selected title={relativePath}>
           <span className="filePreviewTabName">{name}</span>

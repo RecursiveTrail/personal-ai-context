@@ -16,6 +16,12 @@ describe("chromeTokens", () => {
     expect(t.selection).toBe("#acb0be");
   });
 
+  it("maps paiku-soft the same as Soft", () => {
+    const t = chromeTokens({ ...DEFAULT_THEME, preset: "paiku-soft" });
+    expect(t.background).toBe("#eff1f5");
+    expect(t.accent).toBe("#dc8a78");
+  });
+
   it("returns curated Solarized Dark pack", () => {
     const t = chromeTokens(presetTheme("solarized-dark")!);
     expect(t.background).toBe("#002b36");
