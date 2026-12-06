@@ -1,9 +1,12 @@
-//! GitHub Releases update check: semver compare, DMG asset pick, download, digest verify.
+//! GitHub Releases update check: semver compare, DMG asset pick, download, digest verify,
+//! and macOS DMG install + relaunch.
 
+use crate::restart_state::{self, RestartState};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
@@ -342,6 +345,193 @@ pub async fn check_for_updates() -> UpdateCheckResult {
     .await
 }
 
+const NOT_INSTALLED_APP_MSG: &str = "Chit is not running from an installed .app bundle. Open the release page to install the update manually.";
+
+/// Walk ancestors of `path` looking for a directory whose name ends in `.app`.
+pub fn app_bundle_containing(path: &Path) -> Result<PathBuf, String> {
+    for ancestor in path.ancestors() {
+        if ancestor
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(".app"))
+        {
+            return Ok(ancestor.to_path_buf());
+        }
+    }
+    Err(NOT_INSTALLED_APP_MSG.into())
+}
+
+/// Resolve the running `.app` by walking up from `current_exe()`.
+pub fn running_app_bundle() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot resolve current exe: {e}"))?;
+    app_bundle_containing(&exe)
+}
+
+/// Parse mount point from `hdiutil attach` stdout (last `/…` field on a `/dev/…` line).
+/// Kept for unit coverage; production install uses `-mountpoint` instead.
+#[cfg(test)]
+fn parse_hdiutil_mount_point(stdout: &str) -> Result<PathBuf, String> {
+    for line in stdout.lines().rev() {
+        let line = line.trim();
+        if line.is_empty() || !line.starts_with("/dev/") {
+            continue;
+        }
+        if let Some(mount) = line
+            .split('\t')
+            .map(str::trim)
+            .filter(|s| s.starts_with('/') && !s.starts_with("/dev/"))
+            .last()
+        {
+            return Ok(PathBuf::from(mount));
+        }
+        if let Some(mount) = line
+            .split_whitespace()
+            .filter(|s| s.starts_with('/') && !s.starts_with("/dev/"))
+            .last()
+        {
+            return Ok(PathBuf::from(mount));
+        }
+    }
+    Err(format!(
+        "could not parse hdiutil mount point from output: {stdout}"
+    ))
+}
+
+/// Shallow search for `Chit.app` under a DMG mount point.
+fn find_chit_app_in_mount(mount: &Path) -> Result<PathBuf, String> {
+    let direct = mount.join("Chit.app");
+    if direct.is_dir() {
+        return Ok(direct);
+    }
+    let entries = std::fs::read_dir(mount)
+        .map_err(|e| format!("read mount {}: {e}", mount.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("read mount entry: {e}"))?;
+        let path = entry.path();
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            == Some("Chit.app")
+            && path.is_dir()
+        {
+            return Ok(path);
+        }
+        if path.is_dir() {
+            let nested = path.join("Chit.app");
+            if nested.is_dir() {
+                return Ok(nested);
+            }
+        }
+    }
+    Err(format!(
+        "Chit.app not found under DMG mount {}",
+        mount.display()
+    ))
+}
+
+fn hdiutil_detach(mount: &Path) {
+    let _ = Command::new("hdiutil")
+        .args(["detach", "-quiet"])
+        .arg(mount)
+        .status();
+}
+
+/// Mount `dmg`, copy `Chit.app` over `app_bundle` with `ditto`, then detach.
+#[cfg(target_os = "macos")]
+pub fn install_dmg_over_app(dmg: &Path, app_bundle: &Path) -> Result<(), String> {
+    if !dmg.is_file() {
+        return Err(format!("DMG not found: {}", dmg.display()));
+    }
+    if !app_bundle
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".app"))
+    {
+        return Err(format!(
+            "destination is not an .app bundle: {}",
+            app_bundle.display()
+        ));
+    }
+
+    // Known empty mountpoint so we can always detach without parsing stdout.
+    let mount = std::env::temp_dir().join(format!("chit-dmg-mount-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&mount).map_err(|e| format!("create {}: {e}", mount.display()))?;
+
+    let output = Command::new("hdiutil")
+        .args(["attach", "-nobrowse", "-readonly", "-mountpoint"])
+        .arg(&mount)
+        .arg(dmg)
+        .output()
+        .map_err(|e| {
+            let _ = std::fs::remove_dir(&mount);
+            format!("hdiutil attach failed to start: {e}")
+        })?;
+    if !output.status.success() {
+        let _ = std::fs::remove_dir(&mount);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("hdiutil attach failed: {stderr}"));
+    }
+
+    let result = (|| {
+        let source = find_chit_app_in_mount(&mount)?;
+        let status = Command::new("ditto")
+            .arg(&source)
+            .arg(app_bundle)
+            .status()
+            .map_err(|e| format!("ditto failed to start: {e}"))?;
+        if !status.success() {
+            return Err(format!(
+                "ditto failed copying {} → {}",
+                source.display(),
+                app_bundle.display()
+            ));
+        }
+        Ok(())
+    })();
+
+    hdiutil_detach(&mount);
+    let _ = std::fs::remove_dir(&mount);
+    result
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn install_dmg_over_app(_dmg: &Path, _app_bundle: &Path) -> Result<(), String> {
+    Err("in-app install is only supported on macOS; open the release page instead".into())
+}
+
+/// Persist restart state, replace the running `.app` from `dmg_path`, relaunch, exit.
+#[tauri::command]
+pub async fn install_and_restart(
+    app: AppHandle,
+    dmg_path: String,
+    restart: RestartState,
+) -> Result<(), String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, dmg_path, restart);
+        return Err(
+            "in-app install is only supported on macOS; open the release page instead".into(),
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let restart_path = restart_state::restart_state_path()?;
+        restart_state::save_restart_state(&restart_path, &restart)?;
+
+        let bundle = running_app_bundle()?;
+        install_dmg_over_app(Path::new(&dmg_path), &bundle)?;
+
+        Command::new("open")
+            .arg(&bundle)
+            .spawn()
+            .map_err(|e| format!("failed to relaunch {}: {e}", bundle.display()))?;
+
+        app.exit(0);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -516,5 +706,40 @@ mod tests {
         std::fs::write(&path, b"hello").unwrap();
         let err = verify_sha256(&path, "md5:abc").unwrap_err();
         assert!(err.contains("unsupported digest"), "{err}");
+    }
+
+    #[test]
+    fn app_bundle_containing_walks_up_to_dot_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir
+            .path()
+            .join("Foo.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("bin");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, b"x").unwrap();
+        let bundle = app_bundle_containing(&bin).unwrap();
+        assert_eq!(bundle, dir.path().join("Foo.app"));
+    }
+
+    #[test]
+    fn app_bundle_containing_refuses_when_not_inside_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("Contents").join("MacOS").join("bin");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, b"x").unwrap();
+        let err = app_bundle_containing(&bin).unwrap_err();
+        assert!(
+            err.contains("release page") || err.to_ascii_lowercase().contains(".app"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn parse_hdiutil_mount_point_from_tab_line() {
+        let stdout = "/dev/disk4s1\tApple_HFS\t/Volumes/Chit 0.1.7\n";
+        let mount = parse_hdiutil_mount_point(stdout).unwrap();
+        assert_eq!(mount, PathBuf::from("/Volumes/Chit 0.1.7"));
     }
 }
