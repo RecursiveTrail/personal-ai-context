@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-06
+
+### Fixed
+
+- Native macOS terminal grid aligns to the pane, draws upright, and sizes columns from a real monospace font (CSS font stacks no longer collapse the grid to ~15 columns).
+
 ## [0.2.6] - 2026-12-06
 
 ### Added

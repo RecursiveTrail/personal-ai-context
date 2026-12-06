@@ -255,6 +255,58 @@ pub fn parse_hex(input: &str) -> Option<[u8; 3]> {
     ])
 }
 
+/// Map a CSS/`getBoundingClientRect` rect (origin top-left, y down) into an
+/// NSView-local rect. Non-flipped AppKit views use a bottom-left origin.
+pub fn css_rect_to_view_local(
+    view_height: f64,
+    flipped: bool,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> (f64, f64, f64, f64) {
+    let origin_y = if flipped {
+        y
+    } else {
+        view_height - y - height
+    };
+    (x, origin_y, width, height)
+}
+
+/// Pick a real PostScript font name from a CSS `font-family` stack.
+pub fn resolve_mono_font_name(family: &str) -> String {
+    for raw in family.split(',') {
+        let name = raw.trim().trim_matches('"').trim_matches('\'');
+        if name.is_empty() {
+            continue;
+        }
+        if name.eq_ignore_ascii_case("monospace")
+            || name.eq_ignore_ascii_case("ui-monospace")
+            || name.eq_ignore_ascii_case("SF Mono")
+            || name.eq_ignore_ascii_case("SFMono-Regular")
+        {
+            return "Menlo".to_string();
+        }
+        if font_exists(name) {
+            return name.to_string();
+        }
+    }
+    "Menlo".to_string()
+}
+
+fn font_exists(name: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let ns_name = objc2_foundation::NSString::from_str(name);
+        objc2_app_kit::NSFont::fontWithName_size(&ns_name, 12.0).is_some()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = name;
+        false
+    }
+}
+
 pub fn grid_size(width: f64, height: f64, cell_w: f64, cell_h: f64) -> (u16, u16) {
     if cell_w < 1.0 || cell_h < 1.0 || width < 1.0 || height < 1.0 {
         return (2, 2);
@@ -461,7 +513,8 @@ fn attach_view(content: &objc2_app_kit::NSView, view: &TermView) {
     } else {
         content.addSubview(as_view);
     }
-    as_view.setWantsLayer(true);
+    // Do not enable wantsLayer: a layer-backed flipped NSView inverts (or otherwise
+    // scrambles) drawRect output, which is exactly the black/misplaced terminal grid.
     as_view.setHidden(true);
 }
 
@@ -620,14 +673,7 @@ impl TermView {
     fn sync_font(&self, family: &str, size: f64) {
         let size = size.clamp(8.0, 72.0);
         let tenths = (size * 10.0).round() as i32;
-        let name = if family.trim().is_empty()
-            || family.eq_ignore_ascii_case("monospace")
-            || family.eq_ignore_ascii_case("ui-monospace")
-        {
-            "Menlo".to_string()
-        } else {
-            family.to_string()
-        };
+        let name = resolve_mono_font_name(family);
         if *self.ivars().font_key.borrow() == (name.clone(), tenths) {
             return;
         }
@@ -635,11 +681,16 @@ impl TermView {
         let font = font_named(&name, size);
         let sample = objc2_foundation::NSString::from_str("M");
         let attrs = text_attrs(&font, &color_rgb([255, 255, 255]));
+        // Measure a real monospace cell ("M"), not maximumAdvancement — system UI
+        // fallback fonts report a huge max advance (~35pt) that collapses the grid.
         let measured = unsafe { sample.sizeWithAttributes(Some(&attrs)) };
         let ascender = font.ascender().max(1.0);
         let descender = font.descender();
         let leading = font.leading();
-        let cell_h = (ascender - descender + leading).ceil().max(measured.height).max(1.0);
+        let cell_h = (ascender - descender + leading)
+            .ceil()
+            .max(measured.height)
+            .max(1.0);
         let cell_w = measured.width.max(1.0);
         self.ivars().cell_w.set(cell_w);
         self.ivars().cell_h.set(cell_h);
@@ -690,7 +741,7 @@ impl TermView {
         };
         let cell_w = self.ivars().cell_w.get();
         let cell_h = self.ivars().cell_h.get();
-        let baseline = self.ivars().ascender.get();
+        // Flipped NSView: drawAtPoint uses the top-left of the string's bounding box.
         for row in 0..rows {
             for span in row_spans(screen, row, palette) {
                 let x = PAD + span.col as f64 * cell_w;
@@ -707,7 +758,7 @@ impl TermView {
                     let attrs = text_attrs(&font, &color_rgb(span.fg));
                     unsafe {
                         text.drawAtPoint_withAttributes(
-                            objc2_foundation::NSPoint::new(x, y + baseline),
+                            objc2_foundation::NSPoint::new(x, y),
                             Some(&attrs),
                         );
                     }
@@ -729,7 +780,7 @@ impl TermView {
                     let attrs = text_attrs(&font, &color_rgb(bg));
                     unsafe {
                         text.drawAtPoint_withAttributes(
-                            objc2_foundation::NSPoint::new(x, y + baseline),
+                            objc2_foundation::NSPoint::new(x, y),
                             Some(&attrs),
                         );
                     }
@@ -875,16 +926,19 @@ fn view_frame(
     width: f64,
     height: f64,
 ) -> objc2_foundation::NSRect {
-    let css = objc2_foundation::NSRect::new(
-        objc2_foundation::NSPoint::new(x, y),
-        objc2_foundation::NSSize::new(width, height),
-    );
-    if let Some(webview) = find_webview(content) {
-        return webview.convertRect_toView(css, Some(content));
-    }
-    let bounds = content.bounds();
+    // getBoundingClientRect is CSS top-left. Map into the content view using the
+    // webview's frame in that space (parent is not flipped). Avoid convertRect +
+    // isFlipped — those disagree with CSS viewport coords on WKWebView.
+    let (origin_x, origin_y, view_h) = if let Some(webview) = find_webview(content) {
+        let frame = webview.frame();
+        (frame.origin.x, frame.origin.y, frame.size.height)
+    } else {
+        let bounds = content.bounds();
+        (0.0, 0.0, bounds.size.height)
+    };
+    let (_, local_y, _, _) = css_rect_to_view_local(view_h, false, x, y, width, height);
     objc2_foundation::NSRect::new(
-        objc2_foundation::NSPoint::new(x, bounds.size.height - y - height),
+        objc2_foundation::NSPoint::new(origin_x + x, origin_y + local_y),
         objc2_foundation::NSSize::new(width, height),
     )
 }
@@ -1007,5 +1061,30 @@ mod tests {
     fn parse_hex_reads_css_colors() {
         assert_eq!(parse_hex("#dc8a78"), Some([0xdc, 0x8a, 0x78]));
         assert_eq!(parse_hex("nope"), None);
+    }
+
+    #[test]
+    fn css_rect_flips_y_for_bottom_left_views() {
+        // Pane near the top of an 800pt webview must sit near the top in AppKit
+        // (origin near height - y - h), not at CSS y measured from the bottom.
+        let (x, y, w, h) = css_rect_to_view_local(800.0, false, 220.0, 60.0, 500.0, 700.0);
+        assert_eq!((x, y, w, h), (220.0, 40.0, 500.0, 700.0));
+    }
+
+    #[test]
+    fn css_rect_keeps_y_for_flipped_views() {
+        let (x, y, w, h) = css_rect_to_view_local(800.0, true, 220.0, 60.0, 500.0, 700.0);
+        assert_eq!((x, y, w, h), (220.0, 60.0, 500.0, 700.0));
+    }
+
+    #[test]
+    fn resolve_mono_font_name_handles_css_stacks_and_generics() {
+        assert_eq!(resolve_mono_font_name("monospace"), "Menlo");
+        assert_eq!(resolve_mono_font_name("SF Mono, Menlo, monospace"), "Menlo");
+        assert_eq!(
+            resolve_mono_font_name("Menlo, Monaco, 'Courier New', monospace"),
+            "Menlo"
+        );
+        assert_eq!(resolve_mono_font_name(""), "Menlo");
     }
 }
