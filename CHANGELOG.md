@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-06
+
+### Fixed
+
+- Ghostty typing: use AppKit `interpretKeyEvents` + minimal `NSTextInputClient` (`insertText` / newline / delete), stop calling `makeFirstResponder` on every identical bounds tick (that thrash ate keys), and only re-arm the key-host pointer when the pane stays visible.
+
 ## [0.3.4] - 2026-12-06
 
 ### Fixed

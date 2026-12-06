@@ -11,9 +11,11 @@ use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly};
+use objc2::runtime::{AnyObject, Sel};
 use objc2_app_kit::{
     NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSTrackingArea, NSTrackingAreaOptions,
 };
+use objc2_foundation::{NSArray, NSAttributedString, NSPoint, NSRange, NSRect, NSString, NSUInteger};
 use parking_lot::Mutex;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -36,6 +38,15 @@ static KEY_MONITOR: Once = Once::new();
 
 struct HostIvars {
     surface: Cell<*mut c_void>,
+    /// Set when `insertText:` ran inside `interpretKeyEvents:` for this keyDown.
+    ate_text: Cell<bool>,
+}
+
+enum ArmMode {
+    /// Restore ACTIVE_KEY_HOST only; claim focus if we were previously unarmed.
+    PointerOnly,
+    /// makeFirstResponder + Ghostty surface focus (click / tab show).
+    ClaimFocus,
 }
 
 objc2::define_class!(
@@ -83,7 +94,7 @@ objc2::define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &objc2_app_kit::NSEvent) {
-            set_active_key_host(Some(self));
+            arm_key_host(self, ArmMode::ClaimFocus);
             self.focus_and_mouse(event, true);
         }
 
@@ -143,12 +154,7 @@ objc2::define_class!(
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &objc2_app_kit::NSEvent) {
-            let action = if event.isARepeat() {
-                ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_REPEAT
-            } else {
-                ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS
-            };
-            self.send_key(event, action);
+            self.handle_key_down(event);
         }
 
         #[unsafe(method(keyUp:))]
@@ -163,6 +169,115 @@ objc2::define_class!(
         fn flags_changed(&self, event: &objc2_app_kit::NSEvent) {
             self.send_key(event, ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS);
         }
+
+        // --- NSTextInputClient (minimal) so interpretKeyEvents can deliver text ---
+
+        #[unsafe(method(insertText:replacementRange:))]
+        fn insert_text_replacement_range(&self, string: &AnyObject, _replacement: NSRange) {
+            self.ivars().ate_text.set(true);
+            let text = nsobject_to_string(string);
+            if !text.is_empty() {
+                self.inject_plain(&text);
+            }
+        }
+
+        #[unsafe(method(doCommandBySelector:))]
+        fn do_command_by_selector(&self, selector: Sel) {
+            let name = selector.name().to_string_lossy();
+            match name.as_ref() {
+                "insertNewline:" | "insertLineBreak:" | "insertContainerBreak:" => {
+                    self.ivars().ate_text.set(true);
+                    self.inject_plain("\r");
+                }
+                "deleteBackward:" => {
+                    self.ivars().ate_text.set(true);
+                    self.inject_key_code(51); // kVK_Delete
+                }
+                "deleteForward:" => {
+                    self.ivars().ate_text.set(true);
+                    self.inject_key_code(117); // kVK_ForwardDelete
+                }
+                "cancelOperation:" => {
+                    self.ivars().ate_text.set(true);
+                    self.inject_key_code(53); // kVK_Escape
+                }
+                _ => {}
+            }
+        }
+
+        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
+        fn set_marked_text(
+            &self,
+            _string: &AnyObject,
+            _selected: NSRange,
+            _replacement: NSRange,
+        ) {
+        }
+
+        #[unsafe(method(unmarkText))]
+        fn unmark_text(&self) {}
+
+        #[unsafe(method(selectedRange))]
+        fn selected_range(&self) -> NSRange {
+            NSRange {
+                location: 0,
+                length: 0,
+            }
+        }
+
+        #[unsafe(method(markedRange))]
+        fn marked_range(&self) -> NSRange {
+            NSRange {
+                location: NSUInteger::MAX / 2, // NSNotFound-ish; empty marked range
+                length: 0,
+            }
+        }
+
+        #[unsafe(method(hasMarkedText))]
+        fn has_marked_text(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(attributedSubstringForProposedRange:actualRange:))]
+        fn attributed_substring_for_proposed_range(
+            &self,
+            _range: NSRange,
+            _actual: *mut NSRange,
+        ) -> *mut NSAttributedString {
+            ptr::null_mut()
+        }
+
+        #[unsafe(method(validAttributesForMarkedText))]
+        fn valid_attributes_for_marked_text(&self) -> *mut NSArray {
+            // Empty immutable array; leaked once is fine for process lifetime.
+            static ONCE: Once = Once::new();
+            static mut ARR: *mut NSArray = ptr::null_mut();
+            ONCE.call_once(|| {
+                let empty: Retained<NSArray> = NSArray::new();
+                unsafe {
+                    ARR = Retained::into_raw(empty);
+                }
+            });
+            unsafe { ARR }
+        }
+
+        #[unsafe(method(firstRectForCharacterRange:actualRange:))]
+        fn first_rect_for_character_range(
+            &self,
+            _range: NSRange,
+            _actual: *mut NSRange,
+        ) -> NSRect {
+            let frame = self.ns().window()
+                .map(|w| w.convertRectToScreen(self.ns().convertRect_toView(self.ns().bounds(), None)))
+                .unwrap_or(NSRect::new(NSPoint::new(0.0, 0.0), objc2_foundation::NSSize::new(0.0, 0.0)));
+            // Caret approx: bottom-left of the host.
+            NSRect::new(frame.origin, objc2_foundation::NSSize::new(1.0, 1.0))
+        }
+
+        #[unsafe(method(characterIndexForPoint:))]
+        fn character_index_for_point(&self, _point: NSPoint) -> NSUInteger {
+            0
+        }
     }
 );
 
@@ -174,6 +289,7 @@ impl GhosttyHostView {
     fn create(mtm: objc2::MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(HostIvars {
             surface: Cell::new(ptr::null_mut()),
+            ate_text: Cell::new(false),
         });
         let frame = objc2_foundation::NSRect::new(
             objc2_foundation::NSPoint::new(0.0, 0.0),
@@ -212,6 +328,67 @@ impl GhosttyHostView {
             unsafe {
                 ghostty_ffi::surface_set_focus(surface, true);
             }
+        }
+    }
+
+    /// Ghostty's path: interpretKeyEvents → insertText / doCommand, else raw key.
+    fn handle_key_down(&self, event: &objc2_app_kit::NSEvent) {
+        self.ivars().ate_text.set(false);
+        let events = NSArray::from_slice(&[event]);
+        self.ns().interpretKeyEvents(&events);
+        if self.ivars().ate_text.get() {
+            return;
+        }
+        let action = if event.isARepeat() {
+            ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_REPEAT
+        } else {
+            ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS
+        };
+        self.send_key(event, action);
+    }
+
+    fn inject_plain(&self, text: &str) {
+        let surface = self.ivars().surface.get();
+        if surface.is_null() || text.is_empty() {
+            return;
+        }
+        let cleaned = text.replace('\0', "");
+        let Ok(c) = CString::new(cleaned.as_str()) else {
+            return;
+        };
+        unsafe {
+            ghostty_sys::ghostty_surface_text(surface, c.as_ptr(), cleaned.len());
+        }
+        // Nudge Ghostty's loop so paste/text IO flushes promptly under embed.
+        let app = GHOSTTY_APP.load(Ordering::Acquire);
+        if !app.is_null() {
+            unsafe {
+                ghostty_ffi::app_tick(app);
+            }
+        }
+    }
+
+    fn inject_key_code(&self, keycode: u16) {
+        let surface = self.ivars().surface.get();
+        if surface.is_null() {
+            return;
+        }
+        let key = ghostty_sys::ghostty_input_key_s {
+            action: ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS,
+            mods: ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_NONE,
+            consumed_mods: ghostty_sys::ghostty_input_mods_e_GHOSTTY_MODS_NONE,
+            keycode: u32::from(keycode),
+            text: ptr::null(),
+            unshifted_codepoint: 0,
+            composing: false,
+        };
+        unsafe {
+            let _ = ghostty_sys::ghostty_surface_key(surface, key);
+            let release = ghostty_sys::ghostty_input_key_s {
+                action: ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_RELEASE,
+                ..key
+            };
+            let _ = ghostty_sys::ghostty_surface_key(surface, release);
         }
     }
 
@@ -330,6 +507,16 @@ impl GhosttyHostView {
     }
 }
 
+fn nsobject_to_string(obj: &AnyObject) -> String {
+    if let Some(s) = obj.downcast_ref::<NSString>() {
+        return s.to_string();
+    }
+    if let Some(attr) = obj.downcast_ref::<NSAttributedString>() {
+        return attr.string().to_string();
+    }
+    String::new()
+}
+
 /// Mirror Ghostty.NSEvent.ghosttyCharacters.
 fn ghostty_key_text(event: &objc2_app_kit::NSEvent) -> Option<CString> {
     let chars = event.characters()?.to_string();
@@ -408,12 +595,7 @@ fn ensure_key_monitor() {
             }
             match event.r#type() {
                 NSEventType::KeyDown => {
-                    let action = if event.isARepeat() {
-                        ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_REPEAT
-                    } else {
-                        ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS
-                    };
-                    host.send_key(event, action);
+                    host.handle_key_down(event);
                     ptr::null_mut()
                 }
                 NSEventType::KeyUp => {
@@ -442,14 +624,25 @@ fn ensure_key_monitor() {
     });
 }
 
-fn set_active_key_host(host: Option<&GhosttyHostView>) {
+fn arm_key_host(host: &GhosttyHostView, mode: ArmMode) {
     ensure_key_monitor();
-    match host {
-        Some(h) => {
-            ACTIVE_KEY_HOST.store(h as *const GhosttyHostView as *mut c_void, Ordering::Release);
-            ACTIVE_SURFACE.store(h.ivars().surface.get(), Ordering::Release);
-            h.claim_focus();
+    let ptr = host as *const GhosttyHostView as *mut c_void;
+    let prev = ACTIVE_KEY_HOST.swap(ptr, Ordering::AcqRel);
+    ACTIVE_SURFACE.store(host.ivars().surface.get(), Ordering::Release);
+    match mode {
+        ArmMode::PointerOnly => {
+            // Re-arm after a hide flicker without makeFirstResponder spam.
+            if prev.is_null() {
+                host.claim_focus();
+            }
         }
+        ArmMode::ClaimFocus => host.claim_focus(),
+    }
+}
+
+fn set_active_key_host(host: Option<&GhosttyHostView>) {
+    match host {
+        Some(h) => arm_key_host(h, ArmMode::ClaimFocus),
         None => {
             ACTIVE_KEY_HOST.store(ptr::null_mut(), Ordering::Release);
             ACTIVE_SURFACE.store(ptr::null_mut(), Ordering::Release);
@@ -876,14 +1069,14 @@ impl GhosttyOverlay {
         let same_bg = prev.as_ref().is_some_and(|p| p.bg == next.bg);
 
         // Cheap geometry no-op: React/MutationObserver spam identical bounds.
-        // Still re-arm key routing — a brief visible=false clears ACTIVE_KEY_HOST,
-        // then identical visible bounds used to return here with keys still dead.
+        // Re-arm the key-host pointer without makeFirstResponder (that thrash
+        // previously made typing impossible).
         if same_session && same_frame && same_bg {
             let hosts = self.hosts.lock();
             if let Some(slot) = hosts.get(&session) {
                 let host = unsafe { &*(slot.ptr as *const GhosttyHostView) };
                 if !host.ns().isHidden() {
-                    set_active_key_host(Some(host));
+                    arm_key_host(host, ArmMode::PointerOnly);
                 }
             }
             return Ok(());
@@ -925,8 +1118,15 @@ impl GhosttyOverlay {
             }
         }
 
-        // Always route keys to this visible Ghostty host (not WKWebView/JS).
-        set_active_key_host(Some(host));
+        // Route keys to this visible Ghostty host (not WKWebView/JS).
+        arm_key_host(
+            host,
+            if same_session {
+                ArmMode::PointerOnly
+            } else {
+                ArmMode::ClaimFocus
+            },
+        );
 
         *self.last.lock() = Some(next);
         Ok(())
