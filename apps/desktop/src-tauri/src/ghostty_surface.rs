@@ -30,6 +30,8 @@ static INIT_ERROR: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static TICK_PENDING: AtomicBool = AtomicBool::new(false);
 /// Visible Ghostty host that should receive keys (not WKWebView / JS).
 static ACTIVE_KEY_HOST: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+/// Active surface for clipboard complete callbacks.
+static ACTIVE_SURFACE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static KEY_MONITOR: Once = Once::new();
 
 struct HostIvars {
@@ -389,10 +391,12 @@ fn set_active_key_host(host: Option<&GhosttyHostView>) {
     match host {
         Some(h) => {
             ACTIVE_KEY_HOST.store(h as *const GhosttyHostView as *mut c_void, Ordering::Release);
+            ACTIVE_SURFACE.store(h.ivars().surface.get(), Ordering::Release);
             h.claim_focus();
         }
         None => {
             ACTIVE_KEY_HOST.store(ptr::null_mut(), Ordering::Release);
+            ACTIVE_SURFACE.store(ptr::null_mut(), Ordering::Release);
         }
     }
 }
@@ -436,26 +440,74 @@ unsafe extern "C" fn action_cb(
 unsafe extern "C" fn read_clipboard_cb(
     _userdata: *mut c_void,
     _loc: ghostty_sys::ghostty_clipboard_e,
-    _state: *mut c_void,
+    state: *mut c_void,
 ) -> bool {
-    false
+    let _ = _loc;
+    let surface = ACTIVE_SURFACE.load(Ordering::Acquire);
+    if surface.is_null() {
+        return false;
+    }
+    let text = crate::clipboard::read_text().unwrap_or_default();
+    let Ok(c) = CString::new(text) else {
+        return false;
+    };
+    ghostty_sys::ghostty_surface_complete_clipboard_request(
+        surface,
+        c.as_ptr(),
+        state,
+        true,
+    );
+    true
 }
 
 unsafe extern "C" fn confirm_read_clipboard_cb(
     _userdata: *mut c_void,
     _str: *const std::os::raw::c_char,
-    _state: *mut c_void,
+    state: *mut c_void,
     _request: ghostty_sys::ghostty_clipboard_request_e,
 ) {
+    // Allow paste/OSC-52 read without an extra prompt for now (prefs ask UI is web-side).
+    let surface = ACTIVE_SURFACE.load(Ordering::Acquire);
+    if surface.is_null() {
+        return;
+    }
+    let text = if _str.is_null() {
+        crate::clipboard::read_text().unwrap_or_default()
+    } else {
+        std::ffi::CStr::from_ptr(_str)
+            .to_string_lossy()
+            .into_owned()
+    };
+    let Ok(c) = CString::new(text) else {
+        return;
+    };
+    ghostty_sys::ghostty_surface_complete_clipboard_request(surface, c.as_ptr(), state, true);
 }
 
 unsafe extern "C" fn write_clipboard_cb(
     _userdata: *mut c_void,
     _loc: ghostty_sys::ghostty_clipboard_e,
-    _content: *const ghostty_sys::ghostty_clipboard_content_s,
-    _len: usize,
+    content: *const ghostty_sys::ghostty_clipboard_content_s,
+    len: usize,
     _confirm: bool,
 ) {
+    let _ = _loc;
+    if content.is_null() || len == 0 {
+        return;
+    }
+    let items = std::slice::from_raw_parts(content, len);
+    for item in items {
+        if item.data.is_null() {
+            continue;
+        }
+        let text = std::ffi::CStr::from_ptr(item.data)
+            .to_string_lossy()
+            .into_owned();
+        if !text.is_empty() {
+            let _ = crate::clipboard::write_text(text);
+            break;
+        }
+    }
 }
 
 unsafe extern "C" fn close_surface_cb(_userdata: *mut c_void, _process_alive: bool) {}
@@ -711,6 +763,8 @@ impl GhosttyOverlay {
                     surface,
                     scheme_for_background(&bounds.background),
                 );
+                // Kick the event loop so the first prompt paints promptly.
+                ghostty_ffi::app_tick(app);
             }
             drop((cwd_c, term_k, term_v, color_k, color_v));
 

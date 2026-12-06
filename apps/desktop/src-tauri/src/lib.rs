@@ -547,11 +547,18 @@ async fn clear_workspace_folder(
 #[tauri::command]
 async fn terminal_cd(
     sessions: State<'_, Arc<TerminalSessions>>,
+    surface: State<'_, Arc<SurfaceHub>>,
     id: String,
     path: Option<String>,
 ) -> Result<(), String> {
     let path_buf = path.as_ref().map(PathBuf::from);
-    sessions.cd(&id, path_buf.as_deref())
+    sessions.set_cwd(&id, path_buf.as_deref())?;
+    let cmd = terminal::cd_command(path_buf.as_deref());
+    // Ghostty-owned shell: inject cd into the visible surface (same process user sees).
+    if surface.inject_text(&id, &cmd) {
+        return Ok(());
+    }
+    sessions.write(&id, &cmd)
 }
 
 #[tauri::command]

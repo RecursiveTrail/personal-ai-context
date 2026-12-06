@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-06
+
+### Changed
+
+- macOS Terminal defaults to GhosttyKit when `vendor/GhosttyKit.xcframework` is present: single Ghostty-owned shell per tab (no dual portable-pty); keys via AppKit monitor; write/paste/`cd` inject into the visible surface; clipboard callbacks; bounds dedupe. Opt out with `PAIKU_GHOSTTY=0` (TermView). Missing kit still builds TermView; Ghostty init failure falls back to web xterm.
+
 ## [0.3.2] - 2026-12-06
 
 ### Fixed

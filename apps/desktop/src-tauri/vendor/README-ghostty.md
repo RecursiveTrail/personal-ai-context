@@ -1,7 +1,7 @@
 # GhosttyKit vendor (Paiku macOS terminal)
 
-Paiku can embed **GhosttyKit** (full libghostty + Metal) as an **opt-in** macOS terminal grid.
-**Default builds use `TermView` (Paiku PTY)** — set `PAIKU_GHOSTTY=1` when running `cargo` / `tauri build` to link GhosttyKit.
+Paiku embeds **GhosttyKit** (full libghostty + Metal) as the **default** macOS terminal grid when this xcframework is present.
+Force `TermView` (Paiku PTY) with `PAIKU_GHOSTTY=0`. Missing kit → TermView automatically.
 See [`docs/superpowers/specs/2026-12-06-paiku-libghostty-terminal-design.md`](../../../../docs/superpowers/specs/2026-12-06-paiku-libghostty-terminal-design.md).
 
 ## Pins
@@ -71,3 +71,20 @@ vendor/
   README-ghostty.md          (this file)
   GhosttyKit.xcframework/    (ReleaseFast, native arm64)
 ```
+
+## Local acceptance / smoke
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+export CARGO_TARGET_DIR="${TMPDIR:-/tmp}/personal-os-desktop-target"
+npm run tauri:dev -w @personal-os/desktop
+# TermView only: PAIKU_GHOSTTY=0 npm run tauri:dev -w @personal-os/desktop
+```
+
+Then on `#/terminal`:
+
+1. Prompt visible; type printable + Enter; Ctrl+C interrupts.
+2. `tput cols` roughly matches pane width after resize.
+3. `terminal_write` / paste / workspace `cd` hit the same shell.
+4. Update / Preferences hide the overlay (dialog fully visible).
+5. Cursor (or similar) agent TUI fills the pane without a half-width column.

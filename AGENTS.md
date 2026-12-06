@@ -44,7 +44,7 @@ For Paiku Terminal work, set `CARGO_TARGET_DIR` to a local disk (default scripts
 - **Pack format is the contract** between capture and server. Change it via TDD in `pack-core`, then fixtures, then consumers. Canonical spec: [`docs/pack-format.md`](docs/pack-format.md).
 - Keep `@personal-os/pack-core` browser-safe; parsing/`node:*` stay behind `/parse` and `/node` entry points.
 - Put shared server behavior in `packService.ts`; keep MCP and HTTP adapters thin.
-- **Paiku native terminal (macOS):** default is NSView `TermView` over the Paiku PTY. GhosttyKit is **opt-in** (`PAIKU_GHOSTTY=1`) until the embed is reliable — never a hidden web xterm underlay. App modals must hide the overlay (`chromeObscured` and/or `.modalBackdrop`) or the dialog paints underneath. Measure the **panes** box (not an empty abspos host) or agent TUIs get half-width. Full invariants: [`docs/agent-kb/paiku-terminal.md`](docs/agent-kb/paiku-terminal.md).
+- **Paiku native terminal (macOS):** default is GhosttyKit Metal when the vendored xcframework is present; otherwise NSView `TermView` over the Paiku PTY. Force TermView with `PAIKU_GHOSTTY=0`. Never a hidden web xterm underlay when native owns. App modals must hide the overlay (`chromeObscured` and/or `.modalBackdrop`) or the dialog paints underneath. Measure the **panes** box (not an empty abspos host) or agent TUIs get half-width. Full invariants: [`docs/agent-kb/paiku-terminal.md`](docs/agent-kb/paiku-terminal.md).
 - **Do not silently break Terminal product features** while touching the grid: workspace Open/Clear + active-tab `cd`, file tree/preview, themes, clipboard prefs, pane splitters, multi-tab session lifecycle, restart snapshot, Skills, Connect MCP, or Capture sync.
 
 ## Doc hygiene (required)

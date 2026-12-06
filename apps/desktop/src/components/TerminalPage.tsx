@@ -223,7 +223,8 @@ export function TerminalPage({
       lastKey = key;
       void setTerminalSurface(bounds).then(
         (owns) => {
-          // Sticky once native: never remount xterm for overlay hide/show.
+          // Sticky once native succeeds so modal hide (still owns=true) does not remount xterm.
+          // If the first probe returns false (Ghostty failed), stay on web fallback.
           setNativeGrid((prev) => (prev === true ? true : owns));
         },
         () => {

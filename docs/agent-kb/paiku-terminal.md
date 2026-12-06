@@ -8,11 +8,11 @@ Read this before changing `#/terminal`, `terminal_surface*`, Ghostty/NSView over
 |-------|------|
 | React (`TerminalPage`) | Tabs, workspace tree/preview, themes, prefs, measuring the pane, calling `terminal_surface_set_bounds` |
 | `SurfaceHub` | macOS overlay lifecycle; returns `true` when native owns painting |
-| GhosttyKit path (`cfg(ghostty_kit)`, **opt-in**) | Metal grid + Ghostty-owned shell; only when built with `PAIKU_GHOSTTY=1` + vendored xcframework. Not default — 0.3.0–0.3.1 embeds swallowed keys / failed to paint. |
-| NSView path (`TermView`, **default**) | Paints Paiku `portable-pty` bytes; keys go to that PTY |
-| `@xterm` | **Lazy fallback only** when `apply_bounds` returns false (non-macOS or native miss) |
+| GhosttyKit path (`cfg(ghostty_kit)`, **default** when kit present) | Metal grid + **one Ghostty-owned shell per tab** (no dual portable-pty). Keys via AppKit local monitor → `ghostty_surface_key`. Writes/paste/`cd` → `ghostty_surface_text`. |
+| NSView path (`TermView`) | Compile-time fallback when kit missing or `PAIKU_GHOSTTY=0`; paints Paiku `portable-pty` bytes |
+| `@xterm` | **Lazy fallback only** when `apply_bounds` returns false (non-macOS or Ghostty init miss) |
 
-GhosttyKit is linked only when `apps/desktop/src-tauri/vendor/GhosttyKit.xcframework` exists (gitignored). Build it per [`apps/desktop/src-tauri/vendor/README-ghostty.md`](../../apps/desktop/src-tauri/vendor/README-ghostty.md) (Ghostty `v1.3.1`, Zig `0.15.2`, **ReleaseFast**, full Xcode + Metal toolchain). Without it, macOS falls back to `TermView`.
+GhosttyKit links when `apps/desktop/src-tauri/vendor/GhosttyKit.xcframework` exists (gitignored). Build it per [`apps/desktop/src-tauri/vendor/README-ghostty.md`](../../apps/desktop/src-tauri/vendor/README-ghostty.md) (Ghostty `v1.3.1`, Zig `0.15.2`, **ReleaseFast**, full Xcode + Metal toolchain). Force TermView with `PAIKU_GHOSTTY=0`.
 
 ## Hard invariants (do not regress)
 
@@ -23,7 +23,7 @@ GhosttyKit is linked only when `apps/desktop/src-tauri/vendor/GhosttyKit.xcframe
 4. **Pass `viewportHeight: window.innerHeight`** with bounds so windowed titlebar / safe-area underlap can be corrected in `view_frame` / `css_top_inset`.
 5. **Ghostty sizes are backing pixels.** `surface_set_size` uses `frame * backingScaleFactor`, plus `surface_set_content_scale`. Points-only sizes break retina layout.
 5b. **Never call `set_size` / `makeFirstResponder` / `surface_refresh` on every bounds IPC.** Dedupe identical frames (React MutationObserver spam). Resizing or stealing first responder every rAF causes severe lag and makes typing impossible.
-6. **Agent I/O lands on the visible shell.** With GhosttyKit, `terminal_write` and paste go through `SurfaceHub::inject_text` → `ghostty_surface_text` for that `session_id`. Do not “fix” by writing only to the unused Paiku PTY while Ghostty owns the display.
+6. **Agent I/O lands on the visible shell.** With GhosttyKit there is **no** portable-pty for that tab — `terminal_write` / paste / `cd` must go through `SurfaceHub::inject_text` → `ghostty_surface_text`. Never spawn a second shell “for session APIs.”
 7. **One Ghostty surface per tab `session_id`.** Hide inactive hosts; free on `terminal_close` / `drop_session`. Do not share one surface across tabs without an explicit redesign.
 8. **Keep non-grid Terminal features working:** workspace Open/Clear folder, active-tab `cd`, file tree + preview, theme/prefs (including clipboard ask/allow/deny), pane splitters, restart snapshot tabs, header slot tabs.
 9. **`TERM=xterm-256color` and `COLORTERM=truecolor`** on shells (Paiku PTY `build_command` and Ghostty surface env). Dropping these breaks modern agent TUIs.
@@ -52,7 +52,8 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer   # when linking
 
 npm test -w @personal-os/desktop -- src/components/TerminalPage.test.tsx
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
-# Optional Ghostty smoke: cargo test --lib ghostty_ffi
+# Ghostty smoke (default when kit present): cargo test --lib ghostty_ffi
+# TermView-only: PAIKU_GHOSTTY=0 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
 npm run tauri:dev -w @personal-os/desktop
 ```
 

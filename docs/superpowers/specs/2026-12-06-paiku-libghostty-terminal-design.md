@@ -20,9 +20,9 @@ Success looks like: Cursor / Claude Code / Codex agent TUIs fill the pane, stay 
 | Engine | **Full libghostty / GhosttyKit** (Metal GPU + VT), not `libghostty-vt` alone |
 | Platform v1 | **macOS Apple Silicon first** (native xcframework). Intel / universal later if needed |
 | Non-macOS | Keep existing web `@xterm` path (`SurfaceHub::apply_bounds` → false) |
-| Homemade `TermView` painter | **Retire** on macOS once Ghostty surface is sticky-owned (same probe pattern as today) |
-| PTY ownership (v1) | Keep **`portable-pty` + `TerminalSessions`**; feed bytes into Ghostty surface and route keyed input back to the PTY. Avoid rewriting session lifecycle / restart snapshots in the first cut |
-| PTY ownership (follow-up) | Optionally let Ghostty own the child process once multi-surface + cwd/restart are proven |
+| Homemade `TermView` painter | Compile-time fallback when kit missing or `PAIKU_GHOSTTY=0` |
+| PTY ownership | **Ghostty owns the child shell** per tab (libghostty C API has no “feed PTY bytes into surface”). `TerminalSessions` tracks id/cwd/title only when `ghostty_kit`; no dual `portable-pty`. Writes/paste/`cd` → `ghostty_surface_text` |
+| TermView / portable-pty | Fallback / opt-out path; Linux/Windows use `@xterm` + PTY |
 | Theme bridge | Map Paiku `TerminalTheme` (font, size, fg/bg/cursor, ANSI) into `ghostty_config` / surface config on apply |
 | Clipboard | Reuse Paiku ask / allow / deny via Ghostty clipboard callbacks |
 | Overlay contract | Unchanged: hide surface when `chromeObscured` / `.modalBackdrop` / `visible=false` |
@@ -43,16 +43,19 @@ Success looks like: Cursor / Claude Code / Codex agent TUIs fill the pane, stay 
 ```text
  React TerminalPage
    ├─ tabs / file tree / preview / prefs   (unchanged)
-   └─ measure host → setTerminalSurface(bounds+theme)
+   └─ measure host → setTerminalSurface(bounds+theme+cwd)
             │
             ▼
- SurfaceHub (Rust)
-   ├─ macOS: GhosttySurfaceHost
+ SurfaceHub (Rust)  [cfg(ghostty_kit) when kit present]
+   ├─ GhosttyOverlay (one surface per session_id)
    │     ├─ ghostty_app + ghostty_surface (Metal NSView over WKWebView)
-   │     ├─ wakeup / action / clipboard callbacks
-   │     ├─ bounds + theme → config / resize
-   │     └─ PTY bytes in  ←→  key/paste bytes out  (TerminalSessions)
-   └─ else: return false → XtermPane fallback
+   │     ├─ Ghostty-owned shell (cwd/TERM/COLORTERM on create)
+   │     ├─ NSEvent local monitor → ghostty_surface_key (not JS)
+   │     ├─ terminal_write / paste / cd → ghostty_surface_text
+   │     └─ bounds dedupe; hide on chromeObscured / modal
+   └─ apply failure → false → XtermPane fallback (do not sticky-own dead surface)
+
+ PAIKU_GHOSTTY=0 or missing kit: TermView paints portable-pty.
 ```
 
 ### Why not `libghostty-vt` only?
@@ -71,11 +74,12 @@ Same hard rules as today’s native grid:
 
 | Concern | Owner |
 |---------|--------|
-| Tab list, active id, create/close | React + `TerminalSessions` |
-| Workspace cwd / `terminal_cd` | `TerminalSessions` |
-| Scrollback, selection, GPU paint | Ghostty surface |
-| Font / colors | Paiku prefs → Ghostty config on each theme apply |
-| Agent `COLUMNS` / `LINES` | Ghostty resize from framed view (must match pane) |
+| Tab list, active id, create/close | React + `TerminalSessions` (id/cwd metadata; no portable-pty when Ghostty) |
+| Workspace cwd / `terminal_cd` | `set_cwd` + inject `cd` into Ghostty surface |
+| Scrollback, selection, GPU paint, shell process | Ghostty surface |
+| Font / colors | Paiku prefs → scheme / font_size on apply |
+| Agent `COLUMNS` / `LINES` | Ghostty resize from framed view (backing pixels; must match pane) |
+| Keys | AppKit monitor → `ghostty_surface_key` (WKWebView must not own typing) |
 
 ## Agent-host requirements (acceptance)
 
@@ -98,21 +102,16 @@ Must pass with Cursor agent / similar Ink TUIs:
 | Dual IO (our PTY + Ghostty) mismatch | Spike early: write/read path; if blocked, switch to Ghostty-owned PTY in same milestone |
 | Theme mapping incomplete | Start with font/size/fg/bg/cursor; ANSI + advanced cursor later |
 
-## Open questions (resolve in spike)
+## Resolved (spike → plan)
 
-1. Exact C entry points to inject PTY stdout into a surface vs letting Ghostty spawn the shell. → **Spike uses Ghostty-owned shell** (`ghostty_surface_new` with null command = default shell). PTY inject deferred.
-2. One shared `ghostty_app` with N surfaces vs recreate surface per tab. → **One process-global `ghostty_app`**, one surface in spike; multi-tab TBD.
-3. Whether GhosttyKit links cleanly from Tauri `build.rs` without a Swift helper target. → **Yes** (static `libghostty-fat.a` + frameworks including **IOSurface**).
+1. PTY inject into Ghostty surface: **not available** in C API → Ghostty-owned shell; no dual portable-pty.
+2. One process-global `ghostty_app`, **N surfaces** keyed by `session_id`.
+3. GhosttyKit links from Tauri `build.rs` (static `libghostty-fat.a` + frameworks including **IOSurface**).
+4. Default shipping path is **GhosttyKit** when the xcframework is vendored; `PAIKU_GHOSTTY=0` forces TermView.
 
-## Spike progress (2026-12-06 / 2026-12-07)
+## Implementation status
 
 - Pins: Ghostty `v1.3.1`, Zig `0.15.2`, ReleaseFast, native arm64.
-- Host: Xcode.app + MetalToolchain component.
-- Vendored `GhosttyKit.xcframework` (gitignored); `build.rs` links + `cargo:rustc-cfg=ghostty_kit`.
-- Modules: `ghostty_sys` (bindgen), `ghostty_ffi`, `ghostty_surface` overlay host.
-- When `ghostty_kit` is set, `SurfaceHub` uses Ghostty overlay instead of TermView paint.
-- Manual: run Paiku → Terminal route; expect Ghostty shell in the pane (sessions/tabs not fully wired yet).
-
-## Doc / product impact
-
-After ship: update `AGENTS.md` / `docs/agent-kb` native-grid wording from “TermView paints cells” to “GhosttyKit surface”; note Apple Silicon + ReleaseFast artifact requirement. Ask before editing those files per doc hygiene.
+- Vendored `GhosttyKit.xcframework` (gitignored); `build.rs` links by default when present; opt out with `PAIKU_GHOSTTY=0`.
+- Modules: `ghostty_sys`, `ghostty_ffi`, `ghostty_surface` (deduped bounds, key monitor, clipboard write/read, multi-tab).
+- `TerminalSessions` Ghostty backend: id/cwd only; write/cd/paste via `inject_text`.

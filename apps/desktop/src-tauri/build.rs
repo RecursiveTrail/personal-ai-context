@@ -67,18 +67,27 @@ fn main() {
         strip_apple_double(Path::new(dir));
     }
 
-    // GhosttyKit embed is opt-in until input/focus is solid. Default macOS path is
-    // TermView (Paiku PTY). Enable with: PAIKU_GHOSTTY=1 (and vendored xcframework).
+    // GhosttyKit is the default macOS grid when the vendored xcframework exists.
+    // Force TermView: PAIKU_GHOSTTY=0. Missing kit → TermView (no cfg).
     println!("cargo:rerun-if-env-changed=PAIKU_GHOSTTY");
     println!("cargo:rustc-check-cfg=cfg(ghostty_kit)");
     #[cfg(target_os = "macos")]
-    if std::env::var_os("PAIKU_GHOSTTY").is_some() {
-        if let Some(lib) = ghostty_kit_lib() {
-            link_ghostty_kit(&lib);
-        } else {
-            println!(
-                "cargo:warning=PAIKU_GHOSTTY set but vendor/GhosttyKit.xcframework is missing"
-            );
+    {
+        let opt_out = matches!(
+            std::env::var("PAIKU_GHOSTTY").as_deref(),
+            Ok("0") | Ok("false") | Ok("FALSE") | Ok("off") | Ok("OFF")
+        );
+        if !opt_out {
+            match ghostty_kit_lib() {
+                Some(lib) => link_ghostty_kit(&lib),
+                None => {
+                    if std::env::var_os("PAIKU_GHOSTTY").is_some() {
+                        println!(
+                            "cargo:warning=PAIKU_GHOSTTY set but vendor/GhosttyKit.xcframework is missing; using TermView"
+                        );
+                    }
+                }
+            }
         }
     }
 

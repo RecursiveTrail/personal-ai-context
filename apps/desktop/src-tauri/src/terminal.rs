@@ -26,13 +26,28 @@ pub struct TerminalExitPayload {
     pub code: Option<i32>,
 }
 
+enum SessionBackend {
+    Pty {
+        /// Per-session lock so a blocking write never holds the global map lock.
+        writer: Arc<Mutex<Box<dyn Write + Send>>>,
+        master: Box<dyn MasterPty + Send>,
+        killer: Box<dyn ChildKiller + Send + Sync>,
+    },
+    /// GhosttyKit owns the OS shell; Paiku only tracks tab id + cwd (no dual PTY).
+    #[cfg(ghostty_kit)]
+    Ghostty,
+}
+
 struct Session {
     index: usize,
     title: String,
-    // Per-session lock so a blocking write never holds the global map lock.
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    master: Box<dyn MasterPty + Send>,
-    killer: Box<dyn ChildKiller + Send + Sync>,
+    cwd: PathBuf,
+    backend: SessionBackend,
+}
+
+/// True when this build links GhosttyKit and sessions do not spawn portable-pty.
+pub fn ghostty_owns_shell() -> bool {
+    cfg!(ghostty_kit)
 }
 
 struct Inner {
@@ -81,6 +96,47 @@ impl TerminalSessions {
     }
 
     pub fn create(
+        &self,
+        app: Option<AppHandle>,
+        cols: u16,
+        rows: u16,
+        cwd: &Path,
+    ) -> Result<SessionInfo, String> {
+        #[cfg(ghostty_kit)]
+        {
+            let _ = (app, cols, rows);
+            return self.create_ghostty_session(cwd);
+        }
+        #[cfg(not(ghostty_kit))]
+        {
+            self.create_pty_session(app, cols, rows, cwd)
+        }
+    }
+
+    #[cfg(ghostty_kit)]
+    fn create_ghostty_session(&self, cwd: &Path) -> Result<SessionInfo, String> {
+        let id = format!("term_{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let title = {
+            let mut inner = self.inner.lock();
+            let index = inner.next_index;
+            let title = format!("Terminal {index}");
+            inner.next_index += 1;
+            inner.sessions.insert(
+                id.clone(),
+                Session {
+                    index,
+                    title: title.clone(),
+                    cwd: cwd.to_path_buf(),
+                    backend: SessionBackend::Ghostty,
+                },
+            );
+            title
+        };
+        Ok(SessionInfo { id, title })
+    }
+
+    #[cfg(not(ghostty_kit))]
+    fn create_pty_session(
         &self,
         app: Option<AppHandle>,
         cols: u16,
@@ -148,9 +204,12 @@ impl TerminalSessions {
                 Session {
                     index,
                     title: title.clone(),
-                    writer: Arc::new(Mutex::new(writer)),
-                    master: pair.master,
-                    killer,
+                    cwd: cwd.to_path_buf(),
+                    backend: SessionBackend::Pty {
+                        writer: Arc::new(Mutex::new(writer)),
+                        master: pair.master,
+                        killer,
+                    },
                 },
             );
             title
@@ -172,7 +231,8 @@ impl TerminalSessions {
                             continue;
                         }
                         if let Some(app) = &app {
-                            if let Some(surface) = app.try_state::<Arc<crate::terminal_surface::SurfaceHub>>()
+                            if let Some(surface) =
+                                app.try_state::<Arc<crate::terminal_surface::SurfaceHub>>()
                             {
                                 surface.push(app, &reader_id, data.as_bytes());
                             }
@@ -212,7 +272,14 @@ impl TerminalSessions {
             let Some(session) = inner.sessions.get(id) else {
                 return Ok(());
             };
-            Arc::clone(&session.writer)
+            match &session.backend {
+                SessionBackend::Pty { writer, .. } => Arc::clone(writer),
+                #[cfg(ghostty_kit)]
+                SessionBackend::Ghostty => {
+                    // Ghostty path: callers must inject via SurfaceHub::inject_text.
+                    return Ok(());
+                }
+            }
         };
         let mut writer = writer.lock();
         writer
@@ -222,9 +289,33 @@ impl TerminalSessions {
         Ok(())
     }
 
-    /// Send a shell `cd` into an existing session. `None` means the user's home (`~`).
+    /// Update stored cwd for restart / Ghostty surface spawn. Does not write the shell.
+    pub fn set_cwd(&self, id: &str, path: Option<&Path>) -> Result<(), String> {
+        let resolved = match path {
+            Some(p) => p.to_path_buf(),
+            None => home_dir()?,
+        };
+        let mut inner = self.inner.lock();
+        let Some(session) = inner.sessions.get_mut(id) else {
+            return Ok(());
+        };
+        session.cwd = resolved;
+        Ok(())
+    }
+
+    /// Send a shell `cd` into an existing PTY session. `None` means home (`~`).
+    /// For Ghostty builds, prefer `SurfaceHub::inject_text` with [`cd_command`] after [`set_cwd`].
     pub fn cd(&self, id: &str, path: Option<&Path>) -> Result<(), String> {
+        self.set_cwd(id, path)?;
         self.write(id, &cd_command(path))
+    }
+
+    pub fn session_cwd(&self, id: &str) -> Option<PathBuf> {
+        self.inner
+            .lock()
+            .sessions
+            .get(id)
+            .map(|s| s.cwd.clone())
     }
 
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {
@@ -232,23 +323,30 @@ impl TerminalSessions {
         let Some(session) = inner.sessions.get(id) else {
             return Ok(());
         };
-        session
-            .master
-            .resize(PtySize {
-                rows: rows.max(2),
-                cols: cols.max(2),
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| e.to_string())
+        match &session.backend {
+            SessionBackend::Pty { master, .. } => master
+                .resize(PtySize {
+                    rows: rows.max(2),
+                    cols: cols.max(2),
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .map_err(|e| e.to_string()),
+            #[cfg(ghostty_kit)]
+            SessionBackend::Ghostty => {
+                // Ghostty sizes from surface bounds (backing pixels), not PTY ioctl.
+                let _ = (cols, rows);
+                Ok(())
+            }
+        }
     }
 
     pub fn close(&self, id: &str) -> Result<(), String> {
         let removed = self.inner.lock().sessions.remove(id);
-        let Some(mut session) = removed else {
+        let Some(session) = removed else {
             return Ok(());
         };
-        let _ = session.killer.kill();
+        kill_backend(session.backend);
         Ok(())
     }
 
@@ -258,9 +356,19 @@ impl TerminalSessions {
             let mut inner = self.inner.lock();
             inner.sessions.drain().map(|(_, s)| s).collect()
         };
-        for mut session in drained {
-            let _ = session.killer.kill();
+        for session in drained {
+            kill_backend(session.backend);
         }
+    }
+}
+
+fn kill_backend(backend: SessionBackend) {
+    match backend {
+        SessionBackend::Pty { mut killer, .. } => {
+            let _ = killer.kill();
+        }
+        #[cfg(ghostty_kit)]
+        SessionBackend::Ghostty => {}
     }
 }
 
@@ -372,16 +480,25 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn ghostty_owns_shell_matches_cfg() {
+        assert_eq!(ghostty_owns_shell(), cfg!(ghostty_kit));
+    }
+
+    #[test]
     fn create_uses_provided_cwd() {
         let dir = tempfile::tempdir().unwrap();
         let sessions = TerminalSessions::new();
         let info = sessions.create(None, 80, 24, dir.path()).unwrap();
         assert!(sessions.list().iter().any(|s| s.id == info.id));
+        assert_eq!(
+            sessions.session_cwd(&info.id).as_deref(),
+            Some(dir.path())
+        );
         sessions.close(&info.id).unwrap();
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(all(unix, not(ghostty_kit)))]
     fn new_session_runs_in_requested_cwd() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join(".cwd-check");
@@ -434,11 +551,22 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(ghostty_kit))]
     fn write_bytes_reach_shell() {
         let sessions = TerminalSessions::new();
         let info = sessions.create(None, 80, 24, &home_dir().unwrap()).unwrap();
         // Send a no-op line; must not error. Full echo asserts are flaky across shells.
         sessions.write(&info.id, "\n").unwrap();
+        sessions.resize(&info.id, 100, 30).unwrap();
+        sessions.close(&info.id).unwrap();
+    }
+
+    #[test]
+    #[cfg(ghostty_kit)]
+    fn ghostty_session_write_is_noop_resize_ok() {
+        let sessions = TerminalSessions::new();
+        let info = sessions.create(None, 80, 24, &home_dir().unwrap()).unwrap();
+        sessions.write(&info.id, "echo hi\n").unwrap();
         sessions.resize(&info.id, 100, 30).unwrap();
         sessions.close(&info.id).unwrap();
     }
@@ -458,7 +586,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(all(unix, not(ghostty_kit)))]
     fn natural_shell_exit_removes_session() {
         let sessions = TerminalSessions::new();
         let info = sessions.create(None, 80, 24, &home_dir().unwrap()).unwrap();

@@ -189,10 +189,18 @@ impl SurfaceHub {
     ) -> bool {
         #[cfg(ghostty_kit)]
         {
-            let _ = (app, sessions);
+            let _ = app;
+            let mut bounds = bounds;
+            // Prefer session cwd when React has not filled it yet (Ghostty shell spawn).
+            if bounds.cwd.is_empty() && !bounds.session_id.is_empty() {
+                if let Some(cwd) = sessions.session_cwd(&bounds.session_id) {
+                    bounds.cwd = cwd.to_string_lossy().into_owned();
+                }
+            }
             match self.ghostty.apply(window, &bounds) {
                 Ok(()) => true,
                 Err(e) => {
+                    // Do not sticky-own a dead surface — frontend falls back to xterm.
                     eprintln!("[paiku] ghostty surface: {e}");
                     false
                 }
