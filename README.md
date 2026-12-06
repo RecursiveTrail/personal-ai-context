@@ -6,7 +6,7 @@ It is not a chat app. Notes live as Markdown shelves on disk (`~/Paiku` by defau
 
 This GitHub repository (`RecursiveTrail/personal-ai-context`) also contains the shared **Personal Context OS** pack format, a browser capture app, and a Node MCP server used for plugin-zip workflows.
 
-Requires **macOS** for the Paiku desktop app (Apple Silicon builds are published today). Node.js 20+ is only needed if you develop from source or use the capture/plugin path.
+Paiku desktop builds are published for **macOS** (Apple Silicon today), **Linux** (x86_64 AppImage), and **Windows** (x64). Node.js 20+ is only needed if you develop from source or use the capture/plugin path.
 
 ---
 
