@@ -121,6 +121,36 @@ pub fn list_dir(root: &Path, relative: &str) -> Result<Vec<DirEntry>, String> {
     Ok(entries)
 }
 
+/// Build the OS-specific program + args to reveal `path` in the file manager.
+pub fn reveal_command(path: &Path) -> Result<(String, Vec<String>), String> {
+    #[cfg(target_os = "macos")]
+    {
+        return Ok((
+            "open".into(),
+            vec!["-R".into(), path.to_string_lossy().into_owned()],
+        ));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // explorer /select,<path> — path must not be separately arg-split incorrectly
+        let arg = format!("/select,{}", path.to_string_lossy());
+        return Ok(("explorer".into(), vec![arg]));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let dir = if path.is_dir() {
+            path.to_path_buf()
+        } else {
+            path.parent()
+                .map(|p| p.to_path_buf())
+                .ok_or_else(|| "no parent directory".to_string())?
+        };
+        return Ok(("xdg-open".into(), vec![dir.to_string_lossy().into_owned()]));
+    }
+    #[allow(unreachable_code)]
+    Err("reveal not supported on this OS".into())
+}
+
 pub fn read_file(root: &Path, relative: &str) -> Result<FileContent, String> {
     let path = resolve_under_root(root, relative)?;
     if !path.is_file() {
@@ -196,6 +226,31 @@ mod tests {
         match read_file(dir.path(), "bin.dat").unwrap() {
             FileContent::Binary { .. } => {}
             other => panic!("expected binary, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn reveal_command_shape() {
+        let p = PathBuf::from("/tmp/example/file.ts");
+        let (prog, args) = reveal_command(&p).unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(prog, "open");
+            assert_eq!(
+                args,
+                vec!["-R".to_string(), p.to_string_lossy().into_owned()]
+            );
+        }
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(prog, "explorer");
+            assert!(args.iter().any(|a| a.contains("file.ts")));
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            // xdg-open parent directory
+            assert_eq!(prog, "xdg-open");
+            assert_eq!(args.len(), 1);
         }
     }
 }

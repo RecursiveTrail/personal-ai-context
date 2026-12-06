@@ -442,6 +442,31 @@ async fn read_workspace_file(
     workspace_fs::read_file(&root, &relative_path)
 }
 
+#[tauri::command]
+async fn resolve_workspace_path(
+    relative_path: String,
+    prefs: State<'_, Arc<Mutex<TerminalPrefs>>>,
+) -> Result<String, String> {
+    let root = require_workspace_root(&prefs.lock())?;
+    let abs = workspace_fs::resolve_under_root(&root, &relative_path)?;
+    Ok(abs.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn reveal_workspace_path(
+    relative_path: String,
+    prefs: State<'_, Arc<Mutex<TerminalPrefs>>>,
+) -> Result<(), String> {
+    let root = require_workspace_root(&prefs.lock())?;
+    let abs = workspace_fs::resolve_under_root(&root, &relative_path)?;
+    let (prog, args) = workspace_fs::reveal_command(&abs)?;
+    std::process::Command::new(prog)
+        .args(args)
+        .spawn()
+        .map_err(|e| format!("reveal failed: {e}"))?;
+    Ok(())
+}
+
 /// Consume one-shot post-update restart state (load + delete file).
 #[tauri::command]
 async fn take_restart_state() -> Result<Option<RestartState>, String> {
@@ -881,6 +906,8 @@ pub fn run() {
             terminal_close,
             list_workspace_dir,
             read_workspace_file,
+            resolve_workspace_path,
+            reveal_workspace_path,
             take_restart_state,
             save_restart_state,
             updater::check_for_updates,
