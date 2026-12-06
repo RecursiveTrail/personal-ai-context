@@ -23,6 +23,7 @@ export function XtermPane({ sessionId, active, theme }: Props) {
     const t = themeRef.current;
     const term = new Terminal({
       cursorBlink: true,
+      cursorStyle: "block",
       fontFamily: t.fontFamily,
       fontSize: t.fontSize,
       lineHeight: 1.25,
@@ -72,6 +73,8 @@ export function XtermPane({ sessionId, active, theme }: Props) {
     if (!term) return;
     term.options.fontFamily = theme.fontFamily;
     term.options.fontSize = theme.fontSize;
+    term.options.cursorStyle = "block";
+    term.options.cursorBlink = true;
     term.options.theme = toXtermTheme(theme);
     if (!activeRef.current) return;
     try {

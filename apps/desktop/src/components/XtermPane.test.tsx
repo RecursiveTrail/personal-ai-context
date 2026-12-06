@@ -87,6 +87,8 @@ describe("XtermPane", () => {
       blue: "#1e66f5",
     });
     expect(term.options.fontSize).toBe(15);
+    expect(term.options.cursorStyle).toBe("block");
+    expect(term.options.cursorBlink).toBe(true);
 
     const next = { ...presetTheme("monokai")!, fontFamily: "Fira Code", fontSize: 20 };
     await act(async () => {
@@ -94,6 +96,8 @@ describe("XtermPane", () => {
     });
     expect(term.options.fontFamily).toBe("Fira Code");
     expect(term.options.fontSize).toBe(20);
+    expect(term.options.cursorStyle).toBe("block");
+    expect(term.options.cursorBlink).toBe(true);
     expect(term.options.theme).toMatchObject({ background: "#272822", foreground: "#f8f8f2", cursor: "#f8f8f0" });
   });
 });

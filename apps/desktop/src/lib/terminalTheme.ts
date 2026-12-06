@@ -48,13 +48,34 @@ export function presetTheme(id: string): TerminalTheme | null {
 
 export const DEFAULT_THEME: TerminalTheme = presetTheme("default")!;
 
+const FALLBACK_CURSOR = "#dc8a78";
+
+function sameColor(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+/** Ensure block cursor stays visible against the terminal background. */
+function contrastingCursor(theme: TerminalTheme): { cursor: string; cursorAccent: string } {
+  let cursor = theme.cursor;
+  if (sameColor(cursor, theme.background)) {
+    cursor = sameColor(theme.foreground, theme.background)
+      ? FALLBACK_CURSOR
+      : theme.foreground;
+  }
+  const cursorAccent = sameColor(cursor, theme.background)
+    ? theme.foreground
+    : theme.background;
+  return { cursor, cursorAccent };
+}
+
 /** Full xterm theme including ANSI colors matched to the preset (or fg/bg/cursor only). */
 export function toXtermTheme(theme: TerminalTheme): ITheme {
+  const { cursor, cursorAccent } = contrastingCursor(theme);
   const base: ITheme = {
     foreground: theme.foreground,
     background: theme.background,
-    cursor: theme.cursor,
-    cursorAccent: theme.background,
+    cursor,
+    cursorAccent,
   };
   switch (theme.preset) {
     case "default":
