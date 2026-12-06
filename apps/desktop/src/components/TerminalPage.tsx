@@ -9,6 +9,7 @@ import { FilePreview } from "./FilePreview";
 import { FileTree } from "./FileTree";
 import { XtermPane } from "./XtermPane";
 import { TerminalThemePanel } from "./TerminalThemePanel";
+import { chromeCssVars, chromeTokens } from "../lib/terminalChrome";
 import { DEFAULT_THEME } from "../lib/terminalTheme";
 import {
   getTerminalPrefs,
@@ -373,7 +374,11 @@ export function TerminalPage({
   return (
     <>
       {headerPortal}
-      <section className="terminalPage" aria-label="Terminal">
+      <section
+        className="terminalPage"
+        aria-label="Terminal"
+        style={prefs ? chromeCssVars(chromeTokens(prefs.theme)) : undefined}
+      >
         {!useAppHeader ? headerChrome : null}
         <p
           className={status?.kind === "error" ? "terminalStatus error" : "terminalStatus"}

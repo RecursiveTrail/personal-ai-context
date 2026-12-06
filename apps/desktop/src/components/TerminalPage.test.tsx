@@ -330,4 +330,13 @@ describe("TerminalPage", () => {
       foreground: "#f8f8f2",
     });
   });
+
+  it("sets --term-* CSS vars on the terminal page from theme", async () => {
+    render(<TerminalPage visible />);
+    const page = await screen.findByRole("region", { name: "Terminal" });
+    await waitFor(() => {
+      expect(page.style.getPropertyValue("--term-bg")).toBe("#eff1f5");
+    });
+    expect(page.style.getPropertyValue("--term-accent")).toBe("#dc8a78");
+  });
 });
