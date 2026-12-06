@@ -1,4 +1,4 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { Terminal } from "@xterm/xterm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -168,5 +168,19 @@ describe("XtermPane", () => {
       await Promise.resolve();
     });
     expect(invoke).toHaveBeenCalledWith("terminal_write", { id: "s-paste", data: "hello" });
+  });
+
+  it("focuses the terminal on pointer down when active", async () => {
+    const focusSpy = vi.spyOn(Terminal.prototype, "focus");
+    listen.mockResolvedValue(() => {});
+
+    const { getByTestId } = render(
+      <XtermPane sessionId="s-focus" active={true} theme={DEFAULT_THEME} />,
+    );
+    focusSpy.mockClear();
+
+    fireEvent.pointerDown(getByTestId("terminal-pane"));
+
+    expect(focusSpy).toHaveBeenCalled();
   });
 });

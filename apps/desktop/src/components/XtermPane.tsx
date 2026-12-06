@@ -185,8 +185,10 @@ export function XtermPane({ sessionId, active, theme }: Props) {
       data-testid="terminal-pane"
       data-session={sessionId}
       hidden={!active}
-      onClick={() => {
+      onPointerDown={() => {
         termRef.current?.focus();
+      }}
+      onClick={() => {
         closeContextMenu();
       }}
       onContextMenu={onContextMenu}
@@ -197,6 +199,7 @@ export function XtermPane({ sessionId, active, theme }: Props) {
           style={{ left: contextMenu.x, top: contextMenu.y }}
           role="menu"
           onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
         >
           <button
             type="button"
