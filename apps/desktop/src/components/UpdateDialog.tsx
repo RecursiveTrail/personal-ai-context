@@ -261,8 +261,8 @@ export function UpdateDialog({ open, onClose, getRestartState }: Props) {
       return (
         <>
           <p className="modalCopy">
-            Version {result.latest} is available, but in-app install is not available for this
-            platform. Open the release page to download manually.
+            Version {result.latest} is available. In-app install is only supported on macOS — open
+            the release page to download and install manually.
           </p>
           <div className="modalActions">
             <button type="button" onClick={onClose}>

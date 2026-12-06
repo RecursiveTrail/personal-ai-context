@@ -56,17 +56,53 @@ fn parse_semver_part(part: Option<&str>, label: &str, raw: &str) -> Result<u64, 
 
 /// Prefer a `.dmg` whose name contains `arch`, else one containing `universal`.
 pub fn pick_dmg_asset(asset_names: &[(String, String)], arch: &str) -> Option<(String, String)> {
+    let arch_lower = arch.to_ascii_lowercase();
     let dmgs: Vec<_> = asset_names
         .iter()
         .filter(|(name, _)| name.to_ascii_lowercase().ends_with(".dmg"))
         .collect();
-    let by_arch = dmgs.iter().find(|(name, _)| name.contains(arch));
+    let by_arch = dmgs
+        .iter()
+        .find(|(name, _)| name.to_ascii_lowercase().contains(&arch_lower));
     if let Some((name, url)) = by_arch {
         return Some((name.clone(), url.clone()));
     }
     dmgs.iter()
         .find(|(name, _)| name.to_ascii_lowercase().contains("universal"))
         .map(|(name, url)| (name.clone(), url.clone()))
+}
+
+/// Only GitHub release asset hosts may be used for `download_update`.
+pub fn is_allowed_download_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    let Some(rest) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("HTTPS://"))
+    else {
+        return Err(
+            "download URL must be https://github.com/… or a GitHub release asset CDN host".into(),
+        );
+    };
+    let host = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let allowed = host == "github.com"
+        || host == "www.github.com"
+        || host == "objects.githubusercontent.com"
+        || host == "release-assets.githubusercontent.com"
+        || host == "github-releases.githubusercontent.com"
+        || (host.ends_with(".githubusercontent.com")
+            && host != "githubusercontent.com"
+            && !host.starts_with('.'));
+    if allowed {
+        Ok(())
+    } else {
+        Err(format!(
+            "download URL host is not allowed: {host} (only github.com and GitHub release asset CDNs)"
+        ))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -305,6 +341,7 @@ pub async fn download_update(
     asset_url: String,
     asset_digest: Option<String>,
 ) -> Result<DownloadUpdateResult, String> {
+    is_allowed_download_url(&asset_url)?;
     let path = std::env::temp_dir().join(format!("chit-update-{}.dmg", uuid::Uuid::new_v4()));
     cancel_state.begin(path.clone());
     let result = download_update_to_path(
@@ -525,6 +562,33 @@ DMG="$2"
 APP="$3"
 SCRIPT="$0"
 
+LOG_DIR="${HOME:-${TMPDIR:-/tmp}}/.personal-os"
+mkdir -p "$LOG_DIR" 2>/dev/null || true
+LOG="$LOG_DIR/chit-update-helper.log"
+exec >>"$LOG" 2>&1
+echo "=== chit update helper start $(date -u +%Y-%m-%dT%H:%M:%SZ) pid=$PID dmg=$DMG app=$APP ==="
+
+STATUS=0
+FINISHED_OK=0
+MOUNT=""
+cleanup() {
+  if [ -n "${MOUNT:-}" ]; then
+    hdiutil detach -quiet "$MOUNT" 2>/dev/null || true
+    rmdir "$MOUNT" 2>/dev/null || true
+  fi
+  rm -f "$DMG" 2>/dev/null || true
+  rm -f "$SCRIPT" 2>/dev/null || true
+  if [ "$FINISHED_OK" -ne 1 ]; then
+    echo "helper failed with status $STATUS" >&2
+    if [ -d "$APP" ]; then
+      open -n "$APP" 2>/dev/null || true
+    fi
+    osascript -e 'display alert "Chit update failed" message "The update could not be installed. Chit was relaunched if possible. See ~/.personal-os/chit-update-helper.log for details." as critical' 2>/dev/null || true
+  fi
+  echo "=== chit update helper end finished_ok=$FINISHED_OK status=$STATUS ==="
+}
+trap 'STATUS=$?; cleanup; exit $STATUS' EXIT
+
 # Wait until the running Chit process is fully gone (avoids Launch Services
 # reactivating the old instance, and avoids copying into a live bundle).
 while kill -0 "$PID" 2>/dev/null; do
@@ -533,12 +597,6 @@ done
 sleep 0.5
 
 MOUNT="$(mktemp -d "${TMPDIR:-/tmp}/chit-dmg-mount.XXXXXX")"
-cleanup() {
-  hdiutil detach -quiet "$MOUNT" 2>/dev/null || true
-  rmdir "$MOUNT" 2>/dev/null || true
-  rm -f "$SCRIPT" 2>/dev/null || true
-}
-trap cleanup EXIT
 
 hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT" "$DMG"
 
@@ -561,6 +619,7 @@ fi
 ditto "$SOURCE" "$APP"
 xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
 open -n "$APP"
+FINISHED_OK=1
 "#
 }
 
@@ -574,9 +633,8 @@ pub fn deferred_install_argv(pid: u32, dmg: &Path, app_bundle: &Path) -> Vec<OsS
     ]
 }
 
-/// Write the helper script and spawn it detached (does not wait). Install runs after exit.
-#[cfg(target_os = "macos")]
-fn spawn_deferred_install_helper(pid: u32, dmg: &Path, app_bundle: &Path) -> Result<(), String> {
+/// Validate DMG + destination `.app` before spawning the post-exit helper.
+pub fn validate_install_paths(dmg: &Path, app_bundle: &Path) -> Result<(), String> {
     if !dmg.is_file() {
         return Err(format!("DMG not found: {}", dmg.display()));
     }
@@ -590,6 +648,28 @@ fn spawn_deferred_install_helper(pid: u32, dmg: &Path, app_bundle: &Path) -> Res
             app_bundle.display()
         ));
     }
+    Ok(())
+}
+
+/// Spawn helper first, then persist restart state (so a failed spawn never leaves sticky state).
+pub fn stage_deferred_install_restart(
+    dmg: &Path,
+    app_bundle: &Path,
+    pid: u32,
+    restart_path: &Path,
+    restart: &RestartState,
+    spawn_helper: impl FnOnce(u32, &Path, &Path) -> Result<(), String>,
+) -> Result<(), String> {
+    validate_install_paths(dmg, app_bundle)?;
+    spawn_helper(pid, dmg, app_bundle)?;
+    restart_state::save_restart_state(restart_path, restart)?;
+    Ok(())
+}
+
+/// Write the helper script and spawn it detached (does not wait). Install runs after exit.
+#[cfg(target_os = "macos")]
+fn spawn_deferred_install_helper(pid: u32, dmg: &Path, app_bundle: &Path) -> Result<(), String> {
+    validate_install_paths(dmg, app_bundle)?;
 
     let script_path =
         std::env::temp_dir().join(format!("chit-deferred-install-{}.sh", uuid::Uuid::new_v4()));
@@ -612,6 +692,7 @@ fn spawn_deferred_install_helper(pid: u32, dmg: &Path, app_bundle: &Path) -> Res
     for arg in deferred_install_argv(pid, dmg, app_bundle) {
         cmd.arg(arg);
     }
+    // Helper redirects its own stdout/stderr to ~/.personal-os/chit-update-helper.log.
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -685,11 +766,17 @@ pub async fn install_and_restart(
     #[cfg(target_os = "macos")]
     {
         let restart_path = restart_state::restart_state_path()?;
-        restart_state::save_restart_state(&restart_path, &restart)?;
-
         let bundle = running_app_bundle()?;
         let dmg = PathBuf::from(&dmg_path);
-        spawn_deferred_install_helper(std::process::id(), &dmg, &bundle)?;
+        // Validate + spawn helper before saving restart state; save immediately before exit.
+        stage_deferred_install_restart(
+            &dmg,
+            &bundle,
+            std::process::id(),
+            &restart_path,
+            &restart,
+            spawn_deferred_install_helper,
+        )?;
 
         // Exit immediately so the helper can replace the bundle safely.
         // Do not ditto / open while this process is still alive.
@@ -724,6 +811,76 @@ mod tests {
         let (name, url) = pick_dmg_asset(&assets, "aarch64").unwrap();
         assert_eq!(name, "Chit_0.1.7_aarch64.dmg");
         assert_eq!(url, "http://a");
+    }
+
+    #[test]
+    fn pick_dmg_matches_arch_case_insensitively() {
+        let assets = vec![("Chit_0.1.7_AARCH64.dmg".into(), "http://a".into())];
+        let (name, _) = pick_dmg_asset(&assets, "aarch64").unwrap();
+        assert_eq!(name, "Chit_0.1.7_AARCH64.dmg");
+    }
+
+    #[test]
+    fn allowed_download_urls_github_and_cdn_only() {
+        assert!(is_allowed_download_url(
+            "https://github.com/RecursiveTrail/personal-ai-context/releases/download/v1/a.dmg"
+        )
+        .is_ok());
+        assert!(is_allowed_download_url(
+            "https://objects.githubusercontent.com/github-production-release-asset-2e65be/123/a"
+        )
+        .is_ok());
+        assert!(is_allowed_download_url(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/1"
+        )
+        .is_ok());
+        let err = is_allowed_download_url("https://evil.example/a.dmg").unwrap_err();
+        assert!(err.to_ascii_lowercase().contains("allowed"), "{err}");
+        assert!(is_allowed_download_url("http://github.com/a.dmg").is_err());
+        assert!(is_allowed_download_url("https://evil.com/https://github.com/x").is_err());
+    }
+
+    #[test]
+    fn stage_deferred_install_saves_restart_only_after_spawn_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        let dmg = dir.path().join("update.dmg");
+        std::fs::write(&dmg, b"dmg").unwrap();
+        let app = dir.path().join("Chit.app");
+        std::fs::create_dir_all(&app).unwrap();
+        let restart_path = dir.path().join("chit-restart.json");
+        let restart = RestartState {
+            version: 1,
+            route: "/terminal".into(),
+            terminals: vec![],
+            active_index: 0,
+            saved_at: "2026-12-06T00:00:00.000Z".into(),
+        };
+
+        let err = stage_deferred_install_restart(
+            &dmg,
+            &app,
+            1,
+            &restart_path,
+            &restart,
+            |_pid, _dmg, _app| Err("spawn failed".into()),
+        )
+        .unwrap_err();
+        assert!(err.contains("spawn failed"), "{err}");
+        assert!(
+            !restart_path.exists(),
+            "restart state must not be saved when spawn fails"
+        );
+
+        stage_deferred_install_restart(
+            &dmg,
+            &app,
+            1,
+            &restart_path,
+            &restart,
+            |_pid, _dmg, _app| Ok(()),
+        )
+        .unwrap();
+        assert!(restart_path.exists(), "restart state saved after successful spawn");
     }
 
     #[test]
@@ -922,6 +1079,18 @@ mod tests {
         assert!(
             script.contains("open -n") || script.contains("open\" -n"),
             "must relaunch with open -n: {script}"
+        );
+        assert!(
+            script.contains("chit-update-helper.log"),
+            "must log helper output: {script}"
+        );
+        assert!(
+            script.contains("rm -f \"$DMG\""),
+            "must remove downloaded DMG: {script}"
+        );
+        assert!(
+            script.contains("osascript") || script.contains("display alert"),
+            "must alert user on failure: {script}"
         );
         // Must not assume live-process in-place install ordering in the helper.
         let wait_at = script.find("while kill -0").expect("wait loop");

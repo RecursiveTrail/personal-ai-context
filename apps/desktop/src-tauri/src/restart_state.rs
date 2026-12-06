@@ -38,13 +38,17 @@ pub fn load_restart_state(path: &Path) -> Result<Option<RestartState>, String> {
         return Ok(None);
     }
     let raw = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let state: RestartState =
-        serde_json::from_str(&raw).map_err(|e| format!("parse {}: {e}", path.display()))?;
+    let state: RestartState = match serde_json::from_str(&raw) {
+        Ok(state) => state,
+        Err(_) => {
+            // Corrupt once-file must not stick across launches.
+            clear_restart_state(path)?;
+            return Ok(None);
+        }
+    };
     if state.version != RESTART_STATE_VERSION {
-        return Err(format!(
-            "unsupported restart state version: {} (only {RESTART_STATE_VERSION})",
-            state.version
-        ));
+        clear_restart_state(path)?;
+        return Ok(None);
     }
     Ok(Some(state))
 }
@@ -123,7 +127,7 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_version_errors() {
+    fn unsupported_version_clears_file_and_returns_none() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("chit-restart.json");
         fs::write(
@@ -131,11 +135,26 @@ mod tests {
             r#"{"version":2,"route":"/","terminals":[],"activeIndex":0,"savedAt":"x"}"#,
         )
         .unwrap();
-        let err = load_restart_state(&path).unwrap_err();
-        assert!(
-            err.contains("version") || err.contains("unsupported"),
-            "unexpected error: {err}"
-        );
+        assert_eq!(load_restart_state(&path).unwrap(), None);
+        assert!(!path.exists(), "corrupt/unsupported version file must be consumed");
+    }
+
+    #[test]
+    fn corrupt_json_clears_file_and_returns_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chit-restart.json");
+        fs::write(&path, "{not-json").unwrap();
+        assert_eq!(load_restart_state(&path).unwrap(), None);
+        assert!(!path.exists(), "corrupt restart file must be consumed");
+    }
+
+    #[test]
+    fn take_corrupt_file_clears_and_returns_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chit-restart.json");
+        fs::write(&path, r#"{"version":99}"#).unwrap();
+        assert_eq!(take_restart_state_at(&path).unwrap(), None);
+        assert!(!path.exists());
     }
 
     #[test]
