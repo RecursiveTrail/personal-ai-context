@@ -109,6 +109,7 @@ Avoid transport-specific business logic. If an operation changes pack semantics,
 - MCP names, arguments, HTTP routes, environment variables, and Cursor configuration are verified against source.
 - Manual capture → export → unpack → MCP search succeeds when behavior changed across that boundary.
 - When shipping a Chit desktop build for the in-app updater: tag semver matching `apps/desktop` (`0.1.7` or `v0.1.7`), and attach arch-named DMGs such as `Chit_<ver>_aarch64.dmg`, `Chit_<ver>_x86_64.dmg`, or `Chit_<ver>_universal.dmg`. Prefer publishing asset digests when available.
+- Mention the CLI installer in release notes until notarization exists: `curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-chit.sh | bash` (see `scripts/install-chit.sh`).
 
 ## Design history
 

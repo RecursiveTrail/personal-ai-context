@@ -4,6 +4,10 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+### Added
+
+- macOS CLI installer: `scripts/install-chit.sh` (install latest GitHub Releases DMG into `/Applications` and clear quarantine). Use `curl -fsSL …/install-chit.sh | bash`.
+
 ### Fixed
 
 - Importing an older pack without `_meta/shelves.json` adds missing shelves and leaves existing shelf names, descriptions, and colors as they are.

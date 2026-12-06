@@ -6,6 +6,16 @@ Tauri companion for one on-disk Personal OS pack. The window is a desk for brows
 
 Pack format matches [docs/pack-format.md](../../docs/pack-format.md). Tool and route shapes are in [docs/mcp-and-api.md](../../docs/mcp-and-api.md#desktop-companion).
 
+## Install (macOS)
+
+Chit release DMGs are ad-hoc signed (not Apple-notarized). Finder installs often show **“Chit is damaged”**; use the CLI installer instead — it copies into `/Applications` and clears quarantine:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-chit.sh | bash
+```
+
+Pin a version with `CHIT_VERSION=0.1.9` (optional). Requires `curl`, `hdiutil`, `ditto`, and `python3` (stock on macOS).
+
 ## Run
 
 From the repository root, with Node.js 20+ and a stable Rust toolchain (see the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/)):
