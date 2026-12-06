@@ -183,6 +183,8 @@ objc2::define_class!(
 
         #[unsafe(method(doCommandBySelector:))]
         fn do_command_by_selector(&self, selector: Sel) {
+            // Swallow all commands so AppKit does not NSBeep. We drive
+            // input ourselves via surface_text / surface_key.
             let name = selector.name().to_string_lossy();
             match name.as_ref() {
                 "insertNewline:" | "insertLineBreak:" | "insertContainerBreak:" => {
@@ -201,7 +203,9 @@ objc2::define_class!(
                     self.ivars().ate_text.set(true);
                     self.inject_key_code(53); // kVK_Escape
                 }
-                _ => {}
+                _ => {
+                    self.ivars().ate_text.set(true);
+                }
             }
         }
 
@@ -323,6 +327,12 @@ impl GhosttyHostView {
                 unsafe { &*(self as *const Self as *const objc2_app_kit::NSResponder) };
             let _ = window.makeFirstResponder(Some(responder));
         }
+        let app = GHOSTTY_APP.load(Ordering::Acquire);
+        if !app.is_null() {
+            unsafe {
+                ghostty_sys::ghostty_app_set_focus(app, true);
+            }
+        }
         let surface = self.ivars().surface.get();
         if !surface.is_null() {
             unsafe {
@@ -331,25 +341,48 @@ impl GhosttyHostView {
         }
     }
 
-    /// Ghostty's path: interpretKeyEvents → insertText / doCommand, else raw key.
+    /// Feed Ghostty the same way `Ghostty.Surface.sendText` / `sendKeyEvent` do.
+    /// Do **not** call `interpretKeyEvents` from the local monitor — that path
+    /// NSBeeps without a fully registered input client and still ate keys.
     fn handle_key_down(&self, event: &objc2_app_kit::NSEvent) {
-        self.ivars().ate_text.set(false);
-        let events = NSArray::from_slice(&[event]);
-        self.ns().interpretKeyEvents(&events);
-        if self.ivars().ate_text.get() {
-            return;
+        self.claim_focus();
+        let flags = event.modifierFlags();
+        let plain = !flags.contains(NSEventModifierFlags::Control)
+            && !flags.contains(NSEventModifierFlags::Command);
+
+        // Prefer raw characters (Ghostty sendText) for normal typing + return.
+        if plain {
+            if let Some(chars) = event.characters().map(|s| s.to_string()) {
+                if !chars.is_empty() {
+                    let first = chars.as_bytes()[0];
+                    // Printable, tab, or CR/LF — inject as text (paste path).
+                    if first >= 0x20 || first == b'\t' || first == b'\r' || first == b'\n' {
+                        let normalized = if chars == "\n" {
+                            "\r".to_string()
+                        } else {
+                            chars
+                        };
+                        self.inject_plain(&normalized);
+                        return;
+                    }
+                    // DEL (0x7f) from backspace — fall through to keycode path.
+                }
+            }
         }
+
         let action = if event.isARepeat() {
             ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_REPEAT
         } else {
             ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS
         };
         self.send_key(event, action);
+        self.flush_ghostty();
     }
 
     fn inject_plain(&self, text: &str) {
         let surface = self.ivars().surface.get();
         if surface.is_null() || text.is_empty() {
+            eprintln!("[paiku] ghostty inject_plain skipped (surface null or empty)");
             return;
         }
         let cleaned = text.replace('\0', "");
@@ -357,9 +390,16 @@ impl GhosttyHostView {
             return;
         };
         unsafe {
+            ghostty_ffi::surface_set_focus(surface, true);
+            // Match Ghostty.Surface.sendText: len is bytes without NUL.
             ghostty_sys::ghostty_surface_text(surface, c.as_ptr(), cleaned.len());
+            ghostty_sys::ghostty_surface_refresh(surface);
+            ghostty_sys::ghostty_surface_draw(surface);
         }
-        // Nudge Ghostty's loop so paste/text IO flushes promptly under embed.
+        self.flush_ghostty();
+    }
+
+    fn flush_ghostty(&self) {
         let app = GHOSTTY_APP.load(Ordering::Acquire);
         if !app.is_null() {
             unsafe {
@@ -443,11 +483,13 @@ impl GhosttyHostView {
         }
         let flags = event.modifierFlags();
         let mods = ghostty_mods(flags);
+        // Ghostty uses translation mods (option-as-alt) for consumed_mods.
+        let translation = unsafe {
+            ghostty_sys::ghostty_surface_key_translation_mods(surface, mods)
+        };
         let consumed = ghostty_mods(
             flags - (NSEventModifierFlags::Control | NSEventModifierFlags::Command),
         );
-        // Match Ghostty's ghosttyCharacters: drop control chars / PUA; for C0
-        // use characters with control removed so Ghostty's encoder owns Ctrl.
         let text_owned = ghostty_key_text(event);
         let unshifted = event
             .charactersByApplyingModifiers(NSEventModifierFlags::empty())
@@ -455,54 +497,31 @@ impl GhosttyHostView {
             .map(|c| c as u32)
             .unwrap_or(0);
 
-        // Plain printable: inject via surface_text. Relying only on surface_key
-        // from a local monitor (no NSTextInputClient) has been dead for typing.
-        let press_or_repeat = action
-            == ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS
-            || action == ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_REPEAT;
-        let plain = !flags.contains(NSEventModifierFlags::Control)
-            && !flags.contains(NSEventModifierFlags::Command)
-            && !flags.contains(NSEventModifierFlags::Option);
-        if press_or_repeat && plain {
-            if let Some(ref c) = text_owned {
-                let bytes = c.as_bytes();
-                if !bytes.is_empty() && bytes[0] >= 0x20 {
-                    unsafe {
-                        ghostty_sys::ghostty_surface_text(surface, c.as_ptr(), bytes.len());
-                    }
-                    return;
-                }
-                // Enter / Return often arrive as \r (C0) — still inject.
-                if bytes == b"\r" || bytes == b"\n" {
-                    let nl = CString::new("\r").ok();
-                    if let Some(ref n) = nl {
-                        unsafe {
-                            ghostty_sys::ghostty_surface_text(surface, n.as_ptr(), 1);
-                        }
-                    }
-                    return;
-                }
-            }
-        }
-
+        let _ = translation; // used below as consumed when non-zero path preferred
         let mut key = ghostty_sys::ghostty_input_key_s {
             action,
             mods,
-            consumed_mods: consumed,
+            consumed_mods: if translation != 0 {
+                translation
+            } else {
+                consumed
+            },
             keycode: u32::from(event.keyCode()),
             text: ptr::null(),
             unshifted_codepoint: unshifted,
             composing: false,
         };
         if let Some(ref c) = text_owned {
-            // Ghostty only attaches text when first UTF-8 byte is printable.
             let bytes = c.as_bytes();
             if !bytes.is_empty() && bytes[0] >= 0x20 {
                 key.text = c.as_ptr();
             }
         }
         unsafe {
+            ghostty_ffi::surface_set_focus(surface, true);
             let _ = ghostty_sys::ghostty_surface_key(surface, key);
+            ghostty_sys::ghostty_surface_refresh(surface);
+            ghostty_sys::ghostty_surface_draw(surface);
         }
     }
 }
@@ -680,9 +699,19 @@ unsafe extern "C" fn wakeup_cb(_userdata: *mut c_void) {
 
 unsafe extern "C" fn action_cb(
     _app: ghostty_sys::ghostty_app_t,
-    _target: ghostty_sys::ghostty_target_s,
-    _action: ghostty_sys::ghostty_action_s,
+    target: ghostty_sys::ghostty_target_s,
+    action: ghostty_sys::ghostty_action_s,
 ) -> bool {
+    // Metal embedder must honor render: draw the IOSurface now.
+    if action.tag == ghostty_sys::ghostty_action_tag_e_GHOSTTY_ACTION_RENDER
+        && target.tag == ghostty_sys::ghostty_target_tag_e_GHOSTTY_TARGET_SURFACE
+    {
+        let surface = target.target.surface;
+        if !surface.is_null() {
+            ghostty_sys::ghostty_surface_draw(surface);
+            return true;
+        }
+    }
     false
 }
 
@@ -909,7 +938,16 @@ impl GhosttyOverlay {
             return false;
         };
         unsafe {
+            ghostty_ffi::surface_set_focus(surface, true);
             ghostty_sys::ghostty_surface_text(surface, c.as_ptr(), cleaned.len());
+            ghostty_sys::ghostty_surface_refresh(surface);
+            ghostty_sys::ghostty_surface_draw(surface);
+        }
+        let app = GHOSTTY_APP.load(Ordering::Acquire);
+        if !app.is_null() {
+            unsafe {
+                ghostty_ffi::app_tick(app);
+            }
         }
         true
     }

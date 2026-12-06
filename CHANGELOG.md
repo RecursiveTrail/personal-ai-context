@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-06
+
+### Fixed
+
+- Ghostty typing for real: stop routing keys through `interpretKeyEvents` from the local monitor (that only NSBeeped); inject via `ghostty_surface_text` like Ghostty’s own `sendText`, honor `GHOSTTY_ACTION_RENDER` with `surface_draw`, and flush with refresh/draw/tick after each key.
+
 ## [0.3.5] - 2026-12-06
 
 ### Fixed
