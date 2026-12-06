@@ -29,6 +29,11 @@ Do not pull Node or gray-matter into the browser entry.
 - User-visible or contract changes: update `[Unreleased]` in `CHANGELOG.md`
 - Release bar: [`docs/development.md` release checklist](../development.md#release-checklist)
 
+## Paiku UI (desktop)
+
+- On macOS, the terminal grid is a native overlay over WKWebView. Do not assume a webview modal alone is visible on `#/terminal` — hide the overlay via `chromeObscured` and/or `.modalBackdrop` (see [workflows](workflows.md#paiku-skills-and-terminal-workspace)).
+- Prefer `CARGO_TARGET_DIR` on a local disk (e.g. `~/.cache/paiku-desktop-target`) when building/running Tauri from a volume that rejects `._` AppleDouble files.
+
 ## Code style
 
 Match surrounding packages: existing TypeScript patterns, Vitest, and README tone. Prefer small, focused diffs over drive-by refactors.

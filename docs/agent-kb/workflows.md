@@ -40,6 +40,7 @@ Details: [`apps/capture/README.md`](../../apps/capture/README.md#paiku-companion
 1. **Skills** (`#/skills`): Markdown skills in `<pack>/skills/*.md` (frontmatter + body). Create, edit, delete, and preview like desk notes. Skills are not shelves and are not part of the pack-format contract for MCP notes.
 2. **Terminal** (`#/terminal`): **File → Open Folder…** sets the workspace. The **active** tab receives a shell `cd`; new tabs start in that folder. **Clear workspace** returns the active tab to home for future/new tabs.
 3. With a workspace open, the Terminal left sidebar lists files (skipping heavy dirs like `node_modules` / `.git`). Click a file for a read-only split preview; `.md` uses the shared Markdown viewer.
+4. **macOS native grid:** on `#/terminal`, Paiku draws the PTY in a native NSView over the webview (`terminal_surface_set_bounds`). Tabs, tree, preview, and themes stay in React. Any UI that must appear above the grid — **Check for Updates**, Preferences, paste prompts, or other app-level modals — must hide the overlay before paint. Prefer `TerminalPage`’s `chromeObscured` prop for App-owned dialogs (e.g. `updateOpen`), keep a `.modalBackdrop` class on webview modals (MutationObserver + local prefs/paste state also hide the surface), and cover with a focused `TerminalPage` test when adding a new obscuring path. Leaving `#/terminal` (`visible={false}`) also hides the surface.
 
 ## Change the pack contract
 

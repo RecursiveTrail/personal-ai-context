@@ -17,7 +17,7 @@ Do not treat this file or `docs/agent-kb/` as a second source of truth for pack 
 | [`packages/pack-core`](packages/pack-core/README.md) | Shared pack types, parse/serialize, manifest, search, Node loader |
 | [`apps/capture`](apps/capture/README.md) | React/Vite capture UI, `localStorage`, plugin zip export/import; syncs to Paiku at `127.0.0.1:8787` when online |
 | [`apps/context-mcp`](apps/context-mcp/README.md) | stdio MCP server + optional read-only HTTP API; also bundled into the plugin zip |
-| [`apps/desktop`](apps/desktop/README.md) | **Paiku** Tauri companion: on-disk pack, desk (`#/`), **Skills** (`#/skills`, `<pack>/skills`), **Terminal** (`#/terminal` with workspace file tree), Connect MCP (`#/connect`), immediate MCP writes, localhost sync HTTP, Rust `personal-os-mcp` (read/write) |
+| [`apps/desktop`](apps/desktop/README.md) | **Paiku** Tauri companion: on-disk pack, desk (`#/`), **Skills** (`#/skills`, `<pack>/skills`), **Terminal** (`#/terminal` with workspace file tree; macOS native grid overlay), Connect MCP (`#/connect`), immediate MCP writes, localhost sync HTTP, Rust `personal-os-mcp` (read/write) |
 | [`fixtures/personal-os`](fixtures/personal-os) | Version 1 example pack used by tests |
 
 ## Essential commands
@@ -41,6 +41,7 @@ Node.js 20+ (desktop also needs Rust and [Tauri 2 prerequisites](https://v2.taur
 - **Pack format is the contract** between capture and server. Change it via TDD in `pack-core`, then fixtures, then consumers. Canonical spec: [`docs/pack-format.md`](docs/pack-format.md).
 - Keep `@personal-os/pack-core` browser-safe; parsing/`node:*` stay behind `/parse` and `/node` entry points.
 - Put shared server behavior in `packService.ts`; keep MCP and HTTP adapters thin.
+- **Paiku native terminal (macOS):** the grid is an NSView over the WKWebView. App modals and other webview chrome must hide that overlay (`chromeObscured` and/or `.modalBackdrop`) or the dialog paints underneath and looks blank — see [Paiku Skills and Terminal workspace](docs/agent-kb/workflows.md#paiku-skills-and-terminal-workspace).
 
 ## Doc hygiene (required)
 
