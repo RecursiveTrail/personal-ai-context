@@ -15,6 +15,7 @@ Ask when the change affects any of:
 - Pack format, default shelves, or fixture contract
 - Architecture or package boundaries
 - Agent workflows (how to run, test, or ship changes)
+- Paiku Terminal overlay / Ghostty / xterm behavior — also refresh [`paiku-terminal.md`](paiku-terminal.md) when invariants change
 
 Skip the ask for trivial work that does not change those surfaces (typo-only, comment-only, purely internal refactors with no agent-facing effect) unless the user asks for a doc pass.
 

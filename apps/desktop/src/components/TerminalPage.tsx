@@ -157,6 +157,7 @@ export function TerminalPage({
       ansi,
       clipboardAccess: clipboardAccessOf(prefsRef.current?.clipboardAccess),
     };
+    let lastKey = "";
     const report = () => {
       const obscured =
         chromeObscured ||
@@ -184,27 +185,43 @@ export function TerminalPage({
         rect.height > 1;
       const cwd =
         tabsRef.current.find((t) => t.id === activeId)?.cwd ?? "";
-      void setTerminalSurface(
-        show
-          ? {
-              visible: true,
-              x: rect.x,
-              y: rect.y,
-              width: rect.width,
-              height: rect.height,
-              viewportHeight: window.innerHeight,
-              sessionId: activeId,
-              cwd: cwd || "",
-              fontFamily: theme.fontFamily,
-              fontSize: theme.fontSize,
-              foreground: theme.foreground,
-              background: theme.background,
-              cursor: theme.cursor,
-              ansi,
-              clipboardAccess: clipboardAccessOf(prefsRef.current?.clipboardAccess),
-            }
-          : { ...hiddenBounds, sessionId: activeId ?? "" },
-      ).then(
+      const bounds = show
+        ? {
+            visible: true,
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+            viewportHeight: window.innerHeight,
+            sessionId: activeId,
+            cwd: cwd || "",
+            fontFamily: theme.fontFamily,
+            fontSize: theme.fontSize,
+            foreground: theme.foreground,
+            background: theme.background,
+            cursor: theme.cursor,
+            ansi,
+            clipboardAccess: clipboardAccessOf(prefsRef.current?.clipboardAccess),
+          }
+        : { ...hiddenBounds, sessionId: activeId ?? "" };
+      // Skip identical IPC — MutationObserver/rAF used to spam Ghostty set_size/focus every frame.
+      const key = [
+        bounds.visible,
+        Math.round(bounds.x),
+        Math.round(bounds.y),
+        Math.round(bounds.width),
+        Math.round(bounds.height),
+        bounds.viewportHeight,
+        bounds.sessionId,
+        bounds.cwd,
+        bounds.fontSize,
+        bounds.background,
+        bounds.clipboardAccess,
+        obscured,
+      ].join("|");
+      if (key === lastKey) return;
+      lastKey = key;
+      void setTerminalSurface(bounds).then(
         (owns) => {
           // Sticky once native: never remount xterm for overlay hide/show.
           setNativeGrid((prev) => (prev === true ? true : owns));

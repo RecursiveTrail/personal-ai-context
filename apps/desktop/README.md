@@ -12,7 +12,7 @@ Pack format: [docs/pack-format.md](../../docs/pack-format.md). Tools and routes:
 |---------|----------------|
 | **Shelves** | Browse and edit Markdown notes grouped by shelf (only shelves with notes appear) |
 | **Skills** | Create/edit skills under `<pack>/skills`; **Link to…** / **Unlink** for agent skill folders |
-| **Terminal** | Multi-tab PTY. On macOS the grid is a native view (web xterm is a lazy fallback only; hide native for app modals via `chromeObscured` / `.modalBackdrop`); tabs, tree, preview, and themes stay in the page. File-tree Copy Path / Reveal, clipboard access in Preferences → Settings, and preview selection → `path:lines` Add/Copy (default launch route) |
+| **Terminal** | Multi-tab PTY. On macOS: GhosttyKit Metal when vendored, else NSView (web xterm is a lazy fallback only; hide native for app modals via `chromeObscured` / `.modalBackdrop`). Agent invariants: [docs/agent-kb/paiku-terminal.md](../../docs/agent-kb/paiku-terminal.md). Tabs, tree, preview, and themes stay in the page. File-tree Copy Path / Reveal, clipboard access in Preferences → Settings, and preview selection → `path:lines` Add/Copy (default launch route) |
 | **MCP** | Copyable setup prompt for Claude / Cursor CLI / Antigravity; Cursor JSON secondary |
 | **Updates** | **Paiku → Check for Updates…** against GitHub Releases |
 

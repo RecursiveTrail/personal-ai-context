@@ -7,22 +7,30 @@
 use crate::ghostty_ffi;
 use crate::ghostty_sys;
 use crate::terminal_surface::{parse_hex, view_frame, SurfaceBounds};
+use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly};
-use objc2_app_kit::{NSEventModifierFlags, NSTrackingArea, NSTrackingAreaOptions};
+use objc2_app_kit::{
+    NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSTrackingArea, NSTrackingAreaOptions,
+};
 use parking_lot::Mutex;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::{c_void, CString};
-use std::ptr;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::Once;
 use tauri::WebviewWindow;
 
 static INIT: Once = Once::new();
 static GHOSTTY_APP: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static INIT_ERROR: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+/// Coalesce wakeup → tick so PTY floods don't queue thousands of main-queue jobs.
+static TICK_PENDING: AtomicBool = AtomicBool::new(false);
+/// Visible Ghostty host that should receive keys (not WKWebView / JS).
+static ACTIVE_KEY_HOST: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static KEY_MONITOR: Once = Once::new();
 
 struct HostIvars {
     surface: Cell<*mut c_void>,
@@ -45,6 +53,11 @@ objc2::define_class!(
             true
         }
 
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: &objc2_app_kit::NSEvent) -> bool {
+            true
+        }
+
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &objc2_app_kit::NSEvent) {
             self.focus_and_mouse(event, true);
@@ -57,6 +70,7 @@ objc2::define_class!(
 
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, event: &objc2_app_kit::NSEvent) {
+            self.claim_focus();
             self.send_mouse_button(
                 event,
                 ghostty_sys::ghostty_input_mouse_state_e_GHOSTTY_MOUSE_PRESS,
@@ -89,7 +103,6 @@ objc2::define_class!(
             if surface.is_null() {
                 return;
             }
-            // Ghostty packs precision in bit 0 of scroll mods, then input mods.
             let mut scroll_mods = ghostty_mods(event.modifierFlags()) as i32;
             if event.hasPreciseScrollingDeltas() {
                 scroll_mods |= 1;
@@ -106,7 +119,12 @@ objc2::define_class!(
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &objc2_app_kit::NSEvent) {
-            self.send_key(event, ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS);
+            let action = if event.isARepeat() {
+                ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_REPEAT
+            } else {
+                ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS
+            };
+            self.send_key(event, action);
         }
 
         #[unsafe(method(keyUp:))]
@@ -159,7 +177,7 @@ impl GhosttyHostView {
         view
     }
 
-    fn focus_and_mouse(&self, event: &objc2_app_kit::NSEvent, press: bool) {
+    fn claim_focus(&self) {
         if let Some(window) = self.ns().window() {
             let responder =
                 unsafe { &*(self as *const Self as *const objc2_app_kit::NSResponder) };
@@ -171,6 +189,10 @@ impl GhosttyHostView {
                 ghostty_ffi::surface_set_focus(surface, true);
             }
         }
+    }
+
+    fn focus_and_mouse(&self, event: &objc2_app_kit::NSEvent, press: bool) {
+        self.claim_focus();
         let state = if press {
             ghostty_sys::ghostty_input_mouse_state_e_GHOSTTY_MOUSE_PRESS
         } else {
@@ -223,26 +245,14 @@ impl GhosttyHostView {
             event.modifierFlags()
                 - (NSEventModifierFlags::Control | NSEventModifierFlags::Command),
         );
-        let chars = event.characters().map(|s| s.to_string()).unwrap_or_default();
+        // Match Ghostty's ghosttyCharacters: drop control chars / PUA; for C0
+        // use characters with control removed so Ghostty's encoder owns Ctrl.
+        let text_owned = ghostty_key_text(event);
         let unshifted = event
             .charactersByApplyingModifiers(NSEventModifierFlags::empty())
             .and_then(|s| s.to_string().chars().next())
             .map(|c| c as u32)
             .unwrap_or(0);
-
-        // Skip private-use function-key characters; Ghostty encodes those via keycode.
-        let text_owned = if chars.len() == 1 {
-            let c = chars.chars().next().unwrap() as u32;
-            if c < 0x20 || (0xF700..=0xF8FF).contains(&c) {
-                None
-            } else {
-                CString::new(chars).ok()
-            }
-        } else if chars.is_empty() {
-            None
-        } else {
-            CString::new(chars).ok()
-        };
 
         let mut key = ghostty_sys::ghostty_input_key_s {
             action,
@@ -260,6 +270,34 @@ impl GhosttyHostView {
             let _ = ghostty_sys::ghostty_surface_key(surface, key);
         }
     }
+}
+
+/// Mirror Ghostty.NSEvent.ghosttyCharacters.
+fn ghostty_key_text(event: &objc2_app_kit::NSEvent) -> Option<CString> {
+    let chars = event.characters()?.to_string();
+    if chars.is_empty() {
+        return None;
+    }
+    if chars.chars().count() == 1 {
+        let c = chars.chars().next().unwrap() as u32;
+        if c < 0x20 {
+            // Control character — Ghostty maps Ctrl itself; pass non-control form.
+            let stripped = event
+                .charactersByApplyingModifiers(
+                    event.modifierFlags() - NSEventModifierFlags::Control,
+                )
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            if stripped.is_empty() {
+                return None;
+            }
+            return CString::new(stripped).ok();
+        }
+        if (0xF700..=0xF8FF).contains(&c) {
+            return None;
+        }
+    }
+    CString::new(chars).ok()
 }
 
 fn ghostty_mods(flags: NSEventModifierFlags) -> ghostty_sys::ghostty_input_mods_e {
@@ -282,10 +320,86 @@ fn ghostty_mods(flags: NSEventModifierFlags) -> ghostty_sys::ghostty_input_mods_
     mods
 }
 
+/// Intercept key events before WKWebView/JS when a Ghostty surface is visible.
+/// Typing must not go through the web content — only native → libghostty.
+fn ensure_key_monitor() {
+    KEY_MONITOR.call_once(|| {
+        let mask = NSEventMask::KeyDown | NSEventMask::KeyUp | NSEventMask::FlagsChanged;
+        let block = RcBlock::new(|event_ptr: NonNull<NSEvent>| -> *mut NSEvent {
+            let host_ptr = ACTIVE_KEY_HOST.load(Ordering::Acquire);
+            if host_ptr.is_null() {
+                return event_ptr.as_ptr();
+            }
+            let host = unsafe { &*(host_ptr as *const GhosttyHostView) };
+            if host.ns().isHidden() {
+                return event_ptr.as_ptr();
+            }
+            let event = unsafe { event_ptr.as_ref() };
+            let flags = event.modifierFlags();
+            // Leave most ⌘ shortcuts for menus; forward copy/paste/select-all to Ghostty.
+            if flags.contains(NSEventModifierFlags::Command)
+                && !flags.contains(NSEventModifierFlags::Control)
+            {
+                let ch = event
+                    .charactersIgnoringModifiers()
+                    .map(|s| s.to_string().to_lowercase())
+                    .unwrap_or_default();
+                if !matches!(ch.as_str(), "c" | "v" | "a" | "x") {
+                    return event_ptr.as_ptr();
+                }
+            }
+            match event.r#type() {
+                NSEventType::KeyDown => {
+                    let action = if event.isARepeat() {
+                        ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_REPEAT
+                    } else {
+                        ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS
+                    };
+                    host.send_key(event, action);
+                    ptr::null_mut()
+                }
+                NSEventType::KeyUp => {
+                    host.send_key(
+                        event,
+                        ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_RELEASE,
+                    );
+                    ptr::null_mut()
+                }
+                NSEventType::FlagsChanged => {
+                    host.send_key(
+                        event,
+                        ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS,
+                    );
+                    ptr::null_mut()
+                }
+                _ => event_ptr.as_ptr(),
+            }
+        });
+        unsafe {
+            let _monitor = NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block);
+            // Keep block + monitor for process lifetime.
+            std::mem::forget(block);
+            std::mem::forget(_monitor);
+        }
+    });
+}
+
+fn set_active_key_host(host: Option<&GhosttyHostView>) {
+    ensure_key_monitor();
+    match host {
+        Some(h) => {
+            ACTIVE_KEY_HOST.store(h as *const GhosttyHostView as *mut c_void, Ordering::Release);
+            h.claim_focus();
+        }
+        None => {
+            ACTIVE_KEY_HOST.store(ptr::null_mut(), Ordering::Release);
+        }
+    }
+}
+
 fn scheme_for_background(hex: &str) -> ghostty_sys::ghostty_color_scheme_e {
     match parse_hex(hex) {
         Some([r, g, b]) => {
-            // Relative luminance — light backgrounds get the light scheme.
             let y = 0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b);
             if y >= 140.0 {
                 ghostty_sys::ghostty_color_scheme_e_GHOSTTY_COLOR_SCHEME_LIGHT
@@ -298,7 +412,12 @@ fn scheme_for_background(hex: &str) -> ghostty_sys::ghostty_color_scheme_e {
 }
 
 unsafe extern "C" fn wakeup_cb(_userdata: *mut c_void) {
+    // One pending tick on the main queue — Ghostty wakes often during output.
+    if TICK_PENDING.swap(true, Ordering::AcqRel) {
+        return;
+    }
     DispatchQueue::main().exec_async(|| {
+        TICK_PENDING.store(false, Ordering::Release);
         let app = GHOSTTY_APP.load(Ordering::Acquire);
         if !app.is_null() {
             unsafe { ghostty_ffi::app_tick(app) };
@@ -367,7 +486,7 @@ fn bootstrap_app() -> Result<ghostty_sys::ghostty_app_t, String> {
         if cfg.is_null() {
             return Err("ghostty_config_new failed".into());
         }
-        ghostty_sys::ghostty_config_load_default_files(cfg);
+        // Prefer embedded defaults — user Ghostty config can enable costly effects.
         ghostty_ffi::config_finalize(cfg);
         let runtime = ghostty_sys::ghostty_runtime_config_s {
             userdata: ptr::null_mut(),
@@ -384,7 +503,6 @@ fn bootstrap_app() -> Result<ghostty_sys::ghostty_app_t, String> {
             ghostty_ffi::config_free(cfg);
             return Err("ghostty_app_new failed".into());
         }
-        // Config must outlive the app; leak intentionally for process lifetime.
         let _leak_cfg = cfg;
         Ok(app)
     }
@@ -414,33 +532,53 @@ fn attach_above_webview(content: &objc2_app_kit::NSView, host: &GhosttyHostView)
     }
 }
 
+#[derive(Clone, PartialEq)]
+struct AppliedFrame {
+    session: String,
+    visible: bool,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    w_px: u32,
+    h_px: u32,
+    scale_milli: u32,
+    bg: String,
+}
+
 struct HostSlot {
     ptr: *mut c_void,
 }
 
-// Safety: host NSViews are only touched on the AppKit main thread via apply/remove/inject.
 unsafe impl Send for HostSlot {}
 
 /// Per-session Ghostty surfaces framed over the terminal pane.
 pub struct GhosttyOverlay {
     hosts: Mutex<HashMap<String, HostSlot>>,
+    last: Mutex<Option<AppliedFrame>>,
 }
 
 impl GhosttyOverlay {
     pub fn new() -> Self {
         Self {
             hosts: Mutex::new(HashMap::new()),
+            last: Mutex::new(None),
         }
     }
 
     pub fn remove(&self, session_id: &str) {
-        let Some(mtm) = objc2::MainThreadMarker::new() else {
+        let Some(_mtm) = objc2::MainThreadMarker::new() else {
             return;
         };
-        let _ = mtm;
         let Some(slot) = self.hosts.lock().remove(session_id) else {
             return;
         };
+        {
+            let mut last = self.last.lock();
+            if last.as_ref().is_some_and(|l| l.session == session_id) {
+                *last = None;
+            }
+        }
         let host = unsafe { &*(slot.ptr as *const GhosttyHostView) };
         let surface = host.ivars().surface.get();
         if !surface.is_null() {
@@ -452,7 +590,6 @@ impl GhosttyOverlay {
         host.ns().removeFromSuperview();
     }
 
-    /// Inject UTF-8 into a surface (paste / agent write). Returns false if missing.
     pub fn inject_text(&self, session_id: &str, text: &str) -> bool {
         if text.is_empty() {
             return true;
@@ -491,23 +628,21 @@ impl GhosttyOverlay {
         let show = bounds.visible && bounds.width > 1.0 && bounds.height > 1.0;
         let session = bounds.session_id.clone();
 
-        // Hide every host first; reveal the active session below.
-        {
-            let hosts = self.hosts.lock();
-            for slot in hosts.values() {
-                let host = unsafe { &*(slot.ptr as *const GhosttyHostView) };
-                host.ns().setHidden(true);
-                let surface = host.ivars().surface.get();
-                if !surface.is_null() {
-                    unsafe {
-                        ghostty_ffi::surface_set_occlusion(surface, true);
-                        ghostty_ffi::surface_set_focus(surface, false);
-                    }
-                }
-            }
-        }
-
         if !show || session.is_empty() {
+            set_active_key_host(None);
+            self.hide_all();
+            *self.last.lock() = Some(AppliedFrame {
+                session,
+                visible: false,
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+                w_px: 0,
+                h_px: 0,
+                scale_milli: 0,
+                bg: String::new(),
+            });
             return Ok(());
         }
 
@@ -522,7 +657,6 @@ impl GhosttyOverlay {
                 0.0
             };
 
-            // Agent-friendly env + cwd for the Ghostty-owned shell.
             let cwd_c = if bounds.cwd.is_empty() {
                 None
             } else {
@@ -578,7 +712,6 @@ impl GhosttyOverlay {
                     scheme_for_background(&bounds.background),
                 );
             }
-            // Keep CStrings alive through surface_new.
             drop((cwd_c, term_k, term_v, color_k, color_v));
 
             self.hosts.lock().insert(
@@ -588,14 +721,9 @@ impl GhosttyOverlay {
                 },
             );
             std::mem::forget(host);
+            // Force a full apply after create.
+            *self.last.lock() = None;
         }
-
-        let hosts = self.hosts.lock();
-        let Some(slot) = hosts.get(&session) else {
-            return Err("host missing after create".into());
-        };
-        let host = unsafe { &*(slot.ptr as *const GhosttyHostView) };
-        let as_view = host.ns();
 
         let frame = view_frame(
             content,
@@ -605,37 +733,121 @@ impl GhosttyOverlay {
             bounds.height,
             bounds.viewport_height,
         );
-        as_view.setFrame(frame);
-        as_view.setHidden(false);
+        let scale = content
+            .window()
+            .map(|w| w.backingScaleFactor())
+            .unwrap_or(2.0);
+        let w_px = (frame.size.width * scale).max(1.0) as u32;
+        let h_px = (frame.size.height * scale).max(1.0) as u32;
+        let next = AppliedFrame {
+            session: session.clone(),
+            visible: true,
+            x: frame.origin.x.round() as i32,
+            y: frame.origin.y.round() as i32,
+            w: frame.size.width.round() as i32,
+            h: frame.size.height.round() as i32,
+            w_px,
+            h_px,
+            scale_milli: (scale * 1000.0).round() as u32,
+            bg: bounds.background.clone(),
+        };
+
+        let prev = self.last.lock().clone();
+        let same_session = prev.as_ref().is_some_and(|p| p.session == next.session && p.visible);
+        let same_frame = prev.as_ref().is_some_and(|p| {
+            p.x == next.x
+                && p.y == next.y
+                && p.w == next.w
+                && p.h == next.h
+                && p.w_px == next.w_px
+                && p.h_px == next.h_px
+                && p.scale_milli == next.scale_milli
+        });
+        let same_bg = prev.as_ref().is_some_and(|p| p.bg == next.bg);
+
+        // Cheap no-op: React/MutationObserver spam identical bounds constantly.
+        if same_session && same_frame && same_bg {
+            return Ok(());
+        }
+
+        // Switch active tab: occlude others once, not on every identical report.
+        if !same_session {
+            self.hide_all_except(&session);
+        }
+
+        let hosts = self.hosts.lock();
+        let Some(slot) = hosts.get(&session) else {
+            return Err("host missing after create".into());
+        };
+        let host = unsafe { &*(slot.ptr as *const GhosttyHostView) };
+        let as_view = host.ns();
+
+        if !same_frame || !same_session {
+            as_view.setFrame(frame);
+            as_view.setHidden(false);
+        }
 
         let surface = host.ivars().surface.get();
         if !surface.is_null() {
-            let scale = content
-                .window()
-                .map(|w| w.backingScaleFactor())
-                .unwrap_or(2.0);
-            // Ghostty wants framebuffer pixels (backing), not points.
-            let w_px = (frame.size.width * scale).max(1.0) as u32;
-            let h_px = (frame.size.height * scale).max(1.0) as u32;
             unsafe {
-                ghostty_ffi::surface_set_content_scale(surface, scale, scale);
-                ghostty_ffi::surface_set_size(surface, w_px, h_px);
-                ghostty_sys::ghostty_surface_set_color_scheme(
-                    surface,
-                    scheme_for_background(&bounds.background),
-                );
-                ghostty_ffi::surface_set_occlusion(surface, false);
-                ghostty_ffi::surface_set_focus(surface, true);
-                ghostty_ffi::surface_refresh(surface);
-            }
-            // Claim keyboard focus when the pane is shown.
-            if let Some(window) = as_view.window() {
-                let responder =
-                    unsafe { &*(host as *const GhosttyHostView as *const objc2_app_kit::NSResponder) };
-                let _ = window.makeFirstResponder(Some(responder));
+                if !same_frame || !same_session {
+                    ghostty_ffi::surface_set_content_scale(surface, scale, scale);
+                    ghostty_ffi::surface_set_size(surface, w_px, h_px);
+                    ghostty_ffi::surface_set_occlusion(surface, false);
+                }
+                if !same_bg || !same_session {
+                    ghostty_sys::ghostty_surface_set_color_scheme(
+                        surface,
+                        scheme_for_background(&bounds.background),
+                    );
+                }
+                if !same_session {
+                    ghostty_ffi::surface_set_focus(surface, true);
+                }
             }
         }
+
+        // Route keys to Ghostty (NSEvent monitor), not WKWebView/JS — only on show/tab change.
+        if !same_session {
+            set_active_key_host(Some(host));
+        }
+
+        *self.last.lock() = Some(next);
         Ok(())
+    }
+
+    fn hide_all(&self) {
+        set_active_key_host(None);
+        let hosts = self.hosts.lock();
+        for slot in hosts.values() {
+            let host = unsafe { &*(slot.ptr as *const GhosttyHostView) };
+            host.ns().setHidden(true);
+            let surface = host.ivars().surface.get();
+            if !surface.is_null() {
+                unsafe {
+                    ghostty_ffi::surface_set_occlusion(surface, true);
+                    ghostty_ffi::surface_set_focus(surface, false);
+                }
+            }
+        }
+    }
+
+    fn hide_all_except(&self, active: &str) {
+        let hosts = self.hosts.lock();
+        for (id, slot) in hosts.iter() {
+            if id == active {
+                continue;
+            }
+            let host = unsafe { &*(slot.ptr as *const GhosttyHostView) };
+            host.ns().setHidden(true);
+            let surface = host.ivars().surface.get();
+            if !surface.is_null() {
+                unsafe {
+                    ghostty_ffi::surface_set_occlusion(surface, true);
+                    ghostty_ffi::surface_set_focus(surface, false);
+                }
+            }
+        }
     }
 }
 

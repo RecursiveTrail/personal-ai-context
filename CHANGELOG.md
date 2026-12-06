@@ -4,6 +4,13 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-06
+
+### Fixed
+
+- macOS Ghostty terminal lag and broken typing: stop calling `set_size` / `makeFirstResponder` / full refresh on every identical bounds IPC (MutationObserver spam); coalesce Ghostty `app_tick`; only focus on tab show/click; dedupe React surface reports.
+- Keyboard input for the native grid goes through an AppKit local event monitor into libghostty — not JS/WKWebView (xterm is not mounted when native owns).
+
 ## [0.3.0] - 2026-12-06
 
 ### Added

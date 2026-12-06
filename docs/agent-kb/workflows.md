@@ -37,10 +37,12 @@ Details: [`apps/capture/README.md`](../../apps/capture/README.md#paiku-companion
 
 ## Paiku Skills and Terminal workspace
 
+Before changing Terminal overlay / Ghostty / xterm behavior, read **[`paiku-terminal.md`](paiku-terminal.md)** (anti-regression invariants). Summary:
+
 1. **Skills** (`#/skills`): Markdown skills in `<pack>/skills/*.md` (frontmatter + body). Create, edit, delete, and preview like desk notes. Skills are not shelves and are not part of the pack-format contract for MCP notes.
 2. **Terminal** (`#/terminal`): **File → Open Folder…** sets the workspace. The **active** tab receives a shell `cd`; new tabs start in that folder. **Clear workspace** returns the active tab to home for future/new tabs.
-3. With a workspace open, the Terminal left sidebar lists files (skipping heavy dirs like `node_modules` / `.git`). Click a file for a read-only split preview; `.md` uses the shared Markdown viewer.
-4. **macOS native grid:** on `#/terminal`, when GhosttyKit is linked Paiku hosts libghostty Metal surfaces over the webview (`terminal_surface_set_bounds`); otherwise an NSView paints the Paiku PTY. Web `@xterm` is a lazy fallback only when native ownership fails — do not keep a hidden xterm underlay. Tabs, tree, preview, and themes stay in React; a measure-only `.xtermPane.isNativeHost` reports bounds. Any UI above the grid — **Check for Updates**, Preferences, paste prompts, or other app-level modals — must hide the overlay before paint (`chromeObscured` and/or `.modalBackdrop`). Leaving `#/terminal` (`visible={false}`) also hides the surface. Build GhosttyKit locally per `apps/desktop/src-tauri/vendor/README-ghostty.md` (the xcframework is gitignored).
+3. With a workspace open, the Terminal left sidebar lists files (skipping heavy dirs like `node_modules` / `.git`). Click a file for a read-only split preview; `.md` uses the shared Markdown viewer. Keep tree/preview/splitters/clipboard prefs working when touching the grid.
+4. **macOS native grid (0.3.0+):** GhosttyKit Metal when `vendor/GhosttyKit.xcframework` is present (`cfg(ghostty_kit)`); else NSView paints the Paiku PTY. Web `@xterm` is a **lazy fallback only** — never remount a hidden underlay once native owns. React measures the **panes** box and calls `terminal_surface_set_bounds` (include `viewportHeight`). Hide the overlay for Update / Preferences / paste ask via `chromeObscured` and/or `.modalBackdrop`. With Ghostty, paste and `terminal_write` inject into the visible surface. Build GhosttyKit per [`apps/desktop/src-tauri/vendor/README-ghostty.md`](../../apps/desktop/src-tauri/vendor/README-ghostty.md) (xcframework gitignored; ReleaseFast only).
 
 ## Change the pack contract
 

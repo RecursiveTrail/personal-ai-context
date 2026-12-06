@@ -31,8 +31,11 @@ Do not pull Node or gray-matter into the browser entry.
 
 ## Paiku UI (desktop)
 
-- On macOS, the terminal grid is a native overlay (GhosttyKit Metal when linked); `@xterm` is lazy-loaded only as a fallback. Do not assume a webview modal alone is visible on `#/terminal` — hide the overlay via `chromeObscured` and/or `.modalBackdrop` (see [workflows](workflows.md#paiku-skills-and-terminal-workspace)).
-- Prefer `CARGO_TARGET_DIR` on a local disk (e.g. `~/.cache/paiku-desktop-target`) when building/running Tauri from a volume that rejects `._` AppleDouble files.
+- **Before Terminal changes:** read [`paiku-terminal.md`](paiku-terminal.md). On macOS the grid is a native overlay (GhosttyKit Metal when linked, else NSView); `@xterm` is lazy-loaded only as a fallback — never keep a hidden underlay once native owns.
+- Do not assume a webview modal alone is visible on `#/terminal` — hide the overlay via `chromeObscured` and/or `.modalBackdrop`. Cover new obscuring paths with a `TerminalPage` test.
+- Measure the panes box for surface bounds (empty abspos hosts cause half-width agent TUIs). Pass `viewportHeight`. Ghostty size uses backing pixels × scale.
+- Prefer `CARGO_TARGET_DIR` on a local disk (`$TMPDIR/personal-os-desktop-target` or e.g. `~/.cache/paiku-desktop-target`) when building/running Tauri from a volume that rejects `._` AppleDouble files. GhosttyKit builds need full Xcode + Metal toolchain (`DEVELOPER_DIR`).
+- Focused checks: `npm test -w @personal-os/desktop -- src/components/TerminalPage.test.tsx` and `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib`.
 
 ## Code style
 
