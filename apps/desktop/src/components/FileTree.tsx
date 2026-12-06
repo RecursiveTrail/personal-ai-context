@@ -72,7 +72,7 @@ export function FileTree({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setMenu(null);
     };
-    const onPointer = (e: MouseEvent) => {
+    const onPointer = (e: globalThis.MouseEvent) => {
       const target = e.target as Element | null;
       if (target?.closest?.(".fileTreeMenu")) return;
       setMenu(null);
