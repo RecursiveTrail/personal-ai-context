@@ -80,11 +80,11 @@ describe("XtermPane", () => {
     const { rerender } = render(<XtermPane sessionId="s3" active={true} theme={DEFAULT_THEME} />);
     const term = onDataSpy.mock.contexts[0] as Terminal;
     expect(term.options.theme).toMatchObject({
-      background: "#1e1e2e",
-      foreground: "#cdd6f4",
-      cursor: "#f5e0dc",
-      green: "#a6e3a1",
-      blue: "#89b4fa",
+      background: "#eff1f5",
+      foreground: "#4c4f69",
+      cursor: "#dc8a78",
+      green: "#40a02b",
+      blue: "#1e66f5",
     });
     expect(term.options.fontSize).toBe(15);
 

@@ -43,15 +43,15 @@ Hash routes and a capture-aligned topbar:
 
 | Route | Purpose |
 |-------|---------|
-| `#/` | Shelves and notes desk |
+| `#/terminal` | Default launch route — multi-tab PTY; workspace file tree + preview |
+| `#/shelves` | Shelves and notes desk |
 | `#/skills` | Pack-backed skills under `<pack>/skills` (create/edit/preview Markdown) |
-| `#/terminal` | Multi-tab PTY; workspace file tree + read-only preview when a folder is open |
 | `#/connect` | Cursor MCP snippet with resolved `personal-os-mcp` + pack path |
 
-- **Home** (`#/`) — full-window three-column desk.
+- **Terminal** (`#/terminal`) — default on launch; multi-tab interactive shell. Sessions survive navigating away; quitting Chit ends them. Same trust model as a local terminal (no command sandbox).
+- **Shelves** (`#/shelves`) — full-window three-column desk.
 - **Skills** (`#/skills`) — list/create/edit/delete Markdown skills with Edit | Preview. Skills are not shelves and do not change the pack-format contract for notes.
 - **Connect MCP** (`#/connect`) — full page with copyable Cursor `mcpServers` JSON for this install.
-- **Terminal** (`#/terminal`) — multi-tab interactive shell. Sessions survive navigating away; quitting Chit ends them. Same trust model as a local terminal (no command sandbox).
 
 Home has three columns:
 
@@ -62,9 +62,9 @@ Home has three columns:
 Terminal workspace and theme:
 
 - **File → Open Folder…** (`⌘O` on macOS, `Ctrl+O` on Windows/Linux) sets the workspace folder. The **active** tab receives a shell `cd`; **new** tabs start in that folder. When no workspace is set (or the saved path is missing), new tabs start in the user home directory.
-- On Terminal, the compact topbar shows the open folder name (or `Home`) and session tabs; **Clear** resets the workspace and `cd`s the active tab to home. New tabs start in user home when cleared.
+- On Terminal, the topbar shows the open folder name (or `Home`) and browser-style session tabs. **File → Open Folder…** sets the workspace (active tab `cd`s; new tabs inherit it).
 - With a workspace open, the left **file tree** lists files and folders (skipping heavy dirs such as `node_modules` and `.git`). Click a file for a split read-only preview; `.md` is rendered as Markdown.
-- **Theme** on the Terminal page toggles a panel with presets (**Default**, **Solarized Dark**, **Monokai**; manual edits switch to **Custom**), font family, font size (`10`–`32`), and foreground, background, and cursor colors, applied live to all open tabs.
+- **File → Preferences…** (⌘,) opens terminal theme settings (default **Soft / Catppuccin Latte**, plus Solarized Dark and Monokai).
 - Terminal preferences (workspace folder, theme, file-tree open state) persist at `~/.personal-os/chit-terminal.json` (`%USERPROFILE%\.personal-os\chit-terminal.json` on Windows), outside the Personal OS pack.
 
 Desk edits and MCP writes both land in the pack immediately. A leftover `_meta/pending/` directory from older builds is ignored; the note scanner skips `_meta/`.

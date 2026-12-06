@@ -12,3 +12,6 @@ export const listenTerminalExit = (cb: (e: TerminalExitEvent) => void) =>
 
 export const listenTerminalPrefs = (cb: (prefs: TerminalPrefs) => void) =>
   listen<TerminalPrefs>("terminal://prefs", (event) => cb(event.payload));
+
+export const listenOpenPreferences = (cb: () => void) =>
+  listen("terminal://open-preferences", () => cb());

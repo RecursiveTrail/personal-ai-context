@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { listenTerminalExit, listenTerminalPrefs } from "../lib/terminalEvents";
+import {
+  listenOpenPreferences,
+  listenTerminalExit,
+  listenTerminalPrefs,
+} from "../lib/terminalEvents";
 import { FilePreview } from "./FilePreview";
 import { FileTree } from "./FileTree";
 import { XtermPane } from "./XtermPane";
 import { TerminalThemePanel } from "./TerminalThemePanel";
 import { DEFAULT_THEME } from "../lib/terminalTheme";
 import {
-  clearWorkspaceFolder,
   getTerminalPrefs,
   setTerminalPrefs,
   terminalCd,
@@ -34,7 +37,7 @@ export function TerminalPage({ visible, headerSlot = null }: TerminalPageProps) 
   const [status, setStatus] = useState<Status>(null);
   const [ready, setReady] = useState(false);
   const [prefs, setPrefs] = useState<TerminalPrefs | null>(null);
-  const [themeOpen, setThemeOpen] = useState(false);
+  const [prefsOpen, setPrefsOpen] = useState(false);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const tabIds = useRef<Set<string>>(new Set());
   const tabsRef = useRef<TerminalSessionInfo[]>([]);
@@ -77,7 +80,6 @@ export function TerminalPage({ visible, headerSlot = null }: TerminalPageProps) 
     setTerminalPrefs(latest).catch((e) => setStatus({ kind: "error", text: errorText(e) }));
   }, []);
 
-  // Apply theme edits instantly; persist after 300ms of quiet.
   const changeTheme = (theme: TerminalTheme) => {
     const base = prefsRef.current;
     if (!base) return;
@@ -88,7 +90,6 @@ export function TerminalPage({ visible, headerSlot = null }: TerminalPageProps) 
     saveTimer.current = setTimeout(flushSave, 300);
   };
 
-  // Persist any pending edit on unmount.
   useEffect(
     () => () => {
       if (saveTimer.current) {
@@ -131,17 +132,21 @@ export function TerminalPage({ visible, headerSlot = null }: TerminalPageProps) 
     }
   }, [addTab]);
 
-  // Restore existing sessions (or auto-create one) exactly once, on the first
-  // time the page becomes visible, even under StrictMode.
+  // Prefs load once on mount so File → Preferences works before Terminal is visited.
   useEffect(() => {
-    if (!visible || initStarted.current) return;
-    initStarted.current = true;
     void getTerminalPrefs()
       .then((p) => {
         prefsRef.current = p;
         setPrefs(p);
       })
       .catch((e) => setStatus({ kind: "error", text: errorText(e) }));
+  }, []);
+
+  // Restore existing sessions (or auto-create one) exactly once, on the first
+  // time the page becomes visible, even under StrictMode.
+  useEffect(() => {
+    if (!visible || initStarted.current) return;
+    initStarted.current = true;
     void (async () => {
       try {
         const existing = await terminalList();
@@ -161,7 +166,6 @@ export function TerminalPage({ visible, headerSlot = null }: TerminalPageProps) 
     })();
   }, [visible, create]);
 
-  // Exit events may arrive after an explicit close; ignore unknown ids.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let disposed = false;
@@ -179,7 +183,6 @@ export function TerminalPage({ visible, headerSlot = null }: TerminalPageProps) 
     };
   }, [removeTab]);
 
-  // Prefs changes pushed from the backend (e.g. File → Open Folder…).
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let disposed = false;
@@ -193,14 +196,27 @@ export function TerminalPage({ visible, headerSlot = null }: TerminalPageProps) 
     };
   }, [applyPrefs]);
 
-  const clearWorkspace = async () => {
-    try {
-      // Apply returned prefs so tests (and UI) update even if the emit is missed.
-      applyPrefs(await clearWorkspaceFolder());
-    } catch (e) {
-      setStatus({ kind: "error", text: errorText(e) });
-    }
-  };
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void listenOpenPreferences(() => setPrefsOpen(true)).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!prefsOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPrefsOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [prefsOpen]);
 
   const close = async (id: string) => {
     removeTab(id);
@@ -215,20 +231,13 @@ export function TerminalPage({ visible, headerSlot = null }: TerminalPageProps) 
 
   const headerChrome = (
     <div className="terminalHeaderChrome">
-      <div className="terminalWorkspaceLabel">
-        <span
-          className="terminalCwd"
-          data-testid="terminal-cwd"
-          title={prefs?.workspaceCwd ?? "Home"}
-        >
-          {workspaceLabel}
-        </span>
-        {prefs?.workspaceCwd ? (
-          <button type="button" className="terminalStripBtn" onClick={() => void clearWorkspace()}>
-            Clear
-          </button>
-        ) : null}
-      </div>
+      <span
+        className="terminalCwd"
+        data-testid="terminal-cwd"
+        title={prefs?.workspaceCwd ?? "Home"}
+      >
+        {workspaceLabel}
+      </span>
       <div className="terminalTabs" role="tablist" aria-label="Terminal sessions">
         {tabs.map((tab) => (
           <div key={tab.id} className={tab.id === activeId ? "terminalTab isActive" : "terminalTab"}>
@@ -276,17 +285,6 @@ export function TerminalPage({ visible, headerSlot = null }: TerminalPageProps) 
       {headerPortal}
       <section className="terminalPage" aria-label="Terminal">
         {!useAppHeader ? headerChrome : null}
-        <div className="terminalStrip">
-          <button
-            type="button"
-            className="terminalStripBtn"
-            aria-expanded={themeOpen}
-            onClick={() => setThemeOpen((o) => !o)}
-          >
-            Theme
-          </button>
-        </div>
-        {themeOpen && prefs && <TerminalThemePanel theme={prefs.theme} onChange={changeTheme} />}
         <p
           className={status?.kind === "error" ? "terminalStatus error" : "terminalStatus"}
           role={status?.kind === "error" ? "alert" : "status"}
@@ -331,6 +329,26 @@ export function TerminalPage({ visible, headerSlot = null }: TerminalPageProps) 
           </div>
         </div>
       </section>
+      {prefsOpen && prefs ? (
+        <div className="modalBackdrop" onClick={() => setPrefsOpen(false)}>
+          <div
+            className="modal preferencesModal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="preferences-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h2 id="preferences-title">Preferences</h2>
+            <p className="modalCopy">Terminal appearance</p>
+            <TerminalThemePanel theme={prefs.theme} onChange={changeTheme} />
+            <div className="modalActions">
+              <button type="button" onClick={() => setPrefsOpen(false)}>
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </>
   );
 }

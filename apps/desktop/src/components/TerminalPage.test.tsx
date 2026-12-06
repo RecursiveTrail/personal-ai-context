@@ -25,9 +25,9 @@ const defaultTheme = {
   preset: "default",
   fontFamily: "monospace",
   fontSize: 15,
-  foreground: "#cdd6f4",
-  background: "#1e1e2e",
-  cursor: "#f5e0dc",
+  foreground: "#4c4f69",
+  background: "#eff1f5",
+  cursor: "#dc8a78",
 };
 
 beforeEach(() => {
@@ -90,7 +90,7 @@ const createCalls = () => invoke.mock.calls.filter(([cmd]) => cmd === "terminal_
 describe("TerminalPage", () => {
   it("does not list or create sessions until first visible", async () => {
     const { rerender } = render(<TerminalPage visible={false} />);
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_terminal_prefs"));
     expect(invoke.mock.calls.filter(([cmd]) => cmd === "terminal_list")).toHaveLength(0);
     expect(createCalls()).toHaveLength(0);
 
@@ -98,7 +98,6 @@ describe("TerminalPage", () => {
     expect(await screen.findByRole("tab", { name: "Terminal 1" })).toBeTruthy();
     expect(createCalls()).toHaveLength(1);
 
-    // Hiding and re-showing keeps the session and does not create another.
     rerender(<TerminalPage visible={false} />);
     rerender(<TerminalPage visible />);
     await new Promise((r) => setTimeout(r, 20));
@@ -131,7 +130,6 @@ describe("TerminalPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
     expect(await screen.findByRole("tab", { name: "Terminal 2" })).toBeTruthy();
     expect(activePane()?.getAttribute("data-session")).toBe("term_2");
-    // Background tabs stay mounted (hidden) so they keep receiving data.
     expect(screen.getAllByTestId("terminal-pane")).toHaveLength(2);
 
     fireEvent.click(screen.getByRole("tab", { name: "Terminal 1" }));
@@ -149,7 +147,6 @@ describe("TerminalPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close Terminal 1" }));
     expect(await screen.findByText("No sessions")).toBeTruthy();
     expect(screen.queryByTestId("terminal-pane")).toBeNull();
-    // Closing everything must not trigger another auto-create.
     expect(createCalls()).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
@@ -158,6 +155,7 @@ describe("TerminalPage", () => {
 
   it("shows inline status when create fails", async () => {
     invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_terminal_prefs") return prefs;
       if (cmd === "terminal_list") return [];
       if (cmd === "terminal_create") throw new Error("pty unavailable");
       return undefined;
@@ -198,7 +196,7 @@ describe("TerminalPage", () => {
     prefs = { workspaceCwd: "/Users/me/proj", theme: defaultTheme };
     render(<TerminalPage visible />);
     await waitFor(() => expect(screen.getByTestId("terminal-cwd").textContent).toBe("proj"));
-    expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
   });
 
   it("updates the path from terminal://prefs events", async () => {
@@ -217,7 +215,6 @@ describe("TerminalPage", () => {
     await screen.findByRole("tab", { name: "Terminal 1" });
     fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
     await screen.findByRole("tab", { name: "Terminal 2" });
-    // Active is Terminal 2; switch back so Terminal 1 is active.
     fireEvent.click(screen.getByRole("tab", { name: "Terminal 1" }));
     await waitFor(() => expect(handlers.has("terminal://prefs")).toBe(true));
 
@@ -233,28 +230,6 @@ describe("TerminalPage", () => {
     expect(cds).toHaveLength(1);
   });
 
-  it("cds active tab to home when Clear is clicked", async () => {
-    prefs = { workspaceCwd: "/Users/me/proj", theme: defaultTheme };
-    render(<TerminalPage visible />);
-    await screen.findByRole("tab", { name: "Terminal 1" });
-    const clear = await screen.findByRole("button", { name: "Clear" });
-    fireEvent.click(clear);
-    await waitFor(() => expect(screen.getByTestId("terminal-cwd").textContent).toBe("Home"));
-    expect(invoke).toHaveBeenCalledWith("clear_workspace_folder");
-    expect(invoke).toHaveBeenCalledWith("terminal_cd", { id: "term_1", path: null });
-    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
-  });
-
-  it("Clear calls clear_workspace_folder and shows Home", async () => {
-    prefs = { workspaceCwd: "/Users/me/proj", theme: defaultTheme };
-    render(<TerminalPage visible />);
-    const clear = await screen.findByRole("button", { name: "Clear" });
-    fireEvent.click(clear);
-    await waitFor(() => expect(screen.getByTestId("terminal-cwd").textContent).toBe("Home"));
-    expect(invoke).toHaveBeenCalledWith("clear_workspace_folder");
-    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
-  });
-
   it("shows a file tree for the workspace and opens a markdown preview", async () => {
     prefs = { workspaceCwd: "/tmp/ws", theme: defaultTheme, fileTreeOpen: true };
     render(<TerminalPage visible />);
@@ -266,19 +241,22 @@ describe("TerminalPage", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: "File preview" })).toBeNull());
   });
 
-  it("Theme panel edits apply live and save once after a 300ms debounce", async () => {
+  it("opens Preferences from the menu event and saves theme edits", async () => {
     render(<TerminalPage visible />);
-    fireEvent.click(await screen.findByRole("button", { name: "Theme" }));
-    const bg = await screen.findByLabelText("Background");
+    await waitFor(() => expect(handlers.has("terminal://open-preferences")).toBe(true));
+    act(() => handlers.get("terminal://open-preferences")!({ payload: null }));
+    expect(await screen.findByRole("dialog", { name: /preferences/i })).toBeTruthy();
     const saves = () => invoke.mock.calls.filter(([cmd]) => cmd === "set_terminal_prefs");
 
     fireEvent.change(screen.getByLabelText("Preset"), { target: { value: "monokai" } });
-    fireEvent.change(bg, { target: { value: "#112233" } });
-    expect((screen.getByLabelText("Preset") as HTMLSelectElement).value).toBe("custom");
+    fireEvent.change(screen.getByLabelText("Background"), { target: { value: "#112233" } });
     expect(saves()).toHaveLength(0);
 
     await waitFor(() => expect(saves()).toHaveLength(1), { timeout: 1500 });
-    expect(saves()[0][1].prefs.theme).toMatchObject({ preset: "custom", background: "#112233", foreground: "#f8f8f2" });
-    expect(saves()[0][1].prefs.workspaceCwd).toBeNull();
+    expect(saves()[0][1].prefs.theme).toMatchObject({
+      preset: "custom",
+      background: "#112233",
+      foreground: "#f8f8f2",
+    });
   });
 });

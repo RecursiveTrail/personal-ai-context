@@ -117,7 +117,7 @@ export function FilePreview({ relativePath, onClose }: Props) {
             <MarkdownViewer
               markdown={content.content}
               label={`Preview of ${relativePath}`}
-              variant="editor"
+              variant="desk"
             />
           ) : (
             <CodeView content={content.content} />

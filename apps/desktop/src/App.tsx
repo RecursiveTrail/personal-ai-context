@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { ConnectMcp } from "./components/ConnectMcp";
 import { Desk } from "./components/Desk";
 import { SkillsPage } from "./components/SkillsPage";
@@ -23,8 +23,11 @@ export function App() {
             aria-hidden={!onTerminal}
           />
           <nav className="deskNav" aria-label="Desk">
-            <NavLink to="/" end className={navClass}>
-              Home
+            <NavLink to="/terminal" className={navClass}>
+              Terminal
+            </NavLink>
+            <NavLink to="/shelves" className={navClass}>
+              Shelves
             </NavLink>
             <NavLink to="/skills" className={navClass}>
               Skills
@@ -32,15 +35,13 @@ export function App() {
             <NavLink to="/connect" className={navClass}>
               Connect MCP
             </NavLink>
-            <NavLink to="/terminal" className={navClass}>
-              Terminal
-            </NavLink>
           </nav>
         </div>
       </header>
       <div className={onTerminal ? "pageHost" : "pageHost isVisible"}>
         <Routes>
-          <Route path="/" element={<Desk />} />
+          <Route path="/" element={<Navigate to="/terminal" replace />} />
+          <Route path="/shelves" element={<Desk />} />
           <Route path="/skills" element={<SkillsPage />} />
           <Route path="/connect" element={<ConnectMcp />} />
           <Route path="/terminal" element={null} />

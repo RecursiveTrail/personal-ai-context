@@ -49,8 +49,8 @@ fn theme(preset: &str, fg: &str, bg: &str, cursor: &str, font_size: u32) -> Term
 
 pub fn preset_theme(id: &str) -> Option<TerminalTheme> {
     match id {
-        // Catppuccin Mocha — soft contrast for long agent / CLI transcripts.
-        "default" => Some(theme("default", "#cdd6f4", "#1e1e2e", "#f5e0dc", 15)),
+        // Catppuccin Latte — soft light for long agent / CLI transcripts.
+        "default" => Some(theme("default", "#4c4f69", "#eff1f5", "#dc8a78", 15)),
         "solarized-dark" => Some(theme("solarized-dark", "#839496", "#002b36", "#93a1a1", 14)),
         "monokai" => Some(theme("monokai", "#f8f8f2", "#272822", "#f8f8f0", 14)),
         _ => None,
@@ -148,8 +148,8 @@ mod tests {
         assert!(prefs.workspace_cwd.is_none());
         assert_eq!(prefs.theme.preset, "default");
         assert_eq!(prefs.theme.font_size, 15);
-        assert_eq!(prefs.theme.background, "#1e1e2e");
-        assert_eq!(prefs.theme.foreground, "#cdd6f4");
+        assert_eq!(prefs.theme.background, "#eff1f5");
+        assert_eq!(prefs.theme.foreground, "#4c4f69");
     }
 
     #[test]

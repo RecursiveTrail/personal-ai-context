@@ -23,7 +23,7 @@ const note = (over: Partial<Note>): Note => ({
   ...over,
 });
 
-function renderApp(initialPath = "/") {
+function renderApp(initialPath = "/shelves") {
   return render(
     <MemoryRouter initialEntries={[initialPath]}>
       <App />
@@ -74,9 +74,9 @@ beforeEach(() => {
             preset: "default",
             fontFamily: "monospace",
             fontSize: 15,
-            foreground: "#cdd6f4",
-            background: "#1e1e2e",
-            cursor: "#f5e0dc",
+            foreground: "#4c4f69",
+            background: "#eff1f5",
+            cursor: "#dc8a78",
           },
         };
       case "set_terminal_prefs":
@@ -160,6 +160,20 @@ describe("desk", () => {
           packPath: "/Users/me/.personal-os/personal-os",
         };
       }
+      if (cmd === "get_terminal_prefs") {
+        return {
+          workspaceCwd: null,
+          fileTreeOpen: true,
+          theme: {
+            preset: "default",
+            fontFamily: "monospace",
+            fontSize: 15,
+            foreground: "#4c4f69",
+            background: "#eff1f5",
+            cursor: "#dc8a78",
+          },
+        };
+      }
       throw new Error("pack unavailable");
     });
     renderApp();
@@ -173,28 +187,34 @@ describe("desk", () => {
     expect(screen.queryByText(/pending approval/i)).toBeNull();
   });
 
-  it("navigates to Connect MCP and Home", async () => {
-    renderApp("/");
+  it("navigates to Connect MCP and Shelves", async () => {
+    renderApp("/shelves");
     await screen.findByText("Morning routine");
     fireEvent.click(screen.getByRole("link", { name: "Connect MCP" }));
     expect(await screen.findByRole("region", { name: "Connect MCP" })).toBeTruthy();
     expect(screen.getByText(/point cursor at this pack/i)).toBeTruthy();
     expect(document.querySelector("details")).toBeNull();
     expect(screen.queryByText("Morning routine")).toBeNull();
-    fireEvent.click(screen.getByRole("link", { name: "Home" }));
+    fireEvent.click(screen.getByRole("link", { name: "Shelves" }));
     expect(await screen.findByText("Morning routine")).toBeTruthy();
   });
 
   it("navigates to Skills", async () => {
-    renderApp("/");
+    renderApp("/shelves");
     await screen.findByText("Morning routine");
     fireEvent.click(screen.getByRole("link", { name: "Skills" }));
     expect(await screen.findByRole("region", { name: "Skills" })).toBeTruthy();
     expect(screen.getByText(/select a skill or create a new one/i)).toBeTruthy();
   });
 
-  it("does not create a terminal session until Terminal is first visited", async () => {
+  it("launches on Terminal by default", async () => {
     renderApp("/");
+    expect(await screen.findByRole("region", { name: "Terminal" })).toBeTruthy();
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("terminal_create", { cols: 80, rows: 24 }));
+  });
+
+  it("does not create a terminal session until Terminal is first visited", async () => {
+    renderApp("/shelves");
     await screen.findByText("Morning routine");
     await new Promise((r) => setTimeout(r, 20));
     const cmds = () => invoke.mock.calls.map(([cmd]) => cmd);
@@ -204,24 +224,17 @@ describe("desk", () => {
     await waitFor(() => expect(cmds()).toContain("terminal_create"));
   });
 
-  it("navigates to Terminal", async () => {
-    renderApp("/");
-    await screen.findByText("Morning routine");
-    fireEvent.click(screen.getByRole("link", { name: "Terminal" }));
-    expect(await screen.findByRole("region", { name: "Terminal" })).toBeTruthy();
-  });
-
   it("keeps Terminal mounted when leaving the page", async () => {
     renderApp("/terminal");
     await screen.findByRole("region", { name: "Terminal" });
-    fireEvent.click(screen.getByRole("link", { name: "Home" }));
+    fireEvent.click(screen.getByRole("link", { name: "Shelves" }));
     await screen.findByText("Morning routine");
     expect(screen.getByRole("region", { name: "Terminal", hidden: true })).toBeTruthy();
   });
 
-  it("nav Home returns to the desk", async () => {
+  it("nav Shelves returns to the desk", async () => {
     renderApp("/connect");
-    fireEvent.click(screen.getByRole("link", { name: "Home" }));
+    fireEvent.click(screen.getByRole("link", { name: "Shelves" }));
     expect(await screen.findByText("Morning routine")).toBeTruthy();
   });
 

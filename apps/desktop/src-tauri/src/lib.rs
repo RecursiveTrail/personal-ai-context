@@ -424,8 +424,12 @@ async fn terminal_close(
 
 /// Menu item id for File → Open Folder….
 const MENU_OPEN_FOLDER: &str = "open-folder";
+/// Menu item id for File → Preferences….
+const MENU_PREFERENCES: &str = "preferences";
 /// Event carrying the full `TerminalPrefs` payload after prefs change.
 const PREFS_EVENT: &str = "terminal://prefs";
+/// Event asking the UI to open the preferences (theme) dialog.
+const OPEN_PREFERENCES_EVENT: &str = "terminal://open-preferences";
 
 /// Apply a dialog result: `None` (cancel) leaves prefs untouched; `Some` sets
 /// `workspace_cwd`, persists via `save`, and returns the new snapshot. On save failure
@@ -493,22 +497,29 @@ async fn pick_workspace_folder(
     pick_workspace_folder_impl(&app, &prefs, Some(&window)).await
 }
 
-/// Default app menu with **Open Folder…** (`CmdOrCtrl+O`) prepended to the File submenu.
+/// Default app menu with **Open Folder…** and **Preferences…** on the File submenu.
 fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
     let open = MenuItemBuilder::with_id(MENU_OPEN_FOLDER, "Open Folder…")
         .accelerator("CmdOrCtrl+O")
         .build(app)?;
+    let prefs = MenuItemBuilder::with_id(MENU_PREFERENCES, "Preferences…")
+        .accelerator("CmdOrCtrl+,")
+        .build(app)?;
     for item in menu.items()? {
         if let MenuItemKind::Submenu(sub) = item {
             if sub.text()? == "File" {
+                sub.prepend(&prefs)?;
                 sub.prepend(&open)?;
                 return Ok(menu);
             }
         }
     }
     // No File submenu in the default menu on this platform: add one.
-    let file = SubmenuBuilder::new(app, "File").item(&open).build()?;
+    let file = SubmenuBuilder::new(app, "File")
+        .item(&open)
+        .item(&prefs)
+        .build()?;
     menu.insert(&file, if cfg!(target_os = "macos") { 1 } else { 0 })?;
     Ok(menu)
 }
@@ -519,19 +530,25 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .menu(|app| build_app_menu(app))
         .on_menu_event(|app, event| {
-            if event.id().as_ref() == MENU_OPEN_FOLDER {
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let Some(prefs) = app.try_state::<Arc<Mutex<TerminalPrefs>>>() else {
-                        return;
-                    };
-                    let window = app.get_webview_window("main");
-                    if let Err(error) =
-                        pick_workspace_folder_impl(&app, &prefs, window.as_ref()).await
-                    {
-                        eprintln!("open folder failed: {error}");
-                    }
-                });
+            match event.id().as_ref() {
+                MENU_OPEN_FOLDER => {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let Some(prefs) = app.try_state::<Arc<Mutex<TerminalPrefs>>>() else {
+                            return;
+                        };
+                        let window = app.get_webview_window("main");
+                        if let Err(error) =
+                            pick_workspace_folder_impl(&app, &prefs, window.as_ref()).await
+                        {
+                            eprintln!("open folder failed: {error}");
+                        }
+                    });
+                }
+                MENU_PREFERENCES => {
+                    let _ = app.emit(OPEN_PREFERENCES_EVENT, ());
+                }
+                _ => {}
             }
         })
         .setup(|app| {

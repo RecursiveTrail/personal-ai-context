@@ -22,9 +22,9 @@ describe("TerminalThemePanel", () => {
 
   it("matches Rust preset colors", () => {
     expect(presetTheme("default")).toMatchObject({
-      foreground: "#cdd6f4",
-      background: "#1e1e2e",
-      cursor: "#f5e0dc",
+      foreground: "#4c4f69",
+      background: "#eff1f5",
+      cursor: "#dc8a78",
       fontSize: 15,
     });
     expect(presetTheme("solarized-dark")).toMatchObject({
