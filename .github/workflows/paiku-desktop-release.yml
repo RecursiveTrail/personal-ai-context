@@ -1,0 +1,192 @@
+name: Paiku desktop release (Linux + Windows)
+
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build/upload (e.g. 0.2.2 or v0.2.2). Empty = current SHA only (no upload)."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: paiku-desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      upload: ${{ steps.ver.outputs.upload }}
+    steps:
+      - id: ver
+        shell: bash
+        run: |
+          raw="${{ github.event.inputs.tag || github.ref_name }}"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -z "${{ github.event.inputs.tag }}" ]]; then
+            echo "upload=false" >> "$GITHUB_OUTPUT"
+            echo "version=0.0.0-dev" >> "$GITHUB_OUTPUT"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tag="${raw}"
+          ver="${raw#v}"
+          echo "upload=true" >> "$GITHUB_OUTPUT"
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: version
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install Linux Tauri deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install npm deps
+        run: npm ci
+
+      - name: Sync desktop package version
+        if: needs.version.outputs.upload == 'true'
+        run: |
+          VER="${{ needs.version.outputs.version }}"
+          python3 - <<PY
+          import json
+          from pathlib import Path
+          ver = "${VER}"
+          pkg = Path("apps/desktop/package.json")
+          data = json.loads(pkg.read_text())
+          data["version"] = ver
+          pkg.write_text(json.dumps(data, indent=2) + "\n")
+          conf = Path("apps/desktop/src-tauri/tauri.conf.json")
+          c = json.loads(conf.read_text())
+          c["version"] = ver
+          conf.write_text(json.dumps(c, indent=2) + "\n")
+          cargo = Path("apps/desktop/src-tauri/Cargo.toml")
+          text = cargo.read_text().splitlines()
+          out = []
+          in_pkg = False
+          for line in text:
+              if line.strip() == "[package]":
+                  in_pkg = True
+              elif line.startswith("["):
+                  in_pkg = False
+              if in_pkg and line.startswith("version ="):
+                  out.append(f'version = "{ver}"')
+              else:
+                  out.append(line)
+          cargo.write_text("\n".join(out) + "\n")
+          PY
+
+      - name: Build AppImage
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/paiku-target
+        run: npm run tauri:build -w @personal-os/desktop -- --bundles appimage
+
+      - name: Rename AppImage asset
+        if: needs.version.outputs.upload == 'true'
+        run: |
+          VER="${{ needs.version.outputs.version }}"
+          src="$(find "${{ runner.temp }}/paiku-target/release/bundle/appimage" -name '*.AppImage' | head -n1)"
+          test -n "$src"
+          cp "$src" "Paiku_${VER}_amd64.AppImage"
+
+      - name: Upload AppImage to release
+        if: needs.version.outputs.upload == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          files: Paiku_${{ needs.version.outputs.version }}_amd64.AppImage
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install npm deps
+        run: npm ci
+
+      - name: Sync desktop package version
+        if: needs.version.outputs.upload == 'true'
+        shell: bash
+        run: |
+          VER="${{ needs.version.outputs.version }}"
+          python3 - <<PY
+          import json
+          from pathlib import Path
+          ver = "${VER}"
+          pkg = Path("apps/desktop/package.json")
+          data = json.loads(pkg.read_text())
+          data["version"] = ver
+          pkg.write_text(json.dumps(data, indent=2) + "\n")
+          conf = Path("apps/desktop/src-tauri/tauri.conf.json")
+          c = json.loads(conf.read_text())
+          c["version"] = ver
+          conf.write_text(json.dumps(c, indent=2) + "\n")
+          cargo = Path("apps/desktop/src-tauri/Cargo.toml")
+          text = cargo.read_text().splitlines()
+          out = []
+          in_pkg = False
+          for line in text:
+              if line.strip() == "[package]":
+                  in_pkg = True
+              elif line.startswith("["):
+                  in_pkg = False
+              if in_pkg and line.startswith("version ="):
+                  out.append(f'version = "{ver}"')
+              else:
+                  out.append(line)
+          cargo.write_text("\n".join(out) + "\n")
+          PY
+
+      - name: Build NSIS
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/paiku-target
+        run: npm run tauri:build -w @personal-os/desktop -- --bundles nsis
+
+      - name: Rename NSIS asset
+        if: needs.version.outputs.upload == 'true'
+        shell: bash
+        run: |
+          VER="${{ needs.version.outputs.version }}"
+          src="$(find "${{ runner.temp }}/paiku-target/release/bundle/nsis" -name '*setup*.exe' | head -n1)"
+          test -n "$src"
+          cp "$src" "Paiku_${VER}_x64-setup.exe"
+
+      - name: Upload NSIS to release
+        if: needs.version.outputs.upload == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          files: Paiku_${{ needs.version.outputs.version }}_x64-setup.exe
+          fail_on_unmatched_files: true
+          generate_release_notes: true
