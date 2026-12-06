@@ -927,8 +927,7 @@ fn view_frame(
     height: f64,
 ) -> objc2_foundation::NSRect {
     // getBoundingClientRect is CSS top-left. Map into the content view using the
-    // webview's frame in that space (parent is not flipped). Avoid convertRect +
-    // isFlipped — those disagree with CSS viewport coords on WKWebView.
+    // webview's frame in that space (parent is not flipped).
     let (origin_x, origin_y, view_h) = if let Some(webview) = find_webview(content) {
         let frame = webview.frame();
         (frame.origin.x, frame.origin.y, frame.size.height)

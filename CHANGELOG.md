@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-06
+
+### Fixed
+
+- Native macOS terminal overlay tracks the pane on scroll/viewport changes and hides the web xterm canvas underneath so the grid no longer looks like a floating layer.
+
 ## [0.2.7] - 2026-12-06
 
 ### Fixed

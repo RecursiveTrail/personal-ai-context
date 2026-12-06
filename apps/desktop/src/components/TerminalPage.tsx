@@ -175,17 +175,35 @@ export function TerminalPage({
         },
       );
     };
+    let raf = 0;
+    const schedule = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        report();
+      });
+    };
     report();
     const frame = requestAnimationFrame(report);
     const root = panesRef.current;
     const observer =
-      root && typeof ResizeObserver !== "undefined" ? new ResizeObserver(report) : null;
+      root && typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
     if (observer && root) observer.observe(root);
-    window.addEventListener("resize", report);
+    // The native grid is a sibling NSView over the webview — it must track the
+    // pane on scroll as well as resize, or it drifts and looks like a floating overlay.
+    window.addEventListener("resize", schedule);
+    document.addEventListener("scroll", schedule, true);
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", schedule);
+    vv?.addEventListener("scroll", schedule);
     return () => {
       cancelAnimationFrame(frame);
+      if (raf) cancelAnimationFrame(raf);
       observer?.disconnect();
-      window.removeEventListener("resize", report);
+      window.removeEventListener("resize", schedule);
+      document.removeEventListener("scroll", schedule, true);
+      vv?.removeEventListener("resize", schedule);
+      vv?.removeEventListener("scroll", schedule);
       void setTerminalSurface(hiddenBounds);
     };
   }, [

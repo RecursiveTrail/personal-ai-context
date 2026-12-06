@@ -318,10 +318,18 @@ export function XtermPane({
     });
   };
 
+  const nativeHost = !ptyResize;
+
   return (
     <div
       ref={containerRef}
-      className={active ? "xtermPane isActive" : "xtermPane"}
+      className={[
+        "xtermPane",
+        active ? "isActive" : "",
+        nativeHost ? "isNativeHost" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
       data-testid="terminal-pane"
       data-session={sessionId}
       hidden={!active}
