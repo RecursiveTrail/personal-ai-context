@@ -6,7 +6,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.sh | bash
 #
 # Optional:
-#   PAIKU_VERSION=0.2.1  # install a specific release tag (with or without leading v)
+#   PAIKU_VERSION=0.2.2  # install a specific release tag (with or without leading v)
 #   PAIKU_REPO=owner/repo
 #   PAIKU_APP_DIR=...    # default /Applications
 

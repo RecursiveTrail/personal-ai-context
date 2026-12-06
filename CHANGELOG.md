@@ -4,14 +4,17 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
-### Added
-
-- Linux AppImage installer (`scripts/install-paiku-linux.sh`) and Windows NSIS installer (`scripts/install-paiku.ps1`), plus CI to publish those assets on version tags.
-
 ### Fixed
 
 - Importing an older pack without `_meta/shelves.json` adds missing shelves and leaves existing shelf names, descriptions, and colors as they are.
 - An imported note whose path is already used gets a numeric suffix, and Mac archive junk is ignored.
+
+## [0.2.2] - 2026-12-06
+
+### Added
+
+- Linux AppImage installer (`scripts/install-paiku-linux.sh`) and Windows NSIS installer (`scripts/install-paiku.ps1`), plus CI to publish those assets on version tags.
+- Soft notebook app icon with transparent background.
 
 ## [0.2.1] - 2026-12-06
 
