@@ -46,11 +46,11 @@ Hash routes and a capture-aligned topbar:
 | `#/` | Shelves and notes desk |
 | `#/skills` | Pack-backed skills under `<pack>/skills` (create/edit/preview Markdown) |
 | `#/terminal` | Multi-tab PTY; workspace file tree + read-only preview when a folder is open |
-| `#/connect` | Cursor MCP snippet with resolved `personal-os-mcp` + pack path |
+| `#/connect` | Copyable setup prompt for Claude / Cursor CLI / Antigravity; Cursor JSON is secondary |
 
 - **Home** (`#/`) — full-window three-column desk.
 - **Skills** (`#/skills`) — list/create/edit/delete Markdown skills with Edit | Preview. Skills are not shelves and do not change the pack-format contract for notes.
-- **Connect MCP** (`#/connect`) — full page with copyable Cursor `mcpServers` JSON for this install.
+- **Connect MCP** (`#/connect`) — full page with a copyable setup prompt for Claude / Cursor CLI / Antigravity; Cursor `mcpServers` JSON remains under a collapsed section.
 - **Terminal** (`#/terminal`) — multi-tab interactive shell. Sessions survive navigating away; quitting Chit ends them. Same trust model as a local terminal (no command sandbox).
 
 Home has three columns:
@@ -72,6 +72,8 @@ Desk edits and MCP writes both land in the pack immediately. A leftover `_meta/p
 ## Cursor MCP
 
 Chit shows this snippet on **Connect MCP** (`#/connect`) (paths filled for this install).
+
+Connect leads with a copyable agent prompt; the JSON below is the Cursor settings fallback (paths filled in-app).
 
 Point `personal-os-mcp` at the companion pack, or at any version 1 directory such as `fixtures/personal-os`:
 
