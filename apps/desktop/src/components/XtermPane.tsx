@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
@@ -9,6 +9,8 @@ import { toXtermTheme } from "../lib/terminalTheme";
 
 type Props = { sessionId: string; active: boolean; theme: TerminalTheme };
 
+type ContextMenuState = { x: number; y: number; hasSelection: boolean } | null;
+
 export function XtermPane({ sessionId, active, theme }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -18,6 +20,7 @@ export function XtermPane({ sessionId, active, theme }: Props) {
   activeRef.current = active;
   const themeRef = useRef(theme);
   themeRef.current = theme;
+  const [contextMenu, setContextMenu] = useState<ContextMenuState>(null);
 
   useEffect(() => {
     const t = themeRef.current;
@@ -37,6 +40,25 @@ export function XtermPane({ sessionId, active, theme }: Props) {
     } catch {
       // Container may be hidden (zero size); refit happens when it becomes visible.
     }
+    term.attachCustomKeyEventHandler((ev) => {
+      const meta = ev.metaKey || ev.ctrlKey;
+      if (ev.type !== "keydown" || !meta) return true;
+      const key = ev.key.toLowerCase();
+      if (key === "c" && term.hasSelection()) {
+        const text = term.getSelection();
+        void navigator.clipboard.writeText(text);
+        ev.preventDefault();
+        return false;
+      }
+      if (key === "v") {
+        ev.preventDefault();
+        void navigator.clipboard.readText().then((text) => {
+          if (text) void terminalWrite(sessionId, text);
+        });
+        return false;
+      }
+      return true;
+    });
     const subData = term.onData((data) => {
       void terminalWrite(sessionId, data);
     });
@@ -130,6 +152,32 @@ export function XtermPane({ sessionId, active, theme }: Props) {
     };
   }, [sessionId]);
 
+  const closeContextMenu = () => setContextMenu(null);
+
+  const onContextMenu = (ev: ReactMouseEvent) => {
+    ev.preventDefault();
+    const term = termRef.current;
+    setContextMenu({
+      x: ev.clientX,
+      y: ev.clientY,
+      hasSelection: term?.hasSelection() ?? false,
+    });
+  };
+
+  const onCopySelection = () => {
+    const term = termRef.current;
+    if (!term?.hasSelection()) return;
+    void navigator.clipboard.writeText(term.getSelection());
+    closeContextMenu();
+  };
+
+  const onPasteClipboard = () => {
+    void navigator.clipboard.readText().then((text) => {
+      if (text) void terminalWrite(sessionId, text);
+    });
+    closeContextMenu();
+  };
+
   return (
     <div
       ref={containerRef}
@@ -137,6 +185,32 @@ export function XtermPane({ sessionId, active, theme }: Props) {
       data-testid="terminal-pane"
       data-session={sessionId}
       hidden={!active}
-    />
+      onClick={() => {
+        termRef.current?.focus();
+        closeContextMenu();
+      }}
+      onContextMenu={onContextMenu}
+    >
+      {contextMenu ? (
+        <div
+          className="xtermContextMenu"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          role="menu"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!contextMenu.hasSelection}
+            onClick={onCopySelection}
+          >
+            Copy
+          </button>
+          <button type="button" role="menuitem" onClick={onPasteClipboard}>
+            Paste
+          </button>
+        </div>
+      ) : null}
+    </div>
   );
 }

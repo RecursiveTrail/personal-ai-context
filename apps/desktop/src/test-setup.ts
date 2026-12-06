@@ -33,6 +33,13 @@ vi.mock("@xterm/xterm", () => ({
     onData() {
       return { dispose() {} };
     }
+    attachCustomKeyEventHandler(_handler: (ev: KeyboardEvent) => boolean) {}
+    hasSelection() {
+      return false;
+    }
+    getSelection() {
+      return "";
+    }
   },
 }));
 vi.mock("@xterm/addon-fit", () => ({

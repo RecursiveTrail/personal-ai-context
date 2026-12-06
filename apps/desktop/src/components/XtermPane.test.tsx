@@ -100,4 +100,73 @@ describe("XtermPane", () => {
     expect(term.options.cursorBlink).toBe(true);
     expect(term.options.theme).toMatchObject({ background: "#272822", foreground: "#f8f8f2", cursor: "#f8f8f0" });
   });
+
+  it("Cmd/Ctrl+C with selection copies and does not terminalWrite \\x03", async () => {
+    const attachSpy = vi.spyOn(Terminal.prototype, "attachCustomKeyEventHandler");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText, readText: vi.fn() },
+    });
+    listen.mockResolvedValue(() => {});
+
+    render(<XtermPane sessionId="s-copy" active={true} theme={DEFAULT_THEME} />);
+
+    expect(attachSpy).toHaveBeenCalledTimes(1);
+    const handler = attachSpy.mock.calls[0]![0] as (ev: KeyboardEvent) => boolean;
+    const term = attachSpy.mock.contexts[0] as Terminal;
+    vi.spyOn(term, "hasSelection").mockReturnValue(true);
+    vi.spyOn(term, "getSelection").mockReturnValue("selected text");
+
+    const ev = new KeyboardEvent("keydown", { key: "c", metaKey: true, cancelable: true });
+    const preventDefault = vi.spyOn(ev, "preventDefault");
+    const result = handler(ev);
+
+    expect(result).toBe(false);
+    expect(preventDefault).toHaveBeenCalled();
+    expect(writeText).toHaveBeenCalledWith("selected text");
+    expect(invoke).not.toHaveBeenCalledWith("terminal_write", { id: "s-copy", data: "\u0003" });
+  });
+
+  it("Cmd/Ctrl+C without selection allows default (returns true / does not prevent)", async () => {
+    const attachSpy = vi.spyOn(Terminal.prototype, "attachCustomKeyEventHandler");
+    listen.mockResolvedValue(() => {});
+
+    render(<XtermPane sessionId="s-copy-none" active={true} theme={DEFAULT_THEME} />);
+
+    const handler = attachSpy.mock.calls[0]![0] as (ev: KeyboardEvent) => boolean;
+    const term = attachSpy.mock.contexts[0] as Terminal;
+    vi.spyOn(term, "hasSelection").mockReturnValue(false);
+
+    const ev = new KeyboardEvent("keydown", { key: "c", ctrlKey: true, cancelable: true });
+    const preventDefault = vi.spyOn(ev, "preventDefault");
+    const result = handler(ev);
+
+    expect(result).toBe(true);
+    expect(preventDefault).not.toHaveBeenCalled();
+  });
+
+  it("Cmd/Ctrl+V pastes clipboard via terminalWrite", async () => {
+    const attachSpy = vi.spyOn(Terminal.prototype, "attachCustomKeyEventHandler");
+    const readText = vi.fn().mockResolvedValue("hello");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: vi.fn(), readText },
+    });
+    listen.mockResolvedValue(() => {});
+
+    render(<XtermPane sessionId="s-paste" active={true} theme={DEFAULT_THEME} />);
+
+    const handler = attachSpy.mock.calls[0]![0] as (ev: KeyboardEvent) => boolean;
+    const ev = new KeyboardEvent("keydown", { key: "v", metaKey: true, cancelable: true });
+    const preventDefault = vi.spyOn(ev, "preventDefault");
+    const result = handler(ev);
+
+    expect(result).toBe(false);
+    expect(preventDefault).toHaveBeenCalled();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(invoke).toHaveBeenCalledWith("terminal_write", { id: "s-paste", data: "hello" });
+  });
 });
