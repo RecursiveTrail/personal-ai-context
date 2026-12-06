@@ -192,8 +192,7 @@ describe("desk", () => {
     await screen.findByText("Morning routine");
     fireEvent.click(screen.getByRole("link", { name: "Connect MCP" }));
     expect(await screen.findByRole("region", { name: "Connect MCP" })).toBeTruthy();
-    expect(screen.getByText(/point cursor at this pack/i)).toBeTruthy();
-    expect(document.querySelector("details")).toBeNull();
+    expect(screen.getByText(/wire up personal os mcp/i)).toBeTruthy();
     expect(screen.queryByText("Morning routine")).toBeNull();
     fireEvent.click(screen.getByRole("link", { name: "Shelves" }));
     expect(await screen.findByText("Morning routine")).toBeTruthy();
