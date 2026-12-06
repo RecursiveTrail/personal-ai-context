@@ -1,20 +1,37 @@
-import { useEffect, useState } from "react";
-import { NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { ConnectMcp } from "./components/ConnectMcp";
 import { Desk } from "./components/Desk";
 import { SkillsPage } from "./components/SkillsPage";
-import { TerminalPage } from "./components/TerminalPage";
+import { TerminalPage, type RestartSnapshot } from "./components/TerminalPage";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { UpdateDialog } from "./components/UpdateDialog";
-import type { RestartState } from "./lib/tauriApi";
+import {
+  checkForUpdates,
+  takeRestartState,
+  type RestartState,
+  type UpdateCheckResult,
+} from "./lib/tauriApi";
 import { listenUpdaterOpen } from "./lib/updaterEvents";
 
 const navClass = ({ isActive }: { isActive: boolean }) => (isActive ? "isActive" : "");
 
+type BannerInfo = { current: string; latest: string };
+
 export function App() {
   const { pathname } = useLocation();
+  const navigate = useNavigate();
   const onTerminal = pathname === "/terminal";
   const [headerLeading, setHeaderLeading] = useState<HTMLDivElement | null>(null);
   const [updateOpen, setUpdateOpen] = useState(false);
+  const [banner, setBanner] = useState<BannerInfo | null>(null);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [restartBootstrap, setRestartBootstrap] = useState<RestartSnapshot | null | undefined>(
+    undefined,
+  );
+  const terminalSnapshotRef = useRef<RestartSnapshot>({ terminals: [], activeIndex: 0 });
+  const launchCheckStarted = useRef(false);
+  const restartTakeStarted = useRef(false);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -26,17 +43,60 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (launchCheckStarted.current) return;
+    launchCheckStarted.current = true;
+    void checkForUpdates()
+      .then((result: UpdateCheckResult) => {
+        if (result.status === "available" || result.status === "unsupported") {
+          setBanner({ current: result.current, latest: result.latest });
+        }
+      })
+      .catch(() => {
+        /* silent on launch */
+      });
+  }, []);
+
+  useEffect(() => {
+    if (restartTakeStarted.current) return;
+    restartTakeStarted.current = true;
+    void takeRestartState()
+      .then((state) => {
+        if (!state || state.version !== 1) {
+          setRestartBootstrap(null);
+          return;
+        }
+        setRestartBootstrap({
+          terminals: state.terminals,
+          activeIndex: state.activeIndex,
+        });
+        if (state.route) navigate(state.route, { replace: true });
+      })
+      .catch(() => {
+        setRestartBootstrap(null);
+      });
+  }, [navigate]);
+
   const getRestartState = (): RestartState => ({
     version: 1,
     route: pathname || "/",
-    // Task 6 fills live terminal tabs; stub empty until then.
-    terminals: [],
-    activeIndex: 0,
+    terminals: terminalSnapshotRef.current.terminals,
+    activeIndex: terminalSnapshotRef.current.activeIndex,
     savedAt: new Date().toISOString(),
   });
 
+  const showBanner = banner != null && !bannerDismissed;
+
   return (
     <div className="app-shell">
+      {showBanner ? (
+        <UpdateBanner
+          current={banner.current}
+          latest={banner.latest}
+          onView={() => setUpdateOpen(true)}
+          onDismiss={() => setBannerDismissed(true)}
+        />
+      ) : null}
       <header className="topbar">
         <div className="topbarInner">
           <div
@@ -70,7 +130,15 @@ export function App() {
         </Routes>
       </div>
       <div className={onTerminal ? "terminalHost isVisible" : "terminalHost"} aria-hidden={!onTerminal}>
-        <TerminalPage visible={onTerminal} headerSlot={headerLeading} />
+        <TerminalPage
+          visible={onTerminal}
+          headerSlot={headerLeading}
+          allowBootstrap={restartBootstrap !== undefined}
+          restartBootstrap={restartBootstrap ?? null}
+          onRestartSnapshot={(snap) => {
+            terminalSnapshotRef.current = snap;
+          }}
+        />
       </div>
       <UpdateDialog
         open={updateOpen}
