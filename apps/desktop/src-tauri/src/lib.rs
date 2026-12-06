@@ -7,6 +7,7 @@ pub mod skills;
 pub mod store;
 pub mod sync;
 pub mod terminal;
+pub mod restart_state;
 pub mod terminal_prefs;
 pub mod updater;
 pub mod watch;
@@ -24,6 +25,7 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use skills::{Skill, SkillInput, SkillsStore};
 use terminal::{SessionInfo, TerminalSessions};
+use restart_state::RestartState;
 use terminal_prefs::TerminalPrefs;
 use workspace_fs::{DirEntry, FileContent};
 use tokio::net::TcpListener;
@@ -339,6 +341,18 @@ async fn read_workspace_file(
     workspace_fs::read_file(&root, &relative_path)
 }
 
+/// Consume one-shot post-update restart state (load + delete file).
+#[tauri::command]
+async fn take_restart_state() -> Result<Option<RestartState>, String> {
+    restart_state::take_restart_state_at(&restart_state::restart_state_path()?)
+}
+
+/// Persist restart state before install & relaunch (`~/.personal-os/chit-restart.json`).
+#[tauri::command]
+async fn save_restart_state(state: RestartState) -> Result<(), String> {
+    restart_state::save_restart_state(&restart_state::restart_state_path()?, &state)
+}
+
 #[tauri::command]
 async fn get_terminal_prefs(
     prefs: State<'_, Arc<Mutex<TerminalPrefs>>>,
@@ -569,6 +583,8 @@ pub fn run() {
             terminal_close,
             list_workspace_dir,
             read_workspace_file,
+            take_restart_state,
+            save_restart_state,
             updater::check_for_updates
         ])
         .build(tauri::generate_context!())
