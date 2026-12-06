@@ -416,6 +416,44 @@ describe("TerminalPage", () => {
     expect(saves().at(-1)?.[1].prefs.clipboardAccess).toBe("allow");
   });
 
+  it("hides the native surface when a modal backdrop appears", async () => {
+    render(<TerminalPage visible />);
+    await screen.findByRole("tab", { name: "Terminal 1" });
+    const boundsCalls = () =>
+      invoke.mock.calls.filter(([cmd]) => cmd === "terminal_surface_set_bounds");
+    await waitFor(() => expect(boundsCalls().length).toBeGreaterThan(0));
+    const before = boundsCalls().length;
+
+    const backdrop = document.createElement("div");
+    backdrop.className = "modalBackdrop";
+    act(() => {
+      document.body.appendChild(backdrop);
+    });
+    try {
+      await waitFor(() => {
+        const later = boundsCalls().slice(before);
+        expect(later.some(([, args]) => args?.bounds?.visible === false)).toBe(true);
+      });
+    } finally {
+      backdrop.remove();
+    }
+  });
+
+  it("hides the native surface when chromeObscured is set", async () => {
+    const { rerender } = render(<TerminalPage visible />);
+    await screen.findByRole("tab", { name: "Terminal 1" });
+    const boundsCalls = () =>
+      invoke.mock.calls.filter(([cmd]) => cmd === "terminal_surface_set_bounds");
+    await waitFor(() => expect(boundsCalls().length).toBeGreaterThan(0));
+    const before = boundsCalls().length;
+
+    rerender(<TerminalPage visible chromeObscured />);
+    await waitFor(() => {
+      const later = boundsCalls().slice(before);
+      expect(later.some(([, args]) => args?.bounds?.visible === false)).toBe(true);
+    });
+  });
+
   it("sets --term-* CSS vars on the terminal column only", async () => {
     render(<TerminalPage visible />);
     const page = await screen.findByRole("region", { name: "Terminal" });

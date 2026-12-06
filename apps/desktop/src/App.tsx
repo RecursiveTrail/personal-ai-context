@@ -137,6 +137,7 @@ export function App() {
       <div className={onTerminal ? "terminalHost isVisible" : "terminalHost"} aria-hidden={!onTerminal}>
         <TerminalPage
           visible={onTerminal}
+          chromeObscured={updateOpen}
           headerSlot={headerLeading}
           allowBootstrap={restartBootstrap !== undefined}
           restartBootstrap={restartBootstrap ?? null}

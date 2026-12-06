@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-06
+
+### Fixed
+
+- Check for Updates (and other app modals) hide the native terminal overlay so the dialog is visible on the Terminal route.
+
 ## [0.2.8] - 2026-12-06
 
 ### Fixed

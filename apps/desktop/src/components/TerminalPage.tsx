@@ -61,6 +61,11 @@ export type RestartSnapshot = {
 type TerminalPageProps = {
   /** True while the Terminal route is shown. Sessions are first created on the first visit. */
   visible: boolean;
+  /**
+   * App-owned chrome that sits above the webview (e.g. Update dialog).
+   * Hides the native NSView immediately — MutationObserver alone races the first paint.
+   */
+  chromeObscured?: boolean;
   /** When set, workspace label + tabs render into the app topbar instead of the page. */
   headerSlot?: HTMLElement | null;
   /**
@@ -76,6 +81,7 @@ type TerminalPageProps = {
 
 export function TerminalPage({
   visible,
+  chromeObscured = false,
   headerSlot = null,
   allowBootstrap = true,
   restartBootstrap = null,
@@ -139,7 +145,10 @@ export function TerminalPage({
     };
     const report = () => {
       const obscured =
-        askPaste || prefsOpen || document.querySelector(".modalBackdrop") != null;
+        chromeObscured ||
+        askPaste ||
+        prefsOpen ||
+        document.querySelector(".modalBackdrop") != null;
       const el = panesRef.current?.querySelector(".xtermPane.isActive");
       const rect = el?.getBoundingClientRect();
       const show =
@@ -196,10 +205,23 @@ export function TerminalPage({
     const vv = window.visualViewport;
     vv?.addEventListener("resize", schedule);
     vv?.addEventListener("scroll", schedule);
+    // Update dialog (and any other .modalBackdrop) mounts outside this page's
+    // state — watch the DOM so the native grid hides above the webview modal.
+    const modals =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(schedule)
+        : null;
+    modals?.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class"],
+    });
     return () => {
       cancelAnimationFrame(frame);
       if (raf) cancelAnimationFrame(raf);
       observer?.disconnect();
+      modals?.disconnect();
       window.removeEventListener("resize", schedule);
       document.removeEventListener("scroll", schedule, true);
       vv?.removeEventListener("resize", schedule);
@@ -208,6 +230,7 @@ export function TerminalPage({
     };
   }, [
     visible,
+    chromeObscured,
     activeId,
     prefsOpen,
     askPaste,
