@@ -311,11 +311,11 @@ describe("desk", () => {
     expect(screen.queryByText(/pending approval/i)).toBeNull();
   });
 
-  it("navigates to Connect MCP and Shelves", async () => {
+  it("navigates to MCP and Shelves", async () => {
     renderApp("/shelves");
     await screen.findByText("Morning routine");
-    fireEvent.click(screen.getByRole("link", { name: "Connect MCP" }));
-    expect(await screen.findByRole("region", { name: "Connect MCP" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("link", { name: "MCP" }));
+    expect(await screen.findByRole("region", { name: "MCP" })).toBeTruthy();
     expect(screen.getByText(/wire up personal os mcp/i)).toBeTruthy();
     expect(screen.queryByText("Morning routine")).toBeNull();
     fireEvent.click(screen.getByRole("link", { name: "Shelves" }));

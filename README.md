@@ -17,7 +17,7 @@ Paiku desktop builds are published for **macOS** (Apple Silicon today), **Linux*
 | **Shelves & notes** | Personal preferences, routines, goals, work context — grouped in folders (shelves), edited as Markdown |
 | **Skills** | Short agent instructions under `<pack>/skills/`; optional **Link to…** symlink into an agent’s skills folder |
 | **Terminal** | Multi-tab local shell (file tree + preview) so agent CLIs stay next to your context |
-| **Connect MCP** | Copy a setup prompt (or Cursor JSON) so tools talk to `personal-os-mcp` against your pack |
+| **MCP** | Copy a setup prompt (or Cursor JSON) so tools talk to `personal-os-mcp` against your pack |
 | **Local sync HTTP** | Optional: browser capture app syncs notes to Paiku at `127.0.0.1:8787` |
 
 Everything stays on your machine. No account. Pack format is version 1 Markdown — see [docs/pack-format.md](docs/pack-format.md).
@@ -67,7 +67,7 @@ Releases: [github.com/RecursiveTrail/personal-ai-context/releases](https://githu
 1. **Terminal** (`#/terminal`) — default home. Open a folder for the workspace (**File → Open Terminal Folder…**), run your agent CLIs, browse files in the side tree.
 2. **Shelves** (`#/shelves`) — create notes in a shelf (e.g. `preferences`, `work`). Empty shelves stay hidden until they have a note. The empty detail pane explains shelves and offers **Create note** / **New shelf**.
 3. **Skills** (`#/skills`) — write Markdown skills; **Link to…** symlinks one into another tool’s skills directory.
-4. **Connect MCP** (`#/connect`) — copy the setup prompt into Claude Code / Cursor CLI / Antigravity, or expand the Cursor `mcpServers` JSON. Point `--pack` at `~/Paiku` (or your chosen pack).
+4. **MCP** (`#/connect`) — copy the setup prompt into Claude Code / Cursor CLI / Antigravity, or expand the Cursor `mcpServers` JSON. Point `--pack` at `~/Paiku` (or your chosen pack).
 
 ### Updates
 

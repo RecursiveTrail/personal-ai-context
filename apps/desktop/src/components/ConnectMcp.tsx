@@ -47,7 +47,7 @@ export function ConnectMcp() {
   };
 
   return (
-    <section className="connect-page" aria-label="Connect MCP">
+    <section className="connect-page" aria-label="MCP">
       <p className="connect-lead">
         Copy this prompt into Claude, Cursor CLI, or Antigravity to wire up Personal OS MCP.
       </p>

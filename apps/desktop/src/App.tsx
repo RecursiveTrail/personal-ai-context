@@ -120,7 +120,7 @@ export function App() {
               Skills
             </NavLink>
             <NavLink to="/connect" className={navClass}>
-              Connect MCP
+              MCP
             </NavLink>
           </nav>
         </div>
