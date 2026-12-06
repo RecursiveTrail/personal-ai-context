@@ -24,27 +24,31 @@ Everything stays on your machine. No account. Pack format is version 1 Markdown 
 
 ---
 
-## Install (macOS)
+## Install
 
-Release builds are ad-hoc signed (not Apple-notarized). Prefer the CLI installer so Gatekeeper does not report the app as “damaged”:
+Release builds are unsigned/ad-hoc. Prefer the CLI installers so OS warnings are handled consistently.
+
+**macOS**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.sh | bash
 ```
 
-That downloads the latest matching DMG, installs **`/Applications/Paiku.app`**, clears quarantine, and launches Paiku.
-
-Optional:
+**Linux (x86_64)**
 
 ```sh
-PAIKU_VERSION=0.2.1 curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.sh | bash
+curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku-linux.sh | bash
 ```
 
-If you already copied the app from a DMG:
+**Windows (x64, PowerShell)**
 
-```sh
-xattr -cr /Applications/Paiku.app && open -a Paiku
+```powershell
+irm https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.ps1 | iex
 ```
+
+Optional version pin: `PAIKU_VERSION=x.y.z` (Unix) or `$env:PAIKU_VERSION='x.y.z'` (Windows).
+
+Linux/Windows assets ship on releases built after the desktop release workflow lands; older tags may be macOS-only.
 
 Releases: [github.com/RecursiveTrail/personal-ai-context/releases](https://github.com/RecursiveTrail/personal-ai-context/releases)
 
