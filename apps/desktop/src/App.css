@@ -598,6 +598,32 @@ button:disabled { cursor: default; opacity: 0.55; }
 .terminalPage .fileTreeRow.isSelected { background: var(--term-surface-elevated); font-weight: 600; }
 .terminalPage .fileTreeChevron { width: 1rem; color: var(--term-muted); flex: none; }
 
+.fileTreeMenu {
+  position: fixed;
+  z-index: 40;
+  min-width: 180px;
+  padding: 4px 0;
+  border: 1px solid var(--term-border, #ccd0da);
+  border-radius: 6px;
+  background: var(--term-surface, #eff1f5);
+  color: var(--term-fg, #4c4f69);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+.fileTreeMenu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 6px 12px;
+  font-size: 0.82rem;
+  color: inherit;
+  cursor: pointer;
+}
+.fileTreeMenu button:hover {
+  background: var(--term-surface-elevated, #e6e9ef);
+}
+
 .terminalPage .filePreviewPane {
   flex: 1;
   width: 100%;

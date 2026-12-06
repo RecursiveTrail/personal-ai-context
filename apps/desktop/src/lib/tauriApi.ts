@@ -140,6 +140,12 @@ export const listWorkspaceDir = (relativePath = "") =>
 export const readWorkspaceFile = (relativePath: string) =>
   invoke<WorkspaceFileContent>("read_workspace_file", { relativePath });
 
+export const resolveWorkspacePath = (relativePath: string) =>
+  invoke<string>("resolve_workspace_path", { relativePath });
+
+export const revealWorkspacePath = (relativePath: string) =>
+  invoke<void>("reveal_workspace_path", { relativePath });
+
 export const getTerminalPrefs = () => invoke<TerminalPrefs>("get_terminal_prefs");
 
 export const setTerminalPrefs = (prefs: TerminalPrefs) =>

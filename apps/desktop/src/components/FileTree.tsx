@@ -1,5 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
-import { listWorkspaceDir, type WorkspaceDirEntry } from "../lib/tauriApi";
+import { useCallback, useEffect, useState, type MouseEvent } from "react";
+import {
+  listWorkspaceDir,
+  resolveWorkspacePath,
+  revealWorkspacePath,
+  type WorkspaceDirEntry,
+} from "../lib/tauriApi";
+import { detectOs, revealLabel } from "../lib/revealLabel";
 
 type Props = {
   workspaceCwd: string | null;
@@ -15,6 +21,12 @@ type NodeState = {
   error?: string;
 };
 
+type ContextMenuState = {
+  path: string;
+  x: number;
+  y: number;
+};
+
 export function FileTree({
   workspaceCwd,
   open,
@@ -24,6 +36,7 @@ export function FileTree({
 }: Props) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set([""]));
   const [nodes, setNodes] = useState<Record<string, NodeState>>({});
+  const [menu, setMenu] = useState<ContextMenuState | null>(null);
 
   const loadDir = useCallback(async (relativePath: string) => {
     setNodes((prev) => ({
@@ -50,8 +63,27 @@ export function FileTree({
   useEffect(() => {
     setExpanded(new Set([""]));
     setNodes({});
+    setMenu(null);
     if (workspaceCwd) void loadDir("");
   }, [workspaceCwd, loadDir]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenu(null);
+    };
+    const onPointer = (e: MouseEvent) => {
+      const target = e.target as Element | null;
+      if (target?.closest?.(".fileTreeMenu")) return;
+      setMenu(null);
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("mousedown", onPointer);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mousedown", onPointer);
+    };
+  }, [menu]);
 
   const toggleDir = (path: string) => {
     setExpanded((prev) => {
@@ -64,6 +96,38 @@ export function FileTree({
       return next;
     });
   };
+
+  const openContextMenu = (path: string, e: MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({ path, x: e.clientX, y: e.clientY });
+  };
+
+  const closeMenu = () => setMenu(null);
+
+  const onCopyPath = async () => {
+    if (!menu) return;
+    const path = menu.path;
+    closeMenu();
+    await navigator.clipboard.writeText(path);
+  };
+
+  const onCopyAbsolutePath = async () => {
+    if (!menu) return;
+    const path = menu.path;
+    closeMenu();
+    const abs = await resolveWorkspacePath(path);
+    await navigator.clipboard.writeText(abs);
+  };
+
+  const onReveal = async () => {
+    if (!menu) return;
+    const path = menu.path;
+    closeMenu();
+    await revealWorkspacePath(path);
+  };
+
+  const revealText = revealLabel(detectOs());
 
   return (
     <aside
@@ -93,8 +157,30 @@ export function FileTree({
               selectedPath={selectedPath}
               onToggleDir={toggleDir}
               onSelectFile={onSelectFile}
+              onContextMenu={openContextMenu}
             />
           )}
+        </div>
+      ) : null}
+      {menu ? (
+        <div
+          className="fileTreeMenu"
+          role="menu"
+          style={{ left: menu.x, top: menu.y }}
+        >
+          <button type="button" role="menuitem" onClick={() => void onCopyPath()}>
+            Copy Path
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => void onCopyAbsolutePath()}
+          >
+            Copy Absolute Path
+          </button>
+          <button type="button" role="menuitem" onClick={() => void onReveal()}>
+            {revealText}
+          </button>
         </div>
       ) : null}
     </aside>
@@ -108,6 +194,7 @@ function TreeLevel({
   selectedPath,
   onToggleDir,
   onSelectFile,
+  onContextMenu,
 }: {
   path: string;
   nodes: Record<string, NodeState>;
@@ -115,6 +202,7 @@ function TreeLevel({
   selectedPath: string | null;
   onToggleDir: (path: string) => void;
   onSelectFile: (path: string) => void;
+  onContextMenu: (path: string, e: MouseEvent) => void;
 }) {
   const node = nodes[path];
   if (node?.loading) return <p className="fileTreeEmpty">Loading…</p>;
@@ -132,6 +220,7 @@ function TreeLevel({
                 type="button"
                 className="fileTreeRow"
                 onClick={() => onToggleDir(entry.path)}
+                onContextMenu={(e) => onContextMenu(entry.path, e)}
               >
                 <span className="fileTreeChevron" aria-hidden>
                   {expanded.has(entry.path) ? "▾" : "▸"}
@@ -146,6 +235,7 @@ function TreeLevel({
                   selectedPath={selectedPath}
                   onToggleDir={onToggleDir}
                   onSelectFile={onSelectFile}
+                  onContextMenu={onContextMenu}
                 />
               ) : null}
             </>
@@ -156,6 +246,7 @@ function TreeLevel({
                 selectedPath === entry.path ? "fileTreeRow isSelected" : "fileTreeRow"
               }
               onClick={() => onSelectFile(entry.path)}
+              onContextMenu={(e) => onContextMenu(entry.path, e)}
             >
               <span className="fileTreeChevron" aria-hidden>
                 {" "}
