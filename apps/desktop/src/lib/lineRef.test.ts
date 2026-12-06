@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatLineRef, lineRangeFromSelection } from "./lineRef";
+import { formatLineRef, lineRangeFromSelection, lineRangeFromSourceLines } from "./lineRef";
 
 describe("formatLineRef", () => {
   it("formats a range and a single line", () => {
@@ -33,6 +33,28 @@ describe("lineRangeFromSelection", () => {
     expect(lineRangeFromSelection(root, sel)).toEqual({ start: 1, end: 3 });
     sel.removeAllRanges();
     expect(lineRangeFromSelection(root, sel)).toBeNull();
+    root.remove();
+  });
+});
+
+describe("lineRangeFromSourceLines", () => {
+  it("reads approximate source lines from data-source-line", () => {
+    const root = document.createElement("div");
+    root.innerHTML = `
+      <p data-source-line="3" data-source-line-end="3">Hello</p>
+      <p data-source-line="5" data-source-line-end="7">World <strong>wide</strong></p>
+    `;
+    document.body.appendChild(root);
+    const first = root.querySelectorAll("p")[0].firstChild!;
+    const strong = root.querySelector("strong")!.firstChild!;
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    const range = document.createRange();
+    range.setStart(first, 0);
+    range.setEnd(strong, 4);
+    sel.addRange(range);
+    expect(lineRangeFromSourceLines(root, sel)).toEqual({ start: 3, end: 7 });
+    sel.removeAllRanges();
     root.remove();
   });
 });

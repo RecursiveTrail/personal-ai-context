@@ -1,32 +1,45 @@
-# Task 1 report: Rust TerminalSessions
+# Task 1 Report: Shared release asset picker + tests
 
-Status: DONE
+**Status:** DONE  
+**Worktree:** `/Volumes/T7/ex-work/work/personal-ai-context/.worktrees/paiku-linux-windows-installers`  
+**Branch:** `feature/paiku-linux-windows-installers`
 
-Commit: see `git log -1` ("Add Rust PTY session manager for Paiku terminal.")
+## Summary
 
-Changes: `Cargo.toml` (+portable-pty 0.8), `Cargo.lock`, `src/terminal.rs` (new), `src/lib.rs` (`pub mod terminal;`).
+Implemented a shared Python GitHub release asset picker for Paiku installers via TDD. Created fixture JSON, CLI-driven tests, and `pick_asset()` / CLI that selects assets by substring + suffix and prints `tag\tname\turl`.
 
-TDD: tests written first; failed to compile (TerminalSessions missing); then implemented. All 6 `terminal::` tests pass; full suite 51 passed, no warnings.
+## Files created
 
-Implementation-note resolution:
-- Reader cleanup: instead of `Arc<TerminalSessions>` (which would change `new()`/`create` signatures used by the brief's tests), `TerminalSessions` holds `Arc<Mutex<Inner>>`; reader thread clones it and removes the session on EOF. Public API matches the brief exactly.
-- Slave dropped right after `spawn_command`.
-- portable-pty 0.8 trait names `MasterPty`, `ChildKiller` worked as in the brief.
+| Path | Role |
+|------|------|
+| `scripts/paiku_release_asset.py` | Shared picker + CLI |
+| `scripts/fixtures/github-release-paiku.json` | Sample release JSON (tag `0.2.2`, dmg/AppImage/exe) |
+| `scripts/test_paiku_release_asset.py` | Subprocess tests for AppImage, NSIS `.exe`, missing asset |
 
-Deviations/additions beyond brief:
-- Reader thread owns the `Child` and calls `wait()` after EOF: reaps the process (no zombies) and gives a real exit code in `terminal://exit` (`code: Some(n)`), rather than always `None`.
-- `take_utf8` helper carries incomplete UTF-8 sequences across 8 KiB reads (avoids U+FFFD splitting multibyte chars); extra unit test added.
-- `Default` impl for `TerminalSessions`.
-- `terminal://exit` is emitted on any EOF, including after explicit `close` (frontend should tolerate that).
+## TDD evidence
 
-Concerns: none blocking. `close` kills but the exit event still fires afterward; Task 2 should handle idempotently.
+1. **Failing test first:** `python3 scripts/test_paiku_release_asset.py` → `AssertionError` / `No such file or directory` for `paiku_release_asset.py` (exit 1).
+2. **Implement:** Added picker from brief verbatim.
+3. **Passing test:** `python3 scripts/test_paiku_release_asset.py` → `ok` (exit 0). Covers:
+   - picks `Paiku_0.2.2_amd64.AppImage` for `--want amd64 --suffix .AppImage`
+   - picks `Paiku_0.2.2_x64-setup.exe` for `--want x64-setup --suffix .exe`
+   - non-zero exit when no match (`arm64` + `.AppImage`)
 
-## Review fix (Important findings)
+## Commit
 
-- `list()` now sorts by numeric `Session.index` (new field) instead of title string; test `list_orders_numerically_past_ten` creates 11 sessions and asserts Terminal 1..11 order.
-- `write()` now clones a per-session `Arc<Mutex<Box<dyn Write + Send>>>` and releases the global map lock before `write_all`/`flush`.
-- Added `natural_shell_exit_removes_session` (unix): writes `exit\n`, polls `list()` until empty (10s timeout).
-- Public API unchanged.
+- **SHA:** `df9a84b05a6ba7e790444007fafec91d353360b2`
+- **Subject:** `Add shared Paiku GitHub release asset picker for installers.`
 
-Command: `CARGO_TARGET_DIR="${TMPDIR:-/tmp}/personal-os-desktop-target" cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml terminal:: -- --nocapture`
-Result: 8 passed; 0 failed (terminal:: tests), ~0.87s.
+## Interfaces delivered
+
+- `pick_asset(release: dict, *, want_substr: str, suffix: str) -> tuple[str, str, str]` → `(tag, name, url)`; raises `LookupError` on miss (CLI maps to stderr + exit 2 / `SystemExit`).
+- CLI: `python3 scripts/paiku_release_asset.py <release.json> --want amd64 --suffix .AppImage` prints `tag\tname\turl`.
+
+## Concerns
+
+None.
+
+## Notes
+
+- Untracked `.superpowers/sdd/progress.md` was left uncommitted (not part of this task).
+- Content matches task brief verbatim; this report overwrites any prior stale Task 1 content.

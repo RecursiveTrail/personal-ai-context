@@ -1,12 +1,18 @@
-# Task 5 report: Theme panel + live xterm options
+# Task 5 Report: GitHub Actions release workflow
 
-Status: DONE (manual smoke not run; no Tauri runtime in this session).
+## Status
+**Complete**
 
-- `lib/terminalTheme.ts`: presets duplicated from Rust `preset_theme` (default/solarized-dark/monokai), `presetTheme()`, `DEFAULT_THEME`, font size bounds 10–32.
-- `TerminalThemePanel`: preset select (+Custom), font family, font size (draft; only valid 10–32 emitted), fg/bg/cursor color inputs. Preset change -> preset fields + id; any manual edit -> `preset: "custom"`.
-- `XtermPane`: required `theme` prop; used at construction; effect updates `term.options.fontFamily/fontSize/theme` and refits/resizes when active.
-- `TerminalPage`: Theme button toggles panel (after prefs load); edits update local prefs instantly, `setTerminalPrefs` debounced 300ms (latest prefs at fire time); pending save flushed on unmount; all panes get same theme (DEFAULT_THEME fallback before prefs load).
-- `test-setup.ts` Terminal mock now holds `options`.
-- Tests: `npm test -w @personal-os/desktop` 33/33 pass; `tsc --noEmit` clean.
+## What was done
+- Created `.github/workflows/paiku-desktop-release.yml` from the task brief YAML.
+- Workflow triggers on version tags (`N.N.N` / `vN.N.N`) and `workflow_dispatch` (optional tag).
+- Jobs: `version` → parallel `linux` (AppImage) and `windows` (NSIS); uploads `Paiku_<ver>_amd64.AppImage` and `Paiku_<ver>_x64-setup.exe` via `softprops/action-gh-release@v2`.
 
-Concerns: save response is not applied to state (avoids clobbering in-flight edits); a debounced save sends full prefs, so a File->Open Folder change within the 300ms window is protected only via the prefs event updating the ref. Backend normalizes/clamps on its side.
+## Commits
+- `22223b9` — Add CI workflow to publish Paiku Linux AppImage and Windows NSIS.
+
+## Test summary
+- YAML sanity check: `ok` (`amd64.AppImage` present, file exists).
+
+## Concerns
+- None for this task. End-to-end release build/upload not exercised here (requires a real tag push or dispatch with secrets/permissions).

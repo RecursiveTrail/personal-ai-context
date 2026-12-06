@@ -410,10 +410,30 @@ button:disabled { cursor: default; opacity: 0.55; }
 .terminalStripBtn { border: 1px solid var(--outline-variant, var(--outline)); background: transparent; border-radius: 6px; padding: 2px 10px; font-size: inherit; }
 .terminalThemePanel { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: flex-end; }
 .preferencesModal { width: min(40rem, calc(100% - 32px)); max-height: min(90vh, 40rem); overflow: auto; }
+.prefsTabs {
+  display: flex;
+  gap: 4px;
+  margin: 0 0 14px;
+  border-bottom: 1px solid var(--line);
+}
+.prefsTabs button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: transparent;
+  padding: 8px 12px;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+.prefsTabs button[aria-selected="true"] {
+  color: var(--ink);
+  border-bottom-color: var(--primary);
+}
 .themePreferences { display: flex; flex-direction: column; gap: 18px; }
 .themeLayerTitle { margin: 0; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--outline); }
 .themeLayerHint { margin: 0 0 8px; font-size: 0.85rem; color: var(--ink-muted); }
 .themeField { display: flex; flex-direction: column; gap: 2px; font-size: 0.8rem; color: var(--outline); }
+.themeField select { min-width: 14rem; }
 .themeField input[type="text"] { min-width: 14rem; }
 .themeField input[type="number"] { width: 5rem; }
 .themeField input[type="color"] { width: 3rem; height: 1.8rem; padding: 0; }
@@ -432,6 +452,37 @@ button:disabled { cursor: default; opacity: 0.55; }
   overflow: hidden;
 }
 .xtermPane { position: absolute; inset: 0; padding: 4px; }
+.clipboardPrompt {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--term-border, var(--outline-variant));
+  border-radius: 8px;
+  background: var(--term-surface-elevated, var(--term-surface, var(--surface-container)));
+  color: var(--term-fg, var(--ink));
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--term-fg, var(--ink)) 12%, transparent);
+}
+.clipboardPrompt p { margin: 0; flex: 1 1 12rem; font-size: 0.82rem; }
+.clipboardPrompt button {
+  border: 0;
+  border-radius: 4px;
+  padding: 6px 10px;
+  font-size: 0.82rem;
+  background: transparent;
+  color: var(--term-fg, var(--ink));
+  cursor: pointer;
+}
+.clipboardPrompt button:hover {
+  background: var(--term-accent, var(--primary));
+  color: var(--term-bg, var(--on-primary));
+}
 .xtermPane.isActive { z-index: 1; }
 .xtermContextMenu {
   position: fixed;
@@ -821,12 +872,24 @@ button:disabled { cursor: default; opacity: 0.55; }
   right: 12px;
   z-index: 2;
   display: flex;
+  align-items: center;
   gap: 6px;
   padding: 4px;
+  max-width: calc(100% - 24px);
   border: 1px solid var(--editor-border, var(--outline-variant));
   border-radius: 6px;
   background: var(--editor-tab-bar, var(--surface-container));
   box-shadow: 0 2px 8px color-mix(in srgb, var(--editor-fg, var(--ink)) 12%, transparent);
+}
+.terminalPage .selectionToolbarRef {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 6px;
+  font-family: "SF Mono", Menlo, Monaco, Consolas, "Courier New", monospace;
+  font-size: 0.72rem;
+  color: var(--editor-muted, var(--ink-muted));
 }
 .terminalPage .selectionToolbar button {
   border: 0;

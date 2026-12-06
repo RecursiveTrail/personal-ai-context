@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { Terminal } from "@xterm/xterm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -146,7 +146,7 @@ describe("XtermPane", () => {
     expect(preventDefault).not.toHaveBeenCalled();
   });
 
-  it("Cmd/Ctrl+V pastes clipboard via terminalWrite", async () => {
+  it("Cmd/Ctrl+V does not read the clipboard or block the paste event", async () => {
     const attachSpy = vi.spyOn(Terminal.prototype, "attachCustomKeyEventHandler");
     const readText = vi.fn().mockResolvedValue("hello");
     Object.defineProperty(navigator, "clipboard", {
@@ -163,11 +163,117 @@ describe("XtermPane", () => {
     const result = handler(ev);
 
     expect(result).toBe(false);
-    expect(preventDefault).toHaveBeenCalled();
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(readText).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith("terminal_write", { id: "s-paste", data: "hello" });
+  });
+
+  it("pastes clipboard text from the paste event without reading the clipboard API", () => {
+    const attachSpy = vi.spyOn(Terminal.prototype, "attachCustomKeyEventHandler");
+    const readText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: vi.fn(), readText },
+    });
+    listen.mockResolvedValue(() => {});
+
+    const { getByTestId } = render(
+      <XtermPane sessionId="s-paste-ev" active={true} theme={DEFAULT_THEME} />,
+    );
+    const term = attachSpy.mock.contexts[0] as Terminal;
+    const paste = vi.fn();
+    term.paste = paste;
+    const pane = getByTestId("terminal-pane");
+    const clipboardData = { getData: (type: string) => (type === "text/plain" ? "hello" : "") };
+    const ev = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, "clipboardData", { value: clipboardData });
+    pane.dispatchEvent(ev);
+
+    expect(paste).toHaveBeenCalledWith("hello");
+    expect(ev.defaultPrevented).toBe(true);
+    expect(readText).not.toHaveBeenCalled();
+  });
+
+  it("context menu Paste uses the OS clipboard and does not call readText", async () => {
+    const attachSpy = vi.spyOn(Terminal.prototype, "attachCustomKeyEventHandler");
+    const readText = vi.fn().mockResolvedValue("from-web");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: vi.fn(), readText },
+    });
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "read_clipboard_text") return Promise.resolve("from-os");
+      return Promise.resolve(undefined);
+    });
+    listen.mockResolvedValue(() => {});
+
+    const { getByTestId, findByRole } = render(
+      <XtermPane sessionId="s-menu-paste" active={true} theme={DEFAULT_THEME} />,
+    );
+    const term = attachSpy.mock.contexts[0] as Terminal;
+    const paste = vi.fn();
+    term.paste = paste;
+    fireEvent.contextMenu(getByTestId("terminal-pane"));
+    fireEvent.click(await findByRole("menuitem", { name: "Paste" }));
+
     await act(async () => {
       await Promise.resolve();
     });
-    expect(invoke).toHaveBeenCalledWith("terminal_write", { id: "s-paste", data: "hello" });
+    expect(invoke).toHaveBeenCalledWith("read_clipboard_text");
+    expect(paste).toHaveBeenCalledWith("from-os");
+    expect(readText).not.toHaveBeenCalled();
+  });
+
+  it("asks before pasting, and Allow this app remembers the choice", async () => {
+    const paste = vi.spyOn(Terminal.prototype, "paste").mockImplementation(() => {});
+    const onAllowClipboardApp = vi.fn();
+    listen.mockResolvedValue(() => {});
+
+    const { getByTestId, getByRole } = render(
+      <XtermPane
+        sessionId="s-ask"
+        active={true}
+        theme={DEFAULT_THEME}
+        clipboardAccess="ask"
+        onAllowClipboardApp={onAllowClipboardApp}
+      />,
+    );
+    const clipboardData = { getData: (type: string) => (type === "text/plain" ? "hello" : "") };
+    const ev = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, "clipboardData", { value: clipboardData });
+    act(() => {
+      getByTestId("terminal-pane").dispatchEvent(ev);
+    });
+
+    expect(paste).not.toHaveBeenCalled();
+    expect(getByRole("dialog", { name: "Clipboard permission" })).toBeTruthy();
+    fireEvent.click(getByRole("button", { name: "Allow once" }));
+    await waitFor(() => expect(paste).toHaveBeenCalledWith("hello"));
+    expect(onAllowClipboardApp).not.toHaveBeenCalled();
+
+    act(() => {
+      getByTestId("terminal-pane").dispatchEvent(ev);
+    });
+    fireEvent.click(getByRole("button", { name: "Allow this app" }));
+    await waitFor(() => expect(onAllowClipboardApp).toHaveBeenCalledTimes(1));
+    expect(paste).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops a paste when clipboard access is denied", () => {
+    const attachSpy = vi.spyOn(Terminal.prototype, "attachCustomKeyEventHandler");
+    listen.mockResolvedValue(() => {});
+    const { getByTestId, queryByRole } = render(
+      <XtermPane sessionId="s-deny" active={true} theme={DEFAULT_THEME} clipboardAccess="deny" />,
+    );
+    const term = attachSpy.mock.contexts[0] as Terminal;
+    const paste = vi.fn();
+    term.paste = paste;
+    const clipboardData = { getData: () => "hello" };
+    const ev = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, "clipboardData", { value: clipboardData });
+    getByTestId("terminal-pane").dispatchEvent(ev);
+    expect(paste).not.toHaveBeenCalled();
+    expect(queryByRole("dialog", { name: "Clipboard permission" })).toBeNull();
   });
 
   it("focuses the terminal on pointer down when active", async () => {

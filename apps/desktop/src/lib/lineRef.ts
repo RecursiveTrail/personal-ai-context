@@ -31,3 +31,24 @@ export function lineRangeFromSelection(
   if (start < 1 || end < 1) return null;
   return { start: Math.min(start, end), end: Math.max(start, end) };
 }
+
+function elementFromNode(node: Node): Element | null {
+  return node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
+}
+
+/** Line range from rendered markdown blocks stamped with data-source-line. */
+export function lineRangeFromSourceLines(
+  root: ParentNode,
+  selection: Selection | null,
+): { start: number; end: number } | null {
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+  const range = selection.getRangeAt(0);
+  if (!root.contains(range.commonAncestorContainer)) return null;
+  const startEl = elementFromNode(range.startContainer)?.closest("[data-source-line]");
+  const endEl = elementFromNode(range.endContainer)?.closest("[data-source-line]");
+  if (!startEl || !endEl || !root.contains(startEl) || !root.contains(endEl)) return null;
+  const start = Number(startEl.getAttribute("data-source-line"));
+  const end = Number(endEl.getAttribute("data-source-line-end") ?? endEl.getAttribute("data-source-line"));
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || end < 1) return null;
+  return { start: Math.min(start, end), end: Math.max(start, end) };
+}

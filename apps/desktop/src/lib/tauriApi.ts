@@ -108,6 +108,28 @@ export const terminalResize = (id: string, cols: number, rows: number) =>
 
 export const terminalClose = (id: string) => invoke<void>("terminal_close", { id });
 
+export type TerminalSurfaceBounds = {
+  visible: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  sessionId: string;
+  fontFamily: string;
+  fontSize: number;
+  foreground: string;
+  background: string;
+  cursor: string;
+  clipboardAccess: string;
+};
+
+/** Returns true when the native grid owns the pane on this platform. */
+export const setTerminalSurface = (bounds: TerminalSurfaceBounds) =>
+  invoke<boolean>("terminal_surface_set_bounds", { bounds });
+
+export const terminalSurfacePaste = (id: string) =>
+  invoke<void>("terminal_surface_paste", { id });
+
 export type TerminalTheme = {
   preset: string;
   fontFamily: string;
@@ -117,12 +139,21 @@ export type TerminalTheme = {
   cursor: string;
 };
 
+/** How the terminal may use the clipboard. */
+export type ClipboardAccess = "ask" | "allow" | "deny";
+
+export function clipboardAccessOf(value: string | undefined): ClipboardAccess {
+  if (value === "allow" || value === "deny") return value;
+  return "ask";
+}
+
 export type TerminalPrefs = {
   workspaceCwd: string | null;
   theme: TerminalTheme;
   fileTreeOpen?: boolean;
   workbenchThemeId?: string;
   editorThemeId?: string;
+  clipboardAccess?: ClipboardAccess;
 };
 
 export type WorkspaceDirEntry = {
@@ -147,6 +178,13 @@ export const resolveWorkspacePath = (relativePath: string) =>
 
 export const revealWorkspacePath = (relativePath: string) =>
   invoke<void>("reveal_workspace_path", { relativePath });
+
+/** OS clipboard read. Does not show the macOS webview Paste button. */
+export const readClipboardText = () => invoke<string>("read_clipboard_text");
+
+/** OS clipboard write. Works after an await, unlike webview `writeText`. */
+export const writeClipboardText = (text: string) =>
+  invoke<void>("write_clipboard_text", { text });
 
 export const getTerminalPrefs = () => invoke<TerminalPrefs>("get_terminal_prefs");
 

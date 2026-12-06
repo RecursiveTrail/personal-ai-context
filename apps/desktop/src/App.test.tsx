@@ -88,6 +88,10 @@ async function defaultInvoke(cmd: string, args: any) {
     case "terminal_cd":
     case "terminal_resize":
     case "terminal_close":
+    case "terminal_surface_paste":
+      return undefined;
+    case "terminal_surface_set_bounds":
+      return false;
     case "list_workspace_dir":
       return [];
     case "read_workspace_file":

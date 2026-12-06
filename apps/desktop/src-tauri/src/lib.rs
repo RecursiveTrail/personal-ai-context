@@ -1,4 +1,5 @@
 pub mod paiku_config;
+pub mod clipboard;
 pub mod fs_write;
 pub mod http;
 pub mod mcp;
@@ -9,6 +10,7 @@ pub mod skills;
 pub mod store;
 pub mod sync;
 pub mod terminal;
+pub mod terminal_surface;
 pub mod restart_state;
 pub mod terminal_prefs;
 pub mod updater;
@@ -27,6 +29,7 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use skills::{Skill, SkillInput, SkillsStore};
 use terminal::{SessionInfo, TerminalSessions};
+use terminal_surface::{SurfaceBounds, SurfaceHub};
 use restart_state::RestartState;
 use terminal_prefs::TerminalPrefs;
 use workspace_fs::{DirEntry, FileContent};
@@ -419,6 +422,7 @@ fn normalize_prefs(prefs: TerminalPrefs) -> Result<TerminalPrefs, String> {
         } else {
             prefs.editor_theme_id
         },
+        clipboard_access: terminal_prefs::normalize_clipboard_access(&prefs.clipboard_access),
     })
 }
 
@@ -460,6 +464,16 @@ async fn resolve_workspace_path(
     let root = require_workspace_root(&prefs.lock())?;
     let abs = workspace_fs::resolve_under_root(&root, &relative_path)?;
     Ok(abs.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn read_clipboard_text() -> Result<String, String> {
+    clipboard::read_text()
+}
+
+#[tauri::command]
+fn write_clipboard_text(text: String) -> Result<(), String> {
+    clipboard::write_text(text)
 }
 
 #[tauri::command]
@@ -567,10 +581,33 @@ async fn terminal_resize(
 
 #[tauri::command]
 async fn terminal_close(
+    app: AppHandle,
     sessions: State<'_, Arc<TerminalSessions>>,
+    surface: State<'_, Arc<SurfaceHub>>,
     id: String,
 ) -> Result<(), String> {
+    surface.drop_session(&app, &id);
     sessions.close(&id)
+}
+
+#[tauri::command]
+fn terminal_surface_set_bounds(
+    app: AppHandle,
+    window: WebviewWindow,
+    sessions: State<'_, Arc<TerminalSessions>>,
+    surface: State<'_, Arc<SurfaceHub>>,
+    bounds: SurfaceBounds,
+) -> bool {
+    surface.apply_bounds(&app, &window, &sessions, bounds)
+}
+
+#[tauri::command]
+fn terminal_surface_paste(
+    sessions: State<'_, Arc<TerminalSessions>>,
+    surface: State<'_, Arc<SurfaceHub>>,
+    id: String,
+) {
+    surface.paste(&sessions, &id);
 }
 
 /// Menu item id for File → Open Terminal Folder….
@@ -881,6 +918,7 @@ pub fn run() {
             let host = tauri::async_runtime::block_on(Host::start(pack, bind))?;
             app.manage(host);
             app.manage(Arc::new(TerminalSessions::new()));
+            app.manage(Arc::new(terminal_surface::SurfaceHub::new()));
             app.manage(Arc::new(Mutex::new(terminal_prefs::load_prefs())));
             app.manage(Arc::new(updater::DownloadCancelState::new()));
             Ok(())
@@ -914,10 +952,14 @@ pub fn run() {
             terminal_write,
             terminal_resize,
             terminal_close,
+            terminal_surface_set_bounds,
+            terminal_surface_paste,
             list_workspace_dir,
             read_workspace_file,
             resolve_workspace_path,
             reveal_workspace_path,
+            read_clipboard_text,
+            write_clipboard_text,
             take_restart_state,
             save_restart_state,
             updater::check_for_updates,

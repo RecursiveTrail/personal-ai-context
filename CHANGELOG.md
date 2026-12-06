@@ -4,6 +4,23 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-06
+
+### Added
+
+- macOS draws the terminal grid in a native view over the existing pane, with keys going straight to the PTY. Tabs, the file tree, themes, and preferences stay in the page. Selection on that grid is not in this slice yet.
+- Markdown preview selection offers Add to Terminal and Copy, using approximate source line numbers (`path:line` or `path:start-end`).
+- Preferences has Appearance and Settings tabs. Settings controls terminal clipboard access: Ask (Allow once or Allow this app), Allow this app, or Don't allow.
+
+### Changed
+
+- Terminal paste and program clipboard requests follow the clipboard setting. Ask is the default.
+
+### Fixed
+
+- Terminal paste inserts clipboard text on Cmd/Ctrl+V. macOS no longer shows a Paste button first.
+- Copy Absolute Path in the file tree copies the full path on click.
+
 ## [0.2.5] - 2026-12-06
 
 ### Fixed

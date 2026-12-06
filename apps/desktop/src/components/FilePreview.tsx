@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { formatLineRef, lineRangeFromSelection } from "../lib/lineRef";
+import { formatLineRef, lineRangeFromSelection, lineRangeFromSourceLines } from "../lib/lineRef";
 import { readWorkspaceFile, type WorkspaceFileContent } from "../lib/tauriApi";
 import { MarkdownViewer } from "./MarkdownViewer";
 
@@ -142,6 +142,10 @@ export function FilePreview({
     setSelection(range);
   };
 
+  const handleMarkdownMouseUp = (root: HTMLElement) => {
+    setSelection(lineRangeFromSourceLines(root, window.getSelection()));
+  };
+
   const handleCopy = () => {
     if (!lineRef) return;
     void navigator.clipboard.writeText(lineRef);
@@ -192,6 +196,7 @@ export function FilePreview({
                 markdown={content.content}
                 label={`Preview of ${relativePath}`}
                 variant="desk"
+                onMouseUp={(e) => handleMarkdownMouseUp(e.currentTarget)}
               />
             ) : (
               <CodeView content={content.content} onMouseUp={handleCodeMouseUp} />
@@ -201,13 +206,19 @@ export function FilePreview({
             <p className="filePreviewStatus">{content.message}</p>
           ) : null}
         </div>
-        {selection && lineRef && !isMarkdown && content?.kind === "text" ? (
+        {selection && lineRef && content?.kind === "text" ? (
           <div
             ref={toolbarRef}
             className="selectionToolbar"
             role="toolbar"
             aria-label="Selection actions"
           >
+            <span
+              className="selectionToolbarRef"
+              title={isMarkdown ? "Approximate source lines" : relativePath}
+            >
+              {isMarkdown ? `≈ ${lineRef}` : lineRef}
+            </span>
             <button
               type="button"
               disabled={!canAddToTerminal}

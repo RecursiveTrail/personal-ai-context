@@ -12,7 +12,7 @@ Pack format: [docs/pack-format.md](../../docs/pack-format.md). Tools and routes:
 |---------|----------------|
 | **Shelves** | Browse and edit Markdown notes grouped by shelf (only shelves with notes appear) |
 | **Skills** | Create/edit skills under `<pack>/skills`; **Link to…** / **Unlink** for agent skill folders |
-| **Terminal** | Multi-tab PTY with themed workspace chrome, draggable tree/preview/terminal panes, file-tree Copy Path / Reveal, block cursor + selection-aware Cmd/Ctrl+C/V, and preview selection → `path:lines` Add/Copy (default launch route) |
+| **Terminal** | Multi-tab PTY. On macOS the grid is a native view in the pane; tabs, tree, preview, and themes stay in the page. File-tree Copy Path / Reveal, clipboard access in Preferences → Settings, and preview selection → `path:lines` Add/Copy (default launch route) |
 | **MCP** | Copyable setup prompt for Claude / Cursor CLI / Antigravity; Cursor JSON secondary |
 | **Updates** | **Paiku → Check for Updates…** against GitHub Releases |
 
@@ -47,7 +47,7 @@ If you still have **Chit** installed, do not use its in-app updater for the Paik
 ## How to use
 
 1. **Launch** — pack at `~/Paiku` (created if needed). Change it with **File → Change Pack Folder…**; reveal it with **View → Open Pack Folder**.
-2. **Terminal** (`#/terminal`) — open a workspace with **File → Open Terminal Folder…**; run agent CLIs; drag splitters to resize tree / preview / terminal; right-click the file tree for **Copy Path**, **Copy Absolute Path**, or Reveal in Finder / File Explorer / Open Containing Folder; select text in the terminal to copy/paste with Cmd/Ctrl+C/V (C without a selection still interrupts); select code in the preview to **Add to Terminal** or **Copy** as `path:lines`.
+2. **Terminal** (`#/terminal`) — open a workspace with **File → Open Terminal Folder…**; run agent CLIs; drag splitters to resize tree / preview / terminal; right-click the file tree for **Copy Path**, **Copy Absolute Path**, or Reveal in Finder / File Explorer / Open Containing Folder; select text in the terminal to copy/paste with Cmd/Ctrl+C/V (C without a selection still interrupts; clipboard access is Preferences → Settings); select code in the preview to **Add to Terminal** or **Copy** as `path:lines`.
 3. **Shelves** (`#/shelves`) — **Create note** / **New shelf**; empty shelves stay hidden until they have a note. **Save** writes immediately.
 4. **Skills** (`#/skills`) — write Markdown skills; **Link to…** symlinks into another tool’s skills directory.
 5. **MCP** (`#/connect`) — copy the setup prompt (or Cursor `mcpServers` JSON) pointing `personal-os-mcp` at your pack.

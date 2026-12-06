@@ -60,7 +60,10 @@ beforeEach(() => {
       case "pick_workspace_folder":
         return "/tmp/ws";
       case "terminal_cd":
+      case "terminal_surface_paste":
         return undefined;
+      case "terminal_surface_set_bounds":
+        return false;
       case "list_workspace_dir":
         return args?.relativePath === "src"
           ? [{ name: "main.rs", path: "src/main.rs", kind: "file" }]
@@ -399,6 +402,18 @@ describe("TerminalPage", () => {
       background: "#112233",
       foreground: "#f8f8f2",
     });
+  });
+
+  it("saves clipboard access from the Settings tab", async () => {
+    render(<TerminalPage visible />);
+    await waitFor(() => expect(handlers.has("terminal://open-preferences")).toBe(true));
+    act(() => handlers.get("terminal://open-preferences")!({ payload: null }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Settings" }));
+    expect(screen.getByLabelText("Clipboard")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Clipboard"), { target: { value: "allow" } });
+    const saves = () => invoke.mock.calls.filter(([cmd]) => cmd === "set_terminal_prefs");
+    await waitFor(() => expect(saves().length).toBeGreaterThan(0), { timeout: 1500 });
+    expect(saves().at(-1)?.[1].prefs.clipboardAccess).toBe("allow");
   });
 
   it("sets --term-* CSS vars on the terminal column only", async () => {

@@ -3,9 +3,11 @@ import {
   listWorkspaceDir,
   resolveWorkspacePath,
   revealWorkspacePath,
+  writeClipboardText,
   type WorkspaceDirEntry,
 } from "../lib/tauriApi";
 import { detectOs, revealLabel } from "../lib/revealLabel";
+import { joinAbsolutePath } from "../lib/workspacePath";
 
 type Props = {
   workspaceCwd: string | null;
@@ -113,11 +115,35 @@ export function FileTree({
   };
 
   const onCopyAbsolutePath = async () => {
-    if (!menu) return;
-    const path = menu.path;
+    if (!menu || !workspaceCwd) return;
+    const relative = menu.path;
+    // Write during the click. WKWebView rejects clipboard writes that start
+    // after the resolve round-trip, so Copy Absolute Path used to do nothing.
+    const immediate = joinAbsolutePath(workspaceCwd, relative);
+    let webWrite: Promise<boolean>;
+    try {
+      webWrite = navigator.clipboard.writeText(immediate).then(
+        () => true,
+        () => false,
+      );
+    } catch {
+      webWrite = Promise.resolve(false);
+    }
     closeMenu();
-    const abs = await resolveWorkspacePath(path);
-    await navigator.clipboard.writeText(abs);
+    let text = immediate;
+    try {
+      const resolved = await resolveWorkspacePath(relative);
+      if (resolved) text = resolved;
+    } catch {
+      text = immediate;
+    }
+    const webOk = await webWrite;
+    if (webOk && text === immediate) return;
+    try {
+      await writeClipboardText(text);
+    } catch {
+      // The click-time write already copied `immediate` when it succeeded.
+    }
   };
 
   const onReveal = async () => {

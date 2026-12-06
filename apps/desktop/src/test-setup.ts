@@ -34,6 +34,12 @@ vi.mock("@xterm/xterm", () => ({
       return { dispose() {} };
     }
     attachCustomKeyEventHandler(_handler: (ev: KeyboardEvent) => boolean) {}
+    parser = {
+      registerOscHandler() {
+        return { dispose() {} };
+      },
+    };
+    paste(_data: string) {}
     hasSelection() {
       return false;
     }

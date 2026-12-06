@@ -36,6 +36,9 @@ pub struct TerminalPrefs {
     /// File preview / editor theme preset id.
     #[serde(default = "default_theme_id")]
     pub editor_theme_id: String,
+    /// `ask`, `allow`, or `deny`. Ask prompts on paste and on program clipboard requests.
+    #[serde(default = "default_clipboard_access")]
+    pub clipboard_access: String,
 }
 
 fn default_true() -> bool {
@@ -44,6 +47,17 @@ fn default_true() -> bool {
 
 fn default_theme_id() -> String {
     "paiku-soft".into()
+}
+
+pub fn default_clipboard_access() -> String {
+    "ask".into()
+}
+
+pub fn normalize_clipboard_access(value: &str) -> String {
+    match value {
+        "allow" | "deny" | "ask" => value.into(),
+        _ => default_clipboard_access(),
+    }
 }
 
 fn theme(preset: &str, fg: &str, bg: &str, cursor: &str, font_size: u32) -> TerminalTheme {
@@ -77,6 +91,7 @@ pub fn default_prefs() -> TerminalPrefs {
         file_tree_open: true,
         workbench_theme_id: default_theme_id(),
         editor_theme_id: default_theme_id(),
+        clipboard_access: default_clipboard_access(),
     }
 }
 
@@ -184,6 +199,22 @@ mod tests {
         assert_eq!(prefs.theme.foreground, "#4c4f69");
         assert_eq!(prefs.workbench_theme_id, "paiku-soft");
         assert_eq!(prefs.editor_theme_id, "paiku-soft");
+        assert_eq!(prefs.clipboard_access, "ask");
+    }
+
+    #[test]
+    fn missing_clipboard_access_defaults_to_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        fs::write(
+            &path,
+            "{\"theme\":{\"preset\":\"paiku-soft\",\"fontFamily\":\"Menlo\",\"fontSize\":15,\"foreground\":\"#4c4f69\",\"background\":\"#eff1f5\",\"cursor\":\"#dc8a78\"}}",
+        )
+        .unwrap();
+        let prefs = load_prefs_from(&path);
+        assert_eq!(prefs.clipboard_access, "ask");
+        assert_eq!(normalize_clipboard_access("allow"), "allow");
+        assert_eq!(normalize_clipboard_access("nope"), "ask");
     }
 
     #[test]

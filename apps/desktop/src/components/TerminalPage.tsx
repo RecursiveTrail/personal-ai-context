@@ -9,6 +9,7 @@ import {
 import { createPortal } from "react-dom";
 import {
   listenOpenPreferences,
+  listenTerminalClipboardAsk,
   listenTerminalExit,
   listenTerminalPrefs,
 } from "../lib/terminalEvents";
@@ -26,12 +27,15 @@ import {
 } from "../lib/themePresets";
 import { DEFAULT_THEME } from "../lib/terminalTheme";
 import {
+  clipboardAccessOf,
   getTerminalPrefs,
   setTerminalPrefs,
+  setTerminalSurface,
   terminalCd,
   terminalClose,
   terminalCreate,
   terminalList,
+  terminalSurfacePaste,
   terminalWrite,
   type RestartTerminal,
   type TerminalPrefs,
@@ -83,10 +87,14 @@ export function TerminalPage({
   const [ready, setReady] = useState(false);
   const [prefs, setPrefs] = useState<TerminalPrefs | null>(null);
   const [prefsOpen, setPrefsOpen] = useState(false);
+  const [prefsTab, setPrefsTab] = useState<"appearance" | "settings">("appearance");
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [treeWidth, setTreeWidth] = useState(DEFAULT_TREE_WIDTH);
   const [previewWidth, setPreviewWidth] = useState(DEFAULT_PREVIEW_WIDTH);
+  const [nativeGrid, setNativeGrid] = useState(false);
+  const [askPaste, setAskPaste] = useState(false);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const panesRef = useRef<HTMLDivElement | null>(null);
   const tabIds = useRef<Set<string>>(new Set());
   const tabsRef = useRef<TabInfo[]>([]);
   const initStarted = useRef(false);
@@ -97,6 +105,100 @@ export function TerminalPage({
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onRestartSnapshotRef = useRef(onRestartSnapshot);
   onRestartSnapshotRef.current = onRestartSnapshot;
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let dead = false;
+    void listenTerminalClipboardAsk((event) => {
+      if (event.id && event.id === activeIdRef.current) setAskPaste(true);
+    }).then((stop) => {
+      if (dead) stop();
+      else unlisten = stop;
+    });
+    return () => {
+      dead = true;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    const theme = prefsRef.current?.theme ?? DEFAULT_THEME;
+    const hiddenBounds = {
+      visible: false,
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+      sessionId: "",
+      fontFamily: theme.fontFamily,
+      fontSize: theme.fontSize,
+      foreground: theme.foreground,
+      background: theme.background,
+      cursor: theme.cursor,
+      clipboardAccess: clipboardAccessOf(prefsRef.current?.clipboardAccess),
+    };
+    const report = () => {
+      const obscured =
+        askPaste || prefsOpen || document.querySelector(".modalBackdrop") != null;
+      const el = panesRef.current?.querySelector(".xtermPane.isActive");
+      const rect = el?.getBoundingClientRect();
+      const show =
+        visible &&
+        !!activeId &&
+        !obscured &&
+        !!rect &&
+        rect.width > 1 &&
+        rect.height > 1;
+      void setTerminalSurface(
+        show
+          ? {
+              visible: true,
+              x: rect.x,
+              y: rect.y,
+              width: rect.width,
+              height: rect.height,
+              sessionId: activeId,
+              fontFamily: theme.fontFamily,
+              fontSize: theme.fontSize,
+              foreground: theme.foreground,
+              background: theme.background,
+              cursor: theme.cursor,
+              clipboardAccess: clipboardAccessOf(prefsRef.current?.clipboardAccess),
+            }
+          : { ...hiddenBounds, sessionId: activeId ?? "" },
+      ).then(
+        (owns) => {
+          setNativeGrid((prev) => (prev === owns ? prev : owns));
+        },
+        () => {
+          /* The page still works when the native grid is unavailable. */
+        },
+      );
+    };
+    report();
+    const frame = requestAnimationFrame(report);
+    const root = panesRef.current;
+    const observer =
+      root && typeof ResizeObserver !== "undefined" ? new ResizeObserver(report) : null;
+    if (observer && root) observer.observe(root);
+    window.addEventListener("resize", report);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+      window.removeEventListener("resize", report);
+      void setTerminalSurface(hiddenBounds);
+    };
+  }, [
+    visible,
+    activeId,
+    prefsOpen,
+    askPaste,
+    treeWidth,
+    previewWidth,
+    previewPath,
+    prefs?.theme,
+    prefs?.clipboardAccess,
+  ]);
 
   const emitSnapshot = useCallback(() => {
     const cb = onRestartSnapshotRef.current;
@@ -501,15 +603,49 @@ export function TerminalPage({
           >
             {activeId ? (
               <div className="terminalBody">
-                <div className="terminalPanes">
+                <div className="terminalPanes" ref={panesRef}>
                   {tabs.map((t) => (
                     <XtermPane
                       key={t.id}
                       sessionId={t.id}
                       active={t.id === activeId}
                       theme={prefs?.theme ?? DEFAULT_THEME}
+                      clipboardAccess={clipboardAccessOf(prefs?.clipboardAccess)}
+                      onAllowClipboardApp={() => patchPrefs({ clipboardAccess: "allow" })}
+                      ptyResize={!nativeGrid}
                     />
                   ))}
+                  {askPaste ? (
+                    <div
+                      className="clipboardPrompt"
+                      role="dialog"
+                      aria-label="Clipboard permission"
+                    >
+                      <p>Paste into the terminal?</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAskPaste(false);
+                          if (activeId) void terminalSurfacePaste(activeId);
+                        }}
+                      >
+                        Allow once
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAskPaste(false);
+                          patchPrefs({ clipboardAccess: "allow" });
+                          if (activeId) void terminalSurfacePaste(activeId);
+                        }}
+                      >
+                        Allow this app
+                      </button>
+                      <button type="button" onClick={() => setAskPaste(false)}>
+                        Don't allow
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               </div>
             ) : (
@@ -526,7 +662,13 @@ export function TerminalPage({
         </div>
       </section>
       {prefsOpen && prefs ? (
-        <div className="modalBackdrop" onClick={() => setPrefsOpen(false)}>
+        <div
+          className="modalBackdrop"
+          onClick={() => {
+            setPrefsOpen(false);
+            setPrefsTab("appearance");
+          }}
+        >
           <div
             className="modal preferencesModal"
             role="dialog"
@@ -535,17 +677,82 @@ export function TerminalPage({
             onClick={(event) => event.stopPropagation()}
           >
             <h2 id="preferences-title">Preferences</h2>
-            <p className="modalCopy">Workbench, editor, and terminal themes</p>
-            <ThemePreferences
-              workbenchThemeId={prefs.workbenchThemeId ?? DEFAULT_THEME_PRESET_ID}
-              editorThemeId={prefs.editorThemeId ?? DEFAULT_THEME_PRESET_ID}
-              terminalTheme={prefs.theme}
-              onWorkbenchChange={changeWorkbenchTheme}
-              onEditorChange={changeEditorTheme}
-              onTerminalChange={changeTheme}
-            />
+            <div className="prefsTabs" role="tablist" aria-label="Preferences">
+              <button
+                type="button"
+                role="tab"
+                id="prefs-tab-appearance"
+                aria-controls="prefs-panel-appearance"
+                aria-selected={prefsTab === "appearance"}
+                tabIndex={prefsTab === "appearance" ? 0 : -1}
+                onClick={() => setPrefsTab("appearance")}
+              >
+                Appearance
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="prefs-tab-settings"
+                aria-controls="prefs-panel-settings"
+                aria-selected={prefsTab === "settings"}
+                tabIndex={prefsTab === "settings" ? 0 : -1}
+                onClick={() => setPrefsTab("settings")}
+              >
+                Settings
+              </button>
+            </div>
+            <div
+              role="tabpanel"
+              id="prefs-panel-appearance"
+              aria-labelledby="prefs-tab-appearance"
+              hidden={prefsTab !== "appearance"}
+            >
+              <p className="modalCopy">Workbench, editor, and terminal themes</p>
+              <ThemePreferences
+                workbenchThemeId={prefs.workbenchThemeId ?? DEFAULT_THEME_PRESET_ID}
+                editorThemeId={prefs.editorThemeId ?? DEFAULT_THEME_PRESET_ID}
+                terminalTheme={prefs.theme}
+                onWorkbenchChange={changeWorkbenchTheme}
+                onEditorChange={changeEditorTheme}
+                onTerminalChange={changeTheme}
+              />
+            </div>
+            <div
+              role="tabpanel"
+              id="prefs-panel-settings"
+              aria-labelledby="prefs-tab-settings"
+              hidden={prefsTab !== "settings"}
+            >
+              <p className="modalCopy">Clipboard access for every terminal</p>
+              <label className="themeField">
+                <span>Clipboard</span>
+                <select
+                  aria-label="Clipboard"
+                  value={clipboardAccessOf(prefs.clipboardAccess)}
+                  onChange={(e) =>
+                    patchPrefs({
+                      clipboardAccess: clipboardAccessOf(e.target.value),
+                    })
+                  }
+                >
+                  <option value="ask">Ask</option>
+                  <option value="allow">Allow this app</option>
+                  <option value="deny">Don't allow</option>
+                </select>
+              </label>
+              <p className="themeLayerHint">
+                Ask shows Allow once and Allow this app when you paste, or when a program in the
+                terminal wants the clipboard. Allow this app skips the prompt.
+              </p>
+            </div>
             <div className="modalActions">
-              <button type="button" onClick={() => setPrefsOpen(false)}>
+              <button
+                type="button"
+                onClick={() => {
+                  setPrefsOpen(false);
+                  setPrefsTab("appearance");
+                }}
+              >
                 Done
               </button>
             </div>

@@ -15,3 +15,6 @@ export const listenTerminalPrefs = (cb: (prefs: TerminalPrefs) => void) =>
 
 export const listenOpenPreferences = (cb: () => void) =>
   listen("terminal://open-preferences", () => cb());
+
+export const listenTerminalClipboardAsk = (cb: (event: { id: string }) => void) =>
+  listen<{ id: string }>("terminal://clipboard-ask", (event) => cb(event.payload));

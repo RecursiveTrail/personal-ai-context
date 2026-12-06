@@ -96,4 +96,49 @@ describe("FilePreview selection toolbar", () => {
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith("src/a.ts:1-2");
     });
   });
+
+  it("offers Add/Copy for a markdown selection using approximate source lines", async () => {
+    readWorkspaceFile.mockResolvedValue({
+      kind: "text",
+      path: "notes/a.md",
+      content: "# Title\n\nHello world\n",
+    });
+    const onAddToTerminal = vi.fn();
+    render(
+      <FilePreview
+        relativePath="notes/a.md"
+        onClose={() => {}}
+        canAddToTerminal
+        onAddToTerminal={onAddToTerminal}
+      />,
+    );
+
+    const paragraph = await waitFor(() => {
+      const el = document.querySelector(".markdownViewer p");
+      expect(el).toBeTruthy();
+      return el as HTMLElement;
+    });
+    const start = paragraph.getAttribute("data-source-line");
+    const end = paragraph.getAttribute("data-source-line-end");
+    expect(start).toBe("3");
+    expect(end).toBe("3");
+    const text = paragraph.firstChild!;
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, (text.textContent ?? "").length);
+    sel.addRange(range);
+    fireEvent.mouseUp(paragraph.closest(".markdownViewer")!);
+
+    const expected =
+      start === end ? `notes/a.md:${start}` : `notes/a.md:${start}-${end}`;
+    expect(await screen.findByText(`≈ ${expected}`)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await waitFor(() => {
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expected);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add to Terminal" }));
+    expect(onAddToTerminal).toHaveBeenCalledWith(expected);
+  });
 });

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -172,6 +172,10 @@ impl TerminalSessions {
                             continue;
                         }
                         if let Some(app) = &app {
+                            if let Some(surface) = app.try_state::<Arc<crate::terminal_surface::SurfaceHub>>()
+                            {
+                                surface.push(app, &reader_id, data.as_bytes());
+                            }
                             let _ = app.emit(
                                 "terminal://data",
                                 TerminalDataPayload {
