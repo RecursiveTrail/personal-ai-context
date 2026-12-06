@@ -542,7 +542,7 @@ async fn terminal_close(
 const MENU_OPEN_FOLDER: &str = "open-folder";
 /// Menu item id for File → Change Pack Folder….
 const MENU_CHANGE_PACK: &str = "change-pack-folder";
-/// Menu item id for File → Preferences….
+/// Menu item id for Paiku/Help → Preferences… (after Check for Updates…).
 const MENU_PREFERENCES: &str = "preferences";
 /// Menu item id for Paiku (app) → Check for Updates… (below About on macOS).
 const MENU_CHECK_UPDATES: &str = "check-updates";
@@ -646,7 +646,31 @@ fn insert_check_updates_in_app_menu(
     Ok(())
 }
 
-/// Default app menu: File (terminal/pack/prefs) + View (open pack); Check for Updates under Paiku/Help.
+/// Insert **Preferences…** immediately after **Check for Updates…** on Paiku/Help.
+fn insert_after_check_updates(
+    submenu: &tauri::menu::Submenu<tauri::Wry>,
+    prefs: &impl tauri::menu::IsMenuItem<tauri::Wry>,
+) -> tauri::Result<()> {
+    let items = submenu.items()?;
+    let updates_idx = items.iter().position(|item| match item {
+        MenuItemKind::MenuItem(mi) => {
+            mi.id().as_ref() == MENU_CHECK_UPDATES
+                || mi
+                    .text()
+                    .map(|t| t == "Check for Updates…")
+                    .unwrap_or(false)
+        }
+        _ => false,
+    });
+    match updates_idx {
+        Some(idx) => submenu.insert(prefs, idx + 1)?,
+        None => submenu.append(prefs)?,
+    }
+    Ok(())
+}
+
+/// Default app menu: File (terminal/pack) + View (open pack); Check for Updates and
+/// Preferences under Paiku (macOS) or Help (other).
 fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
     let open = MenuItemBuilder::with_id(MENU_OPEN_FOLDER, "Open Terminal Folder…")
@@ -669,7 +693,6 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             let title = sub.text()?;
             match title.as_str() {
                 "File" => {
-                    sub.prepend(&prefs)?;
                     sub.prepend(&change_pack)?;
                     sub.prepend(&open)?;
                     file_found = true;
@@ -680,6 +703,7 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                 }
                 "Help" if !cfg!(target_os = "macos") => {
                     sub.prepend(&check_updates)?;
+                    insert_after_check_updates(&sub, &prefs)?;
                     updates_placed = true;
                 }
                 // macOS app menu is named after the product ("Paiku").
@@ -687,6 +711,7 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                     && (name == "Paiku" || name.eq_ignore_ascii_case("paiku")) =>
                 {
                     insert_check_updates_in_app_menu(&sub, &check_updates)?;
+                    insert_after_check_updates(&sub, &prefs)?;
                     updates_placed = true;
                 }
                 _ => {}
@@ -697,7 +722,6 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         let file = SubmenuBuilder::new(app, "File")
             .item(&open)
             .item(&change_pack)
-            .item(&prefs)
             .build()?;
         menu.insert(&file, if cfg!(target_os = "macos") { 1 } else { 0 })?;
     }
@@ -708,13 +732,15 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     }
     if !updates_placed {
         if cfg!(target_os = "macos") {
-            // Fallback: prepend onto the first submenu (app menu).
+            // Fallback: insert updates + prefs onto the first submenu (app menu).
             if let Some(MenuItemKind::Submenu(sub)) = menu.items()?.into_iter().next() {
                 insert_check_updates_in_app_menu(&sub, &check_updates)?;
+                insert_after_check_updates(&sub, &prefs)?;
             }
         } else {
             let help = SubmenuBuilder::new(app, "Help")
                 .item(&check_updates)
+                .item(&prefs)
                 .build()?;
             menu.append(&help)?;
         }

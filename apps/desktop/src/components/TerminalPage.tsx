@@ -195,7 +195,7 @@ export function TerminalPage({
     }
   }, [addTab]);
 
-  // Prefs load once on mount so File → Preferences works before Terminal is visited.
+  // Prefs load once on mount so Preferences… (Paiku/Help menu) works before Terminal is visited.
   useEffect(() => {
     void getTerminalPrefs()
       .then((p) => {
