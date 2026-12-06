@@ -401,16 +401,20 @@ describe("TerminalPage", () => {
     });
   });
 
-  it("sets --term-* CSS vars on the terminal page from theme", async () => {
+  it("sets --term-* CSS vars on the terminal column only", async () => {
     render(<TerminalPage visible />);
     const page = await screen.findByRole("region", { name: "Terminal" });
+    const column = page.querySelector(".terminalMainColumn") as HTMLElement;
     await waitFor(() => {
-      expect(page.style.getPropertyValue("--term-bg")).toBe("#eff1f5");
+      expect(column.style.getPropertyValue("--term-bg")).toBe("#eff1f5");
     });
-    expect(page.style.getPropertyValue("--term-accent")).toBe("#dc8a78");
+    expect(column.style.getPropertyValue("--term-accent")).toBe("#dc8a78");
+    expect(page.style.getPropertyValue("--term-bg")).toBe("");
+    const header = page.querySelector(".terminalHeaderChrome") as HTMLElement;
+    expect(header.style.getPropertyValue("--term-bg")).toBe("");
   });
 
-  it("sets --term-* CSS vars on header chrome when portaled via headerSlot", async () => {
+  it("keeps terminal colors off the portaled header", async () => {
     const slot = document.createElement("div");
     document.body.appendChild(slot);
     try {
@@ -418,13 +422,46 @@ describe("TerminalPage", () => {
       await waitFor(() => {
         const chrome = slot.querySelector(".terminalHeaderChrome") as HTMLElement | null;
         expect(chrome).toBeTruthy();
-        expect(chrome!.style.getPropertyValue("--term-bg")).toBe("#eff1f5");
       });
       const chrome = slot.querySelector(".terminalHeaderChrome") as HTMLElement;
-      expect(chrome.style.getPropertyValue("--term-accent")).toBe("#dc8a78");
+      expect(chrome.style.getPropertyValue("--term-bg")).toBe("");
+      expect(chrome.style.getPropertyValue("--term-accent")).toBe("");
+      await waitFor(() => {
+        const column = document.querySelector(".terminalMainColumn") as HTMLElement;
+        expect(column.style.getPropertyValue("--term-bg")).toBe("#eff1f5");
+      });
       expect(document.querySelector(".terminalPage .terminalHeaderChrome")).toBeNull();
     } finally {
       slot.remove();
     }
+  });
+
+  it("applies the workbench preset without changing the terminal column", async () => {
+    render(<TerminalPage visible />);
+    const page = await screen.findByRole("region", { name: "Terminal" });
+    await waitFor(() => {
+      expect(document.documentElement.style.getPropertyValue("--canvas")).toBe("#fff8f5");
+    });
+    const column = page.querySelector(".terminalMainColumn") as HTMLElement;
+    expect(column.style.getPropertyValue("--term-bg")).toBe("#eff1f5");
+
+    act(() => handlers.get("terminal://open-preferences")!({ payload: null }));
+    const workbench = await screen.findByRole("region", { name: "Workbench theme" });
+    fireEvent.change(workbench.querySelector("select")!, { target: { value: "monokai" } });
+
+    await waitFor(() => {
+      expect(document.documentElement.style.getPropertyValue("--canvas")).toBe("#272822");
+      expect(document.documentElement.style.getPropertyValue("--ink")).toBe("#f8f8f2");
+      expect(document.documentElement.style.getPropertyValue("color-scheme")).toBe("dark");
+    });
+    expect(column.style.getPropertyValue("--term-bg")).toBe("#eff1f5");
+    expect(page.style.getPropertyValue("--term-bg")).toBe("");
+
+    const terminalColors = screen.getByRole("region", { name: "Terminal colors" });
+    fireEvent.change(terminalColors.querySelector("select")!, { target: { value: "dark-plus" } });
+    await waitFor(() => {
+      expect(column.style.getPropertyValue("--term-bg")).toBe("#1e1e1e");
+    });
+    expect(document.documentElement.style.getPropertyValue("--canvas")).toBe("#272822");
   });
 });

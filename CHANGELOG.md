@@ -4,8 +4,11 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-06
+
 ### Fixed
 
+- Workbench preset now themes the header, file explorer, and the rest of the app shell. The terminal preset applies only to the terminal pane.
 - Importing an older pack without `_meta/shelves.json` adds missing shelves and leaves existing shelf names, descriptions, and colors as they are.
 - An imported note whose path is already used gets a numeric suffix, and Mac archive junk is ignored.
 

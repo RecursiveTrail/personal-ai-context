@@ -70,7 +70,7 @@ button:disabled { cursor: default; opacity: 0.55; }
   max-width: 11rem;
   font-weight: 600;
   font-size: 0.9rem;
-  color: var(--term-fg, var(--ink));
+  color: var(--ink);
 }
 .deskNav { display: flex; align-items: center; gap: 18px; margin-left: auto; flex: none; }
 .deskNav a {
@@ -330,8 +330,8 @@ button:disabled { cursor: default; opacity: 0.55; }
   flex-direction: column;
   padding: 0 0 8px;
   gap: 0;
-  background: var(--term-bg);
-  color: var(--term-fg);
+  background: var(--canvas);
+  color: var(--ink);
 }
 .terminalTabs {
   display: flex;
@@ -353,10 +353,10 @@ button:disabled { cursor: default; opacity: 0.55; }
   background: transparent;
   position: relative;
 }
-.terminalTab:hover { background: var(--term-surface-elevated, var(--surface-container)); }
+.terminalTab:hover { background: var(--surface-container); }
 .terminalTab.isActive {
-  background: var(--term-surface, var(--surface));
-  box-shadow: 0 -1px 0 var(--term-surface, var(--surface)), 0 1px 0 var(--term-surface, var(--surface));
+  background: var(--surface);
+  box-shadow: 0 -1px 0 var(--surface), 0 1px 0 var(--surface);
 }
 .terminalTab.isActive::after {
   content: "";
@@ -365,10 +365,10 @@ button:disabled { cursor: default; opacity: 0.55; }
   right: 0;
   bottom: -1px;
   height: 1px;
-  background: var(--term-surface, var(--surface));
+  background: var(--surface);
 }
-.terminalTab button { border: 0; background: transparent; padding: 8px 6px 8px 12px; color: var(--term-muted, var(--ink-muted)); }
-.terminalTab.isActive button { color: var(--term-fg, var(--ink)); }
+.terminalTab button { border: 0; background: transparent; padding: 8px 6px 8px 12px; color: var(--ink-muted); }
+.terminalTab.isActive button { color: var(--ink); }
 .terminalTabSelect {
   white-space: nowrap;
   overflow: hidden;
@@ -379,7 +379,7 @@ button:disabled { cursor: default; opacity: 0.55; }
 .terminalTabClose {
   padding: 4px 8px 4px 4px !important;
   border-radius: 4px;
-  color: var(--term-muted, var(--outline));
+  color: var(--outline);
   opacity: 0;
   font-size: 0.95rem;
   line-height: 1;
@@ -388,8 +388,8 @@ button:disabled { cursor: default; opacity: 0.55; }
 .terminalTab.isActive .terminalTabClose { opacity: 0.7; }
 .terminalTabClose:hover {
   opacity: 1 !important;
-  color: var(--term-danger, var(--danger));
-  background: var(--term-surface-elevated, var(--surface-low));
+  color: var(--danger);
+  background: var(--surface-low);
 }
 .terminalTabNew {
   flex: none;
@@ -401,12 +401,12 @@ button:disabled { cursor: default; opacity: 0.55; }
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--term-muted, var(--outline));
+  color: var(--outline);
   font-size: 1.1rem;
   line-height: 1;
 }
-.terminalTabNew:hover { background: var(--term-surface-elevated, var(--surface-container)); color: var(--term-fg, var(--ink)); }
-.terminalCwd { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--term-muted, var(--outline)); }
+.terminalTabNew:hover { background: var(--surface-container); color: var(--ink); }
+.terminalCwd { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--outline); }
 .terminalStripBtn { border: 1px solid var(--outline-variant, var(--outline)); background: transparent; border-radius: 6px; padding: 2px 10px; font-size: inherit; }
 .terminalThemePanel { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: flex-end; }
 .preferencesModal { width: min(40rem, calc(100% - 32px)); max-height: min(90vh, 40rem); overflow: auto; }
@@ -417,9 +417,9 @@ button:disabled { cursor: default; opacity: 0.55; }
 .themeField input[type="text"] { min-width: 14rem; }
 .themeField input[type="number"] { width: 5rem; }
 .themeField input[type="color"] { width: 3rem; height: 1.8rem; padding: 0; }
-.terminalStatus { flex: none; min-height: 0; margin: 0; padding: 0 16px; font-size: 0.85rem; color: var(--term-muted); }
+.terminalStatus { flex: none; min-height: 0; margin: 0; padding: 0 16px; font-size: 0.85rem; color: var(--ink-muted); }
 .terminalStatus:empty { display: none; }
-.terminalStatus.error { color: var(--term-danger); min-height: 1.4em; }
+.terminalStatus.error { color: var(--danger); min-height: 1.4em; }
 .terminalBody { flex: 1; min-height: 0; display: flex; }
 .terminalPanes {
   position: relative;
@@ -591,17 +591,17 @@ button:disabled { cursor: default; opacity: 0.55; }
   left: 2px;
   width: 2px;
   border-radius: 1px;
-  background: var(--term-border);
+  background: var(--outline-variant);
 }
 .paneSplitter:hover::after,
 .paneSplitter:focus-visible::after {
-  background: var(--term-muted);
+  background: var(--outline);
 }
 .paneSplitter:focus-visible {
   outline: none;
 }
 
-/* Soft light explorer + file preview (theme via .terminalPage --term-* vars) */
+/* File explorer follows workbench tokens. File preview follows --editor-*. */
 .terminalPage .fileTreeSidebar {
   flex: none;
   width: 100%;
@@ -609,10 +609,10 @@ button:disabled { cursor: default; opacity: 0.55; }
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--term-border);
+  border: 1px solid var(--outline-variant);
   border-radius: 8px;
-  background: var(--term-surface);
-  color: var(--term-fg);
+  background: var(--surface);
+  color: var(--ink);
   overflow: hidden;
 }
 .terminalPage .fileTreeSidebar.isCollapsed { width: 100%; }
@@ -623,10 +623,10 @@ button:disabled { cursor: default; opacity: 0.55; }
   justify-content: space-between;
   gap: 6px;
   padding: 8px 10px;
-  border-bottom: 1px solid var(--term-border);
+  border-bottom: 1px solid var(--line);
   font-size: 0.72rem;
   font-weight: 700;
-  color: var(--term-muted);
+  color: var(--ink-muted);
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
@@ -634,11 +634,11 @@ button:disabled { cursor: default; opacity: 0.55; }
   border: 0;
   background: transparent;
   padding: 2px 6px;
-  color: var(--term-muted);
+  color: var(--ink-muted);
 }
-.terminalPage .fileTreeHeader button:hover { background: var(--term-surface-elevated); }
+.terminalPage .fileTreeHeader button:hover { background: var(--surface-container); }
 .terminalPage .fileTreeBody { flex: 1; min-height: 0; overflow: auto; padding: 4px 0; }
-.terminalPage .fileTreeEmpty { margin: 8px 12px; font-size: 0.82rem; color: var(--term-muted); }
+.terminalPage .fileTreeEmpty { margin: 8px 12px; font-size: 0.82rem; color: var(--ink-muted); }
 .terminalPage .fileTreeList { list-style: none; margin: 0; padding: 0; }
 .terminalPage .fileTreeList ul { list-style: none; margin: 0; padding-left: 12px; }
 .terminalPage .fileTreeRow {
@@ -649,24 +649,24 @@ button:disabled { cursor: default; opacity: 0.55; }
   border-radius: 0;
   padding: 3px 10px;
   font-size: 0.82rem;
-  color: var(--term-fg);
+  color: var(--ink);
   display: flex;
   align-items: center;
   gap: 4px;
 }
-.terminalPage .fileTreeRow:hover { background: var(--term-surface-elevated); }
-.terminalPage .fileTreeRow.isSelected { background: var(--term-surface-elevated); font-weight: 600; }
-.terminalPage .fileTreeChevron { width: 1rem; color: var(--term-muted); flex: none; }
+.terminalPage .fileTreeRow:hover { background: var(--surface-container); }
+.terminalPage .fileTreeRow.isSelected { background: var(--surface-container); font-weight: 600; }
+.terminalPage .fileTreeChevron { width: 1rem; color: var(--ink-muted); flex: none; }
 
 .fileTreeMenu {
   position: fixed;
   z-index: 40;
   min-width: 180px;
   padding: 4px 0;
-  border: 1px solid var(--term-border, #ccd0da);
+  border: 1px solid var(--outline-variant);
   border-radius: 6px;
-  background: var(--term-surface, #eff1f5);
-  color: var(--term-fg, #4c4f69);
+  background: var(--surface);
+  color: var(--ink);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
 }
 .fileTreeMenu button {
@@ -681,7 +681,7 @@ button:disabled { cursor: default; opacity: 0.55; }
   cursor: pointer;
 }
 .fileTreeMenu button:hover {
-  background: var(--term-surface-elevated, #e6e9ef);
+  background: var(--surface-container);
 }
 
 .terminalPage .filePreviewPane {
@@ -691,18 +691,18 @@ button:disabled { cursor: default; opacity: 0.55; }
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--editor-border, var(--term-border));
+  border: 1px solid var(--editor-border, var(--outline-variant));
   border-radius: 8px;
-  background: var(--editor-bg, var(--term-surface));
-  color: var(--editor-fg, var(--term-fg));
+  background: var(--editor-bg, var(--surface));
+  color: var(--editor-fg, var(--ink));
   overflow: hidden;
 }
 .terminalPage .filePreviewTabBar {
   flex: none;
   display: flex;
   align-items: stretch;
-  background: var(--editor-tab-bar, var(--term-surface-elevated));
-  border-bottom: 1px solid var(--editor-border, var(--term-border));
+  background: var(--editor-tab-bar, var(--surface-container));
+  border-bottom: 1px solid var(--editor-border, var(--line));
   min-height: 35px;
 }
 .terminalPage .filePreviewTab {
@@ -711,15 +711,15 @@ button:disabled { cursor: default; opacity: 0.55; }
   gap: 8px;
   max-width: 16rem;
   padding: 0 10px 0 14px;
-  border-right: 1px solid var(--editor-border, var(--term-border));
-  background: var(--editor-tab-bar, var(--term-surface-elevated));
-  color: var(--editor-muted, var(--term-muted));
+  border-right: 1px solid var(--editor-border, var(--line));
+  background: var(--editor-tab-bar, var(--surface-container));
+  color: var(--editor-muted, var(--ink-muted));
   font-size: 0.82rem;
 }
 .terminalPage .filePreviewTab.isActive {
-  background: var(--editor-bg, var(--term-surface));
-  color: var(--editor-fg, var(--term-fg));
-  border-top: 2px solid var(--primary, var(--term-accent));
+  background: var(--editor-bg, var(--surface));
+  color: var(--editor-fg, var(--ink));
+  border-top: 2px solid var(--primary);
   margin-top: -1px;
 }
 .terminalPage .filePreviewTabName {
@@ -738,15 +738,15 @@ button:disabled { cursor: default; opacity: 0.55; }
   line-height: 1;
   opacity: 0.7;
 }
-.terminalPage .filePreviewTabClose:hover { background: var(--editor-tab-bar, var(--term-surface-elevated)); opacity: 1; }
+.terminalPage .filePreviewTabClose:hover { background: var(--editor-tab-bar, var(--surface-container)); opacity: 1; }
 .terminalPage .filePreviewBreadcrumb {
   flex: none;
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 4px 12px;
-  border-bottom: 1px solid var(--editor-border, var(--term-border));
-  background: var(--editor-bg, var(--term-surface));
+  border-bottom: 1px solid var(--editor-border, var(--line));
+  background: var(--editor-bg, var(--surface));
   font-size: 0.78rem;
 }
 .terminalPage .filePreviewPath {
@@ -755,11 +755,11 @@ button:disabled { cursor: default; opacity: 0.55; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--editor-muted, var(--term-muted));
+  color: var(--editor-muted, var(--ink-muted));
 }
 .terminalPage .filePreviewLang {
   flex: none;
-  color: var(--editor-muted, var(--term-muted));
+  color: var(--editor-muted, var(--ink-muted));
   text-transform: uppercase;
   letter-spacing: 0.04em;
   font-size: 0.7rem;
@@ -775,12 +775,12 @@ button:disabled { cursor: default; opacity: 0.55; }
   flex: 1;
   min-height: 0;
   overflow: auto;
-  background: var(--editor-bg, var(--term-surface));
+  background: var(--editor-bg, var(--surface));
 }
 .terminalPage .filePreviewBody.isMarkdown { padding: 16px 20px 24px; }
 .terminalPage .filePreviewBody.isCode { padding: 0; }
-.terminalPage .filePreviewStatus { margin: 16px; color: var(--editor-muted, var(--term-muted)); font-size: 0.85rem; }
-.terminalPage .filePreviewStatus.isError { color: var(--term-danger); }
+.terminalPage .filePreviewStatus { margin: 16px; color: var(--editor-muted, var(--ink-muted)); font-size: 0.85rem; }
+.terminalPage .filePreviewStatus.isError { color: var(--danger); }
 
 .terminalPage .fileCodeView {
   margin: 0;
@@ -788,26 +788,26 @@ button:disabled { cursor: default; opacity: 0.55; }
   font-family: "SF Mono", Menlo, Monaco, Consolas, "Courier New", monospace;
   font-size: 13px;
   line-height: 1.45;
-  color: var(--editor-fg, var(--term-fg));
+  color: var(--editor-fg, var(--ink));
   tab-size: 2;
 }
 .terminalPage .fileCodeView code { font: inherit; }
 .terminalPage .fileCodeView ::selection {
-  background: var(--editor-selection, var(--term-selection));
-  color: var(--editor-fg, var(--term-fg));
+  background: var(--editor-selection, var(--surface-container));
+  color: var(--editor-fg, var(--ink));
 }
 .terminalPage .fileCodeLine {
   display: flex;
   min-height: 1.45em;
 }
-.terminalPage .fileCodeLine:hover { background: var(--editor-tab-bar, var(--term-surface-elevated)); }
+.terminalPage .fileCodeLine:hover { background: var(--editor-tab-bar, var(--surface-low)); }
 .terminalPage .fileCodeGutter {
   flex: none;
   text-align: right;
   padding: 0 12px 0 16px;
-  color: var(--editor-gutter, var(--editor-muted, var(--term-muted)));
+  color: var(--editor-gutter, var(--editor-muted, var(--ink-muted)));
   user-select: none;
-  border-right: 1px solid var(--editor-border, var(--term-border));
+  border-right: 1px solid var(--editor-border, var(--line));
 }
 .terminalPage .fileCodeText {
   flex: 1;
@@ -823,23 +823,23 @@ button:disabled { cursor: default; opacity: 0.55; }
   display: flex;
   gap: 6px;
   padding: 4px;
-  border: 1px solid var(--editor-border, var(--term-border));
+  border: 1px solid var(--editor-border, var(--outline-variant));
   border-radius: 6px;
-  background: var(--term-surface-elevated, var(--editor-bg, var(--term-surface)));
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--editor-fg, var(--term-fg)) 12%, transparent);
+  background: var(--editor-tab-bar, var(--surface-container));
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--editor-fg, var(--ink)) 12%, transparent);
 }
 .terminalPage .selectionToolbar button {
   border: 0;
   border-radius: 4px;
   padding: 4px 10px;
   font-size: 0.78rem;
-  background: var(--editor-bg, var(--term-surface));
-  color: var(--editor-fg, var(--term-fg));
+  background: var(--editor-bg, var(--surface));
+  color: var(--editor-fg, var(--ink));
   cursor: pointer;
 }
 .terminalPage .selectionToolbar button:hover:not(:disabled) {
-  background: var(--primary, var(--term-accent));
-  color: var(--term-bg);
+  background: var(--primary);
+  color: var(--on-primary);
 }
 .terminalPage .selectionToolbar button:disabled {
   opacity: 0.45;

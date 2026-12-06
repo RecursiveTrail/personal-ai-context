@@ -166,7 +166,7 @@ export function TerminalPage({
   const changeWorkbenchTheme = (id: string) => patchPrefs({ workbenchThemeId: id });
   const changeEditorTheme = (id: string) => patchPrefs({ editorThemeId: id });
 
-  // Apply workbench tokens to the whole app shell.
+  // Workbench tokens paint the shell, header, and file explorer — not the xterm pane.
   useEffect(() => {
     if (!prefs) return;
     const id = prefs.workbenchThemeId ?? DEFAULT_THEME_PRESET_ID;
@@ -176,6 +176,9 @@ export function TerminalPage({
     for (const [key, value] of Object.entries(vars)) {
       root.style.setProperty(key, value);
     }
+    return () => {
+      for (const key of Object.keys(vars)) root.style.removeProperty(key);
+    };
   }, [prefs]);
 
   useEffect(
@@ -369,7 +372,7 @@ export function TerminalPage({
   })();
 
   const headerChrome = (
-    <div className="terminalHeaderChrome" style={termChromeStyle}>
+    <div className="terminalHeaderChrome">
       <span
         className="terminalCwd"
         data-testid="terminal-cwd"
@@ -422,11 +425,7 @@ export function TerminalPage({
   return (
     <>
       {headerPortal}
-      <section
-        className="terminalPage"
-        aria-label="Terminal"
-        style={termChromeStyle}
-      >
+      <section className="terminalPage" aria-label="Terminal">
         {!useAppHeader ? headerChrome : null}
         <p
           className={status?.kind === "error" ? "terminalStatus error" : "terminalStatus"}
@@ -492,7 +491,13 @@ export function TerminalPage({
           ) : null}
           <div
             className="terminalMainColumn"
-            style={{ flex: 1, minWidth: MIN_TERMINAL }}
+            style={
+              {
+                flex: 1,
+                minWidth: MIN_TERMINAL,
+                ...termChromeStyle,
+              } as CSSProperties
+            }
           >
             {activeId ? (
               <div className="terminalBody">
