@@ -8,6 +8,7 @@ pub mod store;
 pub mod sync;
 pub mod terminal;
 pub mod terminal_prefs;
+pub mod updater;
 pub mod watch;
 pub mod workspace_fs;
 
@@ -567,7 +568,8 @@ pub fn run() {
             terminal_resize,
             terminal_close,
             list_workspace_dir,
-            read_workspace_file
+            read_workspace_file,
+            updater::check_for_updates
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
