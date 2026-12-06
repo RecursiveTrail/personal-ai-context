@@ -4,8 +4,13 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+### Added
+
+- File tree: Copy Path, Copy Absolute Path, Reveal in Finder / File Explorer / Open Containing Folder.
+
 ### Fixed
 
+- Terminal: visible block cursor; Cmd/Ctrl+C/V copy/paste with selection-aware interrupt.
 - Importing an older pack without `_meta/shelves.json` adds missing shelves and leaves existing shelf names, descriptions, and colors as they are.
 - An imported note whose path is already used gets a numeric suffix, and Mac archive junk is ignored.
 
