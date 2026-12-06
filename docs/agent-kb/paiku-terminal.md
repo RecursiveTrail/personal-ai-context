@@ -8,8 +8,8 @@ Read this before changing `#/terminal`, `terminal_surface*`, Ghostty/NSView over
 |-------|------|
 | React (`TerminalPage`) | Tabs, workspace tree/preview, themes, prefs, measuring the pane, calling `terminal_surface_set_bounds` |
 | `SurfaceHub` | macOS overlay lifecycle; returns `true` when native owns painting |
-| GhosttyKit path (`cfg(ghostty_kit)`) | Metal grid + **Ghostty-owned shell** per tab; keys/mouse/scroll; `inject_text` for paste / `terminal_write` |
-| NSView path (`TermView`, no GhosttyKit) | Paints Paiku `portable-pty` bytes; keys go to that PTY |
+| GhosttyKit path (`cfg(ghostty_kit)`, **opt-in**) | Metal grid + Ghostty-owned shell; only when built with `PAIKU_GHOSTTY=1` + vendored xcframework. Not default — 0.3.0–0.3.1 embeds swallowed keys / failed to paint. |
+| NSView path (`TermView`, **default**) | Paints Paiku `portable-pty` bytes; keys go to that PTY |
 | `@xterm` | **Lazy fallback only** when `apply_bounds` returns false (non-macOS or native miss) |
 
 GhosttyKit is linked only when `apps/desktop/src-tauri/vendor/GhosttyKit.xcframework` exists (gitignored). Build it per [`apps/desktop/src-tauri/vendor/README-ghostty.md`](../../apps/desktop/src-tauri/vendor/README-ghostty.md) (Ghostty `v1.3.1`, Zig `0.15.2`, **ReleaseFast**, full Xcode + Metal toolchain). Without it, macOS falls back to `TermView`.

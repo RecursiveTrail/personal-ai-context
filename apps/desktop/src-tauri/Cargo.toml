@@ -1,6 +1,6 @@
 [package]
 name = "personal-os-desktop"
-version = "0.3.1"
+version = "0.3.2"
 description = "Paiku: The local consciousness layer and MCP runtime for personal AI agents."
 authors = ["Paiku"]
 edition = "2021"

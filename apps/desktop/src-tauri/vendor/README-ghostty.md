@@ -1,6 +1,7 @@
 # GhosttyKit vendor (Paiku macOS terminal)
 
-Paiku embeds **GhosttyKit** (full libghostty + Metal) as the macOS terminal grid.
+Paiku can embed **GhosttyKit** (full libghostty + Metal) as an **opt-in** macOS terminal grid.
+**Default builds use `TermView` (Paiku PTY)** — set `PAIKU_GHOSTTY=1` when running `cargo` / `tauri build` to link GhosttyKit.
 See [`docs/superpowers/specs/2026-12-06-paiku-libghostty-terminal-design.md`](../../../../docs/superpowers/specs/2026-12-06-paiku-libghostty-terminal-design.md).
 
 ## Pins

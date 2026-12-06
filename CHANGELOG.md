@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-06
+
+### Fixed
+
+- Restore the working macOS `TermView` terminal by default. GhosttyKit embed (0.3.0–0.3.1) claimed the pane but swallowed keyboard input / failed to paint for many sessions; it is now opt-in via `PAIKU_GHOSTTY=1` until the embed is reliable.
+
 ## [0.3.1] - 2026-12-06
 
 ### Fixed
