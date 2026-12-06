@@ -37,7 +37,7 @@ That downloads the latest matching DMG, installs **`/Applications/Paiku.app`**, 
 Optional:
 
 ```sh
-PAIKU_VERSION=0.2.0 curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.sh | bash
+PAIKU_VERSION=0.2.1 curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.sh | bash
 ```
 
 If you already copied the app from a DMG:

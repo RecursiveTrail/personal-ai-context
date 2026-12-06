@@ -26,7 +26,9 @@ Release DMGs are ad-hoc signed (not Apple-notarized). Finder installs often show
 curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.sh | bash
 ```
 
-Pin a version with `PAIKU_VERSION=0.2.0` (optional). Requires `curl`, `hdiutil`, `ditto`, and `python3` (stock on macOS).
+Pin a version with `PAIKU_VERSION=0.2.1` (optional). Requires `curl`, `hdiutil`, `ditto`, and `python3` (stock on macOS).
+
+If you still have **Chit** installed, do not use its in-app updater for the Paiku rename — run the CLI installer above (it removes `/Applications/Chit.app`).
 
 If the app is already under `/Applications`:
 

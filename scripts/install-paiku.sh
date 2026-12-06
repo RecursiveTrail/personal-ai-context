@@ -6,7 +6,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.sh | bash
 #
 # Optional:
-#   PAIKU_VERSION=0.2.0  # install a specific release tag (with or without leading v)
+#   PAIKU_VERSION=0.2.1  # install a specific release tag (with or without leading v)
 #   PAIKU_REPO=owner/repo
 #   PAIKU_APP_DIR=...    # default /Applications
 
@@ -136,9 +136,10 @@ else:
 '
 )"
 
-app_src="$(find "$mountpoint" -maxdepth 2 \( -name 'Paiku.app' -o -name 'Paiku.app' \) -type d | head -n 1 || true)"
+# -P: never follow the DMG's Applications → /Applications symlink.
+app_src="$(find -P "$mountpoint" -maxdepth 2 -name 'Paiku.app' -type d -print -quit || true)"
 if [[ -z "$app_src" ]]; then
-  echo "error: Paiku.app (or legacy Paiku.app) not found inside the DMG" >&2
+  echo "error: Paiku.app not found inside the DMG" >&2
   exit 1
 fi
 
@@ -146,6 +147,12 @@ mkdir -p "$APP_DIR"
 rm -rf "$DEST"
 ditto "$app_src" "$DEST"
 xattr -cr "$DEST"
+
+# Drop the pre-rename app so Dock / updater don't keep launching Chit.
+if [[ -d "${APP_DIR}/Chit.app" ]]; then
+  rm -rf "${APP_DIR}/Chit.app"
+  echo "Removed legacy ${APP_DIR}/Chit.app"
+fi
 
 hdiutil detach "$mountpoint" >/dev/null
 mountpoint=""

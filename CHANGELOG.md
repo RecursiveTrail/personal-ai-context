@@ -9,6 +9,13 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 - Importing an older pack without `_meta/shelves.json` adds missing shelves and leaves existing shelf names, descriptions, and colors as they are.
 - An imported note whose path is already used gets a numeric suffix, and Mac archive junk is ignored.
 
+## [0.2.1] - 2026-12-06
+
+### Fixed
+
+- macOS update helper no longer follows the DMG `Applications → /Applications` symlink when locating `Paiku.app` (that path made Chit 0.1.9’s in-app update to Paiku fail with `ditto: … identical`).
+- `install-paiku.sh` uses the same non-following lookup and removes a leftover `/Applications/Chit.app`.
+
 ## [0.2.0] - 2026-12-06
 
 ### Changed

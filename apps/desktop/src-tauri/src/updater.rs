@@ -604,25 +604,30 @@ MOUNT="$(mktemp -d "${TMPDIR:-/tmp}/paiku-dmg-mount.XXXXXX")"
 
 hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT" "$DMG"
 
-SOURCE=""
-if [ -d "$MOUNT/Paiku.app" ]; then
-  SOURCE="$MOUNT/Paiku.app"
-else
-  for candidate in "$MOUNT"/*/Paiku.app; do
-    if [ -d "$candidate" ]; then
-      SOURCE="$candidate"
-      break
-    fi
-  done
-fi
+# Do not glob `$MOUNT/*/…` — Tauri DMGs ship `Applications -> /Applications`,
+# which would resolve to the already-installed app and make ditto a no-op.
+SOURCE="$(find -P "$MOUNT" -maxdepth 2 -name 'Paiku.app' -type d -print -quit 2>/dev/null || true)"
 if [ -z "$SOURCE" ]; then
   echo "Paiku.app not found under DMG mount $MOUNT" >&2
+  ls -la "$MOUNT" >&2 || true
   exit 1
 fi
 
-ditto "$SOURCE" "$APP"
-xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
-open -n "$APP"
+# Rename-aware destination: Chit.app installs become Paiku.app beside it.
+DEST="$APP"
+case "$(basename "$APP")" in
+  Chit.app)
+    DEST="$(dirname "$APP")/Paiku.app"
+    ;;
+esac
+
+rm -rf "$DEST"
+ditto "$SOURCE" "$DEST"
+xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
+if [ "$DEST" != "$APP" ] && [ -d "$APP" ]; then
+  rm -rf "$APP"
+fi
+open -n "$DEST"
 FINISHED_OK=1
 "#
 }
@@ -1120,6 +1125,22 @@ mod tests {
         let open_at = script.find("\nopen -n ").expect("open -n command");
         assert!(wait_at < ditto_at, "wait must precede ditto");
         assert!(ditto_at < open_at, "ditto must precede open");
+    }
+
+    #[test]
+    fn deferred_install_script_does_not_follow_dmg_applications_symlink() {
+        // Tauri DMGs include `Applications -> /Applications`. A glob like
+        // `$MOUNT/*/Paiku.app` resolves to the *installed* app and ditto fails
+        // with "identical (not copied)" — the Chit→Paiku 0.2.0 upgrade bug.
+        let script = deferred_install_script();
+        assert!(
+            !script.contains("\"$MOUNT\"/*/"),
+            "must not glob through DMG Applications symlink: {script}"
+        );
+        assert!(
+            script.contains("find -P"),
+            "must locate .app without following symlinks: {script}"
+        );
     }
 
     #[test]
