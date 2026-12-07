@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
+### Added
+
+- Greenfield **Paiku native** macOS app (`apps/paiku-native`) — Rust + AppKit, no Tauri/WKWebView; Ghostty terminal (wakeup/tick + render), Shelves/Skills/MCP with resize layout, Capture `:8787`, cmux-style session restore (Claude/Codex/Cursor CLI), deferred Install & Restart. Host library: `apps/paiku-host`. Product gate skill: `.cursor/skills/paiku-pm/`. Dev: `npm run dev:paiku-native` / `npm run build:paiku-native` (emits `dist/Paiku.app` + `Paiku_native_*.dmg`). `install-paiku.sh` prefers native DMG assets when present.
+
 ## [0.3.14] - 2026-12-07
 
 ### Fixed

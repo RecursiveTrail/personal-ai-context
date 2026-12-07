@@ -8,6 +8,9 @@
   "scripts": {
     "test": "npm run test --workspaces --if-present",
     "build": "npm run build -w @personal-os/pack-core && npm run bundle-plugin -w @personal-os/context-mcp && npm run build -w @personal-os/context-mcp && npm run build -w @personal-os/capture",
-    "build:desktop": "npm run tauri:build -w @personal-os/desktop"
+    "build:desktop": "npm run tauri:build -w @personal-os/desktop",
+    "dev:paiku-native": "bash scripts/run-paiku-native.sh",
+    "build:paiku-native": "bash scripts/bundle-paiku-native.sh",
+    "test:paiku-host": "cargo test --manifest-path apps/paiku-host/Cargo.toml"
   }
 }

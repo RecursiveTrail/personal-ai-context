@@ -1,0 +1,204 @@
+//! App session snapshot + agent hook session IDs (cmux-inspired restore).
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTab {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Agent kind when this tab was running an agent (`claude` | `codex` | `cursor`).
+    #[serde(default)]
+    pub agent_kind: Option<String>,
+    /// Native agent session id for resume.
+    #[serde(default)]
+    pub agent_session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSession {
+    #[serde(default)]
+    pub workspace_cwd: Option<String>,
+    #[serde(default)]
+    pub focused_tab_id: Option<String>,
+    #[serde(default)]
+    pub tabs: Vec<SessionTab>,
+    #[serde(default)]
+    pub route: String,
+    #[serde(default = "default_auto_resume")]
+    pub auto_resume_agent_sessions: bool,
+}
+
+fn default_auto_resume() -> bool {
+    true
+}
+
+fn home_dir() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .ok_or("cannot resolve home directory")?;
+    Ok(PathBuf::from(home))
+}
+
+pub fn paiku_dir() -> Result<PathBuf, String> {
+    Ok(home_dir()?.join(".paiku"))
+}
+
+pub fn session_path() -> Result<PathBuf, String> {
+    Ok(paiku_dir()?.join("session.json"))
+}
+
+pub fn previous_session_path() -> Result<PathBuf, String> {
+    Ok(paiku_dir()?.join("previous-session.json"))
+}
+
+pub fn hook_sessions_path(agent: &str) -> Result<PathBuf, String> {
+    Ok(paiku_dir()?.join(format!("{agent}-hook-sessions.json")))
+}
+
+pub fn load_session_from(path: &Path) -> Option<AppSession> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+}
+
+pub fn save_session_to(path: &Path, session: &AppSession) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    // Keep previous for manual ⌘⇧O restore.
+    if path.is_file() {
+        if let Ok(prev) = previous_session_path() {
+            let _ = fs::copy(path, prev);
+        }
+    }
+    let json = serde_json::to_string_pretty(session).map_err(|e| e.to_string())?;
+    fs::write(path, json).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+pub fn load_session() -> Option<AppSession> {
+    session_path().ok().and_then(|p| load_session_from(&p))
+}
+
+pub fn save_session(session: &AppSession) -> Result<(), String> {
+    save_session_to(&session_path()?, session)
+}
+
+pub fn load_previous_session() -> Option<AppSession> {
+    previous_session_path()
+        .ok()
+        .and_then(|p| load_session_from(&p))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HookSessionEntry {
+    pub agent_session_id: String,
+    #[serde(default)]
+    pub tab_id: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub lifecycle: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HookSessionFile {
+    #[serde(default)]
+    pub entries: Vec<HookSessionEntry>,
+}
+
+pub fn load_hook_sessions(agent: &str) -> HookSessionFile {
+    hook_sessions_path(agent)
+        .ok()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_hook_sessions(agent: &str, file: &HookSessionFile) -> Result<(), String> {
+    let path = hook_sessions_path(agent)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let json = serde_json::to_string_pretty(file).map_err(|e| e.to_string())?;
+    fs::write(&path, json).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+pub fn upsert_hook_session(agent: &str, entry: HookSessionEntry) -> Result<(), String> {
+    let mut file = load_hook_sessions(agent);
+    if let Some(existing) = file
+        .entries
+        .iter_mut()
+        .find(|e| e.tab_id == entry.tab_id && entry.tab_id.is_some())
+    {
+        *existing = entry;
+    } else {
+        file.entries.push(entry);
+    }
+    save_hook_sessions(agent, &file)
+}
+
+/// Build the shell one-liner that resumes an agent (cmux-style).
+pub fn resume_command(agent_kind: &str, session_id: &str) -> Option<String> {
+    let id = session_id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    match agent_kind {
+        "claude" => Some(format!("claude --resume {id}")),
+        "codex" => Some(format!("codex resume {id}")),
+        "cursor" | "cursor-agent" => Some(format!("cursor-agent --resume {id}")),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn session_round_trip() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let session = AppSession {
+            workspace_cwd: Some("/tmp/ws".into()),
+            focused_tab_id: Some("t1".into()),
+            tabs: vec![SessionTab {
+                id: "t1".into(),
+                title: "Terminal 1".into(),
+                cwd: Some("/tmp/ws".into()),
+                agent_kind: Some("claude".into()),
+                agent_session_id: Some("abc-123".into()),
+            }],
+            route: "terminal".into(),
+            auto_resume_agent_sessions: true,
+        };
+        save_session_to(&path, &session).unwrap();
+        assert_eq!(load_session_from(&path).unwrap(), session);
+    }
+
+    #[test]
+    fn resume_commands() {
+        assert_eq!(
+            resume_command("claude", "c1841bb3").as_deref(),
+            Some("claude --resume c1841bb3")
+        );
+        assert_eq!(
+            resume_command("codex", "x").as_deref(),
+            Some("codex resume x")
+        );
+        assert_eq!(
+            resume_command("cursor", "y").as_deref(),
+            Some("cursor-agent --resume y")
+        );
+        assert!(resume_command("vim", "z").is_none());
+    }
+}

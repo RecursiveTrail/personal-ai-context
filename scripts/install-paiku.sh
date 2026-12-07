@@ -10,6 +10,10 @@
 #   PAIKU_REPO=owner/repo
 #   PAIKU_APP_DIR=...    # default /Applications
 
+# Prefers native rewrite DMGs (`Paiku_native_*.dmg`) when present on the release;
+# otherwise falls back to the legacy Tauri DMG asset names.
+# Local builds: scripts/bundle-paiku-native.sh / npm run build:paiku-native
+#
 set -euo pipefail
 
 REPO="${PAIKU_REPO:-RecursiveTrail/personal-ai-context}"
@@ -96,11 +100,15 @@ for a in assets:
     if not name.lower().endswith(".dmg") or not url:
         continue
     lower = name.lower()
-    # Prefer Paiku_*.dmg; still accept legacy Paiku_*.dmg assets.
-    if want in lower:
+    # Prefer native rewrite DMGs, then arch-matched, then universal.
+    if "native" in lower and want in lower:
         candidates.append((0, name, url, tag))
-    elif "universal" in lower:
+    elif "native" in lower and "universal" in lower:
         candidates.append((1, name, url, tag))
+    elif want in lower:
+        candidates.append((2, name, url, tag))
+    elif "universal" in lower:
+        candidates.append((3, name, url, tag))
 candidates.sort(key=lambda t: t[0])
 if not candidates:
     print("MISSING", file=sys.stderr)
