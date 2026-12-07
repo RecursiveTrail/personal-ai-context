@@ -1010,6 +1010,15 @@ fn host_is_topmost_subview(content: &objc2_app_kit::NSView, host: &GhosttyHostVi
 
 /// Reparent Ghostty host above siblings only when it is not already topmost.
 /// Returns true when a reparent happened.
+/// Parent Ghostty under a dedicated workbench pane (no WKWebView sibling fight).
+fn attach_to_parent(parent: &objc2_app_kit::NSView, host: &GhosttyHostView) {
+    let as_view = host.ns();
+    if let Some(layer) = as_view.layer() {
+        layer.setZPosition(0.0);
+    }
+    parent.addSubview(as_view);
+}
+
 fn attach_above_webview(content: &objc2_app_kit::NSView, host: &GhosttyHostView) -> bool {
     let as_view = host.ns();
     if host_is_topmost_subview(content, host) {
@@ -1471,6 +1480,178 @@ impl GhosttyOverlay {
         Ok(())
     }
 
+    /// Fill `parent` with a Ghostty host (native Terminal workbench path).
+    /// Parent should be flipped; frame is `parent.bounds()`.
+    pub fn apply_fill_parent(
+        &self,
+        parent: &objc2_app_kit::NSView,
+        bounds: &SurfaceBounds,
+    ) -> Result<(), String> {
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return Err("Ghostty surface requires main thread".into());
+        };
+        let app = ensure_ghostty_app()?;
+        let show = bounds.visible && bounds.width > 1.0 && bounds.height > 1.0;
+        let session = bounds.session_id.clone();
+        if !show || session.is_empty() {
+            set_active_key_host(None);
+            self.hide_all();
+            *self.last.lock() = Some(AppliedFrame {
+                session,
+                visible: false,
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+                w_px: 0,
+                h_px: 0,
+                scale_milli: 0,
+                bg: String::new(),
+            });
+            return Ok(());
+        }
+
+        let frame = parent.bounds();
+        let scale = parent
+            .window()
+            .map(|w| w.backingScaleFactor())
+            .unwrap_or(2.0);
+        let w_px = (frame.size.width * scale).max(1.0) as u32;
+        let h_px = (frame.size.height * scale).max(1.0) as u32;
+
+        let need_create = !self.hosts.lock().contains_key(&session);
+        if need_create {
+            let host = GhosttyHostView::create(mtm);
+            attach_to_parent(parent, &host);
+            let nsview_ptr = Retained::as_ptr(&host) as *mut c_void;
+            let font_size = if bounds.font_size > 0.0 {
+                bounds.font_size as f32
+            } else {
+                0.0
+            };
+            let cwd_c = if bounds.cwd.is_empty() {
+                None
+            } else {
+                CString::new(bounds.cwd.as_str()).ok()
+            };
+            let term_k = CString::new("TERM").unwrap();
+            let term_v = CString::new("xterm-256color").unwrap();
+            let color_k = CString::new("COLORTERM").unwrap();
+            let color_v = CString::new("truecolor").unwrap();
+            let mut env = [
+                ghostty_sys::ghostty_env_var_s {
+                    key: term_k.as_ptr(),
+                    value: term_v.as_ptr(),
+                },
+                ghostty_sys::ghostty_env_var_s {
+                    key: color_k.as_ptr(),
+                    value: color_v.as_ptr(),
+                },
+            ];
+            unsafe {
+                let mut surface_cfg = ghostty_ffi::surface_config_new();
+                surface_cfg.platform_tag = ghostty_sys::ghostty_platform_e_GHOSTTY_PLATFORM_MACOS;
+                surface_cfg.platform = ghostty_sys::ghostty_platform_u {
+                    macos: ghostty_sys::ghostty_platform_macos_s {
+                        nsview: nsview_ptr,
+                    },
+                };
+                surface_cfg.userdata = nsview_ptr;
+                surface_cfg.scale_factor = scale;
+                surface_cfg.font_size = font_size;
+                surface_cfg.working_directory = cwd_c
+                    .as_ref()
+                    .map(|c| c.as_ptr())
+                    .unwrap_or(ptr::null());
+                surface_cfg.command = ptr::null();
+                surface_cfg.env_vars = env.as_mut_ptr();
+                surface_cfg.env_var_count = env.len();
+                surface_cfg.initial_input = ptr::null();
+                surface_cfg.wait_after_command = false;
+                surface_cfg.context =
+                    ghostty_sys::ghostty_surface_context_e_GHOSTTY_SURFACE_CONTEXT_WINDOW;
+                let surface = ghostty_ffi::surface_new(app, &surface_cfg);
+                if surface.is_null() {
+                    return Err("ghostty_surface_new failed".into());
+                }
+                host.ivars().surface.set(surface);
+                ghostty_sys::ghostty_surface_set_color_scheme(
+                    surface,
+                    scheme_for_background(&bounds.background),
+                );
+                ghostty_ffi::app_tick(app);
+            }
+            drop((cwd_c, term_k, term_v, color_k, color_v));
+            let host_ptr = Retained::as_ptr(&host) as *mut c_void;
+            register_host_view(host_ptr);
+            self.hosts.lock().insert(session.clone(), HostSlot { ptr: host_ptr });
+            std::mem::forget(host);
+            *self.last.lock() = None;
+        }
+
+        if !same_session_visible(&self.last.lock(), &session) {
+            self.hide_all_except(&session);
+        }
+
+        let hosts = self.hosts.lock();
+        let Some(slot) = hosts.get(&session) else {
+            return Err("host missing after create".into());
+        };
+        let host = unsafe { &*(slot.ptr as *const GhosttyHostView) };
+        let as_view = host.ns();
+        // Ensure still under the workbench pane (recreate path attaches once).
+        let needs_reparent = unsafe {
+            match as_view.superview() {
+                Some(sv) => !std::ptr::eq(
+                    Retained::as_ptr(&sv) as *const _,
+                    parent as *const _ as *const _,
+                ),
+                None => true,
+            }
+        };
+        if needs_reparent {
+            attach_to_parent(parent, host);
+        }
+        as_view.setFrame(frame);
+        as_view.setHidden(false);
+        as_view.setNeedsLayout(true);
+        as_view.layoutSubtreeIfNeeded();
+
+        let surface = host.ivars().surface.get();
+        if !surface.is_null() {
+            unsafe {
+                ghostty_ffi::surface_set_content_scale(surface, scale, scale);
+                ghostty_ffi::surface_set_size(surface, w_px, h_px);
+                ghostty_ffi::surface_set_occlusion(surface, false);
+                ghostty_sys::ghostty_surface_set_color_scheme(
+                    surface,
+                    scheme_for_background(&bounds.background),
+                );
+                ghostty_ffi::surface_set_focus(surface, true);
+            }
+            kick_surface_paint(surface);
+        }
+        arm_key_host(host, ArmMode::ClaimFocus);
+
+        *self.last.lock() = Some(AppliedFrame {
+            session,
+            visible: true,
+            x: frame.origin.x.round() as i32,
+            y: frame.origin.y.round() as i32,
+            w: frame.size.width.round() as i32,
+            h: frame.size.height.round() as i32,
+            w_px,
+            h_px,
+            scale_milli: (scale * 1000.0).round() as u32,
+            bg: bounds.background.clone(),
+        });
+        Ok(())
+    }
+
+    pub fn hide_surfaces(&self) {
+        self.hide_all();
+    }
+
     fn hide_all(&self) {
         set_active_key_host(None);
         let hosts = self.hosts.lock();
@@ -1515,6 +1696,11 @@ impl Default for GhosttyOverlay {
 /// Whether `attach_above_webview` should call addSubview (extracted for tests).
 fn should_reattach_host(already_topmost: bool) -> bool {
     !already_topmost
+}
+
+fn same_session_visible(last: &Option<AppliedFrame>, session: &str) -> bool {
+    last.as_ref()
+        .is_some_and(|p| p.visible && p.session == session)
 }
 
 #[cfg(test)]

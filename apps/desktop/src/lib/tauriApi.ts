@@ -136,6 +136,10 @@ export const setTerminalSurface = (bounds: TerminalSurfaceBounds) =>
 export const terminalSurfacePaste = (id: string) =>
   invoke<void>("terminal_surface_paste", { id });
 
+/** macOS: show native Terminal workbench and hide WKWebView. Returns false on other platforms. */
+export const setTerminalRouteActive = (active: boolean, chromeObscured = false) =>
+  invoke<boolean>("terminal_route_set_active", { active, chromeObscured });
+
 export type TerminalTheme = {
   preset: string;
   fontFamily: string;

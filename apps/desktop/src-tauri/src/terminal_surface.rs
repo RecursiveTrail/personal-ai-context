@@ -96,6 +96,21 @@ impl SurfaceHub {
         }
     }
 
+    /// Ghostty fill of an AppKit parent (native Terminal workbench).
+    #[cfg(all(target_os = "macos", ghostty_kit))]
+    pub fn apply_fill_parent(
+        &self,
+        parent: &objc2_app_kit::NSView,
+        bounds: SurfaceBounds,
+    ) -> Result<(), String> {
+        self.ghostty.apply_fill_parent(parent, &bounds)
+    }
+
+    #[cfg(all(target_os = "macos", ghostty_kit))]
+    pub fn hide_ghostty(&self) {
+        self.ghostty.hide_surfaces();
+    }
+
     /// Place the grid over the pane. Returns true when this platform owns painting.
     pub fn apply_bounds(
         self: &Arc<Self>,

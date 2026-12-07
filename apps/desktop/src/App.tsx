@@ -9,10 +9,13 @@ import { UpdateDialog } from "./components/UpdateDialog";
 import { takeRestartStateOnce } from "./lib/restartStateLatch";
 import {
   checkForUpdates,
+  pickWorkspaceFolder,
+  setTerminalRouteActive,
   type RestartState,
   type UpdateCheckResult,
 } from "./lib/tauriApi";
 import { listenUpdaterOpen } from "./lib/updaterEvents";
+import { listen } from "@tauri-apps/api/event";
 
 const navClass = ({ isActive }: { isActive: boolean }) => (isActive ? "isActive" : "");
 
@@ -22,6 +25,7 @@ export function App() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const onTerminal = pathname === "/terminal";
+  const [nativeTerminal, setNativeTerminal] = useState(false);
   const [headerLeading, setHeaderLeading] = useState<HTMLDivElement | null>(null);
   const [updateOpen, setUpdateOpen] = useState(false);
   const [banner, setBanner] = useState<BannerInfo | null>(null);
@@ -41,6 +45,58 @@ export function App() {
       unlisten?.();
     };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void setTerminalRouteActive(onTerminal, updateOpen)
+      .then((native) => {
+        if (!cancelled) setNativeTerminal(native);
+      })
+      .catch(() => {
+        if (!cancelled) setNativeTerminal(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [onTerminal, updateOpen]);
+
+  useEffect(() => {
+    let unlistenNav: (() => void) | undefined;
+    let unlistenFolder: (() => void) | undefined;
+    let unlistenSnap: (() => void) | undefined;
+    void listen<string>("paiku://navigate", (ev) => {
+      if (typeof ev.payload === "string" && ev.payload.startsWith("/")) {
+        navigate(ev.payload);
+      }
+    }).then((fn) => {
+      unlistenNav = fn;
+    });
+    void listen("paiku://workbench-open-folder", () => {
+      void pickWorkspaceFolder();
+    }).then((fn) => {
+      unlistenFolder = fn;
+    });
+    void listen<{
+      terminals: { id: string; title: string }[];
+      activeIndex: number;
+    }>("paiku://terminal-restart-snapshot", (ev) => {
+      const terminals = (ev.payload?.terminals ?? []).map((t) => ({
+        title: t.title || "Terminal",
+        cwd: null as string | null,
+      }));
+      terminalSnapshotRef.current = {
+        terminals,
+        activeIndex: ev.payload?.activeIndex ?? 0,
+      };
+    }).then((fn) => {
+      unlistenSnap = fn;
+    });
+    return () => {
+      unlistenNav?.();
+      unlistenFolder?.();
+      unlistenSnap?.();
+    };
+  }, [navigate]);
 
   useEffect(() => {
     if (launchCheckStarted.current) return;
@@ -134,18 +190,23 @@ export function App() {
           <Route path="/terminal" element={null} />
         </Routes>
       </div>
-      <div className={onTerminal ? "terminalHost isVisible" : "terminalHost"} aria-hidden={!onTerminal}>
-        <TerminalPage
-          visible={onTerminal}
-          chromeObscured={updateOpen}
-          headerSlot={headerLeading}
-          allowBootstrap={restartBootstrap !== undefined}
-          restartBootstrap={restartBootstrap ?? null}
-          onRestartSnapshot={(snap) => {
-            terminalSnapshotRef.current = snap;
-          }}
-        />
-      </div>
+      {!nativeTerminal ? (
+        <div
+          className={onTerminal ? "terminalHost isVisible" : "terminalHost"}
+          aria-hidden={!onTerminal}
+        >
+          <TerminalPage
+            visible={onTerminal}
+            chromeObscured={updateOpen}
+            headerSlot={headerLeading}
+            allowBootstrap={restartBootstrap !== undefined}
+            restartBootstrap={restartBootstrap ?? null}
+            onRestartSnapshot={(snap) => {
+              terminalSnapshotRef.current = snap;
+            }}
+          />
+        </div>
+      ) : null}
       <UpdateDialog
         open={updateOpen}
         onClose={() => setUpdateOpen(false)}

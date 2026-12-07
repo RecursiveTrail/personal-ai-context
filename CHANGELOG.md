@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.3.9] - 2026-12-07
+
+### Changed
+
+- macOS Terminal is a **native AppKit workbench** (`terminal_workbench`): tabs, file tree, preview, and Ghostty in a dedicated pane. WKWebView is hidden on `#/terminal` so Metal is no longer an overlay sibling (fixes the hybrid z-order / Cmd+A class of bugs). Desk / Skills / Connect stay React; native nav emits `paiku://navigate`. Linux/Windows keep React `TerminalPage` + xterm.
+
 ## [0.3.8] - 2026-12-07
 
 ### Fixed

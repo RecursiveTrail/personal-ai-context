@@ -1,6 +1,6 @@
 [package]
 name = "personal-os-desktop"
-version = "0.3.8"
+version = "0.3.9"
 description = "Paiku: The local consciousness layer and MCP runtime for personal AI agents."
 authors = ["Paiku"]
 edition = "2021"
@@ -55,15 +55,26 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "block2",
     "objc2-core-foundation",
+    "NSAlert",
     "NSAttributedString",
     "NSBezierPath",
+    "NSButton",
+    "NSButtonCell",
     "NSColor",
+    "NSControl",
     "NSEvent",
     "NSFont",
     "NSGraphics",
+    "NSPanel",
     "NSResponder",
+    "NSScrollView",
+    "NSSplitView",
+    "NSStackView",
     "NSStringDrawing",
+    "NSText",
+    "NSTextField",
     "NSTextInputClient",
+    "NSTextView",
     "NSTrackingArea",
     "NSView",
     "NSWindow",

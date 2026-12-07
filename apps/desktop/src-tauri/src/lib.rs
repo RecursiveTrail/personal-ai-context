@@ -11,6 +11,8 @@ pub mod store;
 pub mod sync;
 pub mod terminal;
 pub mod terminal_surface;
+#[cfg(target_os = "macos")]
+pub mod terminal_workbench;
 #[cfg(ghostty_kit)]
 pub mod ghostty_sys;
 #[cfg(ghostty_kit)]
@@ -518,13 +520,19 @@ async fn get_terminal_prefs(
 
 #[tauri::command]
 async fn set_terminal_prefs(
+    app: AppHandle,
     state: State<'_, Arc<Mutex<TerminalPrefs>>>,
+    sessions: State<'_, Arc<TerminalSessions>>,
     prefs: TerminalPrefs,
 ) -> Result<TerminalPrefs, String> {
     let next = normalize_prefs(prefs)?;
     let mut guard = state.lock();
     terminal_prefs::save_prefs(&next)?;
     *guard = next.clone();
+    drop(guard);
+    #[cfg(target_os = "macos")]
+    terminal_workbench::refresh_workspace(&*state, &*sessions);
+    let _ = app;
     Ok(next)
 }
 
@@ -532,6 +540,7 @@ async fn set_terminal_prefs(
 async fn clear_workspace_folder(
     app: AppHandle,
     prefs: State<'_, Arc<Mutex<TerminalPrefs>>>,
+    sessions: State<'_, Arc<TerminalSessions>>,
 ) -> Result<TerminalPrefs, String> {
     let mut guard = prefs.lock();
     let mut next = guard.clone();
@@ -540,6 +549,8 @@ async fn clear_workspace_folder(
     *guard = next.clone();
     let snapshot = next.clone();
     drop(guard);
+    #[cfg(target_os = "macos")]
+    terminal_workbench::refresh_workspace(&*prefs, &*sessions);
     let _ = app.emit(PREFS_EVENT, snapshot.clone());
     Ok(snapshot)
 }
@@ -616,7 +627,43 @@ fn terminal_surface_set_bounds(
     surface: State<'_, Arc<SurfaceHub>>,
     bounds: SurfaceBounds,
 ) -> bool {
+    #[cfg(target_os = "macos")]
+    if terminal_workbench::is_route_active() {
+        // Native workbench owns the grid — ignore React overlay bounds.
+        return true;
+    }
     surface.apply_bounds(&app, &window, &sessions, bounds)
+}
+
+/// Show/hide the native macOS Terminal workbench (hides WKWebView while active).
+/// Returns true when the native workbench handled the route.
+#[tauri::command]
+fn terminal_route_set_active(
+    app: AppHandle,
+    window: WebviewWindow,
+    sessions: State<'_, Arc<TerminalSessions>>,
+    surface: State<'_, Arc<SurfaceHub>>,
+    prefs: State<'_, Arc<Mutex<TerminalPrefs>>>,
+    active: bool,
+    chrome_obscured: bool,
+) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        terminal_workbench::set_route_active(
+            &app,
+            &window,
+            &sessions,
+            &surface,
+            &prefs,
+            active,
+            chrome_obscured,
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, window, sessions, surface, prefs, active, chrome_obscured);
+        false
+    }
 }
 
 #[tauri::command]
@@ -698,6 +745,13 @@ async fn pick_workspace_folder_impl(
         return Ok(None);
     };
     let _ = app.emit(PREFS_EVENT, snapshot);
+    #[cfg(target_os = "macos")]
+    if let (Some(prefs_state), Some(sessions)) = (
+        app.try_state::<Arc<Mutex<TerminalPrefs>>>(),
+        app.try_state::<Arc<TerminalSessions>>(),
+    ) {
+        terminal_workbench::refresh_workspace(&prefs_state, &sessions);
+    }
     Ok(Some(path))
 }
 
@@ -972,6 +1026,7 @@ pub fn run() {
             terminal_close,
             terminal_surface_set_bounds,
             terminal_surface_paste,
+            terminal_route_set_active,
             list_workspace_dir,
             read_workspace_file,
             resolve_workspace_path,
