@@ -1,12 +1,14 @@
 # AGENTS.md — Personal Context OS
 
-Personal Context OS captures preferences, routines, goals, and AI collaboration guidance as a portable Markdown pack. Agents query that pack over MCP or HTTP. Version 1 is local-only: the capture app stores notes in the browser until the user downloads `personal-os-plugin.zip`. That zip is a local plugin for Claude Code, Cursor, and Codex / ChatGPT desktop. The context server is inside it and reads `plugin/personal-os/`. Import merges that zip, or an older pack-only zip, back into the browser after a summary. Optionally, `apps/desktop` ships as **Paiku** — the local consciousness layer and MCP runtime for personal AI agents — a Tauri companion that owns an on-disk pack, serves write-capable Rust MCP (`personal-os-mcp`), and syncs with capture over localhost.
+Personal Context OS captures preferences, routines, goals, and AI collaboration guidance as a portable Markdown pack. Agents query that pack over MCP or HTTP. Version 1 is local-only: the capture app stores notes in the browser until the user downloads `personal-os-plugin.zip`. That zip is a local plugin for Claude Code, Cursor, and Codex / ChatGPT desktop. The context server is inside it and reads `plugin/personal-os/`. Import merges that zip, or an older pack-only zip, back into the browser after a summary.
+
+**Paiku** is the local consciousness layer and MCP runtime. On macOS the **default product path is the greenfield native app** (`apps/paiku-native` + `apps/paiku-host`): Rust + AppKit, Ghostty terminal, no Tauri/WKWebView UI. `apps/desktop` remains the **Tauri reference** for UX parity (and Linux/Windows until those ports exist). Both serve Capture sync at `127.0.0.1:8787` and ship `personal-os-mcp`.
 
 ## Read order
 
 1. This file
 2. [`docs/agent-kb/`](docs/agent-kb/README.md) for agent-facing guidance
-3. **Before any Paiku Terminal / overlay / Ghostty / xterm change:** [`docs/agent-kb/paiku-terminal.md`](docs/agent-kb/paiku-terminal.md)
+3. **Before any Paiku Terminal / Ghostty / chrome change:** [`docs/agent-kb/paiku-terminal.md`](docs/agent-kb/paiku-terminal.md)
 4. Existing product docs under [`docs/`](docs/) when you need contracts or deep detail
 
 Do not treat this file or `docs/agent-kb/` as a second source of truth for pack format, MCP/HTTP, or architecture — link to and update the canonical docs instead.
@@ -18,8 +20,11 @@ Do not treat this file or `docs/agent-kb/` as a second source of truth for pack 
 | [`packages/pack-core`](packages/pack-core/README.md) | Shared pack types, parse/serialize, manifest, search, Node loader |
 | [`apps/capture`](apps/capture/README.md) | React/Vite capture UI, `localStorage`, plugin zip export/import; syncs to Paiku at `127.0.0.1:8787` when online |
 | [`apps/context-mcp`](apps/context-mcp/README.md) | stdio MCP server + optional read-only HTTP API; also bundled into the plugin zip |
-| [`apps/desktop`](apps/desktop/README.md) | **Paiku** Tauri companion: on-disk pack, desk (`#/shelves`), **Skills** (`#/skills`), **Terminal** (`#/terminal` — macOS native AppKit workbench + Ghostty pane, WKWebView hidden; other OS React+xterm), Connect MCP (`#/connect`), localhost sync, Rust `personal-os-mcp` |
+| [`apps/paiku-host`](apps/paiku-host) | Shared Rust host library: pack store, `:8787` HTTP, skills, workspace_fs, session/hooks, terminal prefs |
+| [`apps/paiku-native`](apps/paiku-native) | **macOS Paiku.app (greenfield):** Rust + AppKit, Ghostty panes, Shelves (empty-state education) / Skills (click→preview) / MCP, menus, updater; no WKWebView |
+| [`apps/desktop`](apps/desktop/README.md) | **Paiku Tauri reference:** on-disk pack, desk/Skills/Terminal/Connect; macOS hybrid workbench (parity source); Linux/Windows React+xterm |
 | [`fixtures/personal-os`](fixtures/personal-os) | Version 1 example pack used by tests |
+| [`.cursor/skills/paiku-*`](.cursor/skills) | Pipeline skills: `paiku-owner` → `paiku-dev` → `paiku-qa` → `paiku-pm` (parity gate + **drives to usable PASS**, no idle handoff) |
 
 ## Essential commands
 
@@ -28,15 +33,28 @@ npm install
 npm test
 npm run build
 npm run build:desktop
+npm run build:paiku-native
 
 npm run dev -w @personal-os/capture
 npm run dev -w @personal-os/context-mcp -- --pack ./fixtures/personal-os
-npm run tauri:dev -w @personal-os/desktop
+npm run tauri:dev -w @personal-os/desktop          # Tauri reference
+npm run dev:paiku-native                            # macOS native Paiku (preferred)
 ```
 
-Node.js 20+ (desktop also needs Rust and [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/)). Prefer workspace-scoped commands (`-w @personal-os/...`) for focused work. See [`docs/development.md`](docs/development.md).
+Node.js 20+ (desktop/native also need Rust; Tauri needs [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/)). Prefer workspace-scoped commands (`-w @personal-os/...`) for focused work. See [`docs/development.md`](docs/development.md).
 
-For Paiku Terminal work, set `CARGO_TARGET_DIR` to a local disk (default scripts use `$TMPDIR/personal-os-desktop-target`) and, when linking GhosttyKit, `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`. Details: [`docs/agent-kb/paiku-terminal.md`](docs/agent-kb/paiku-terminal.md).
+For **native** Paiku:
+
+```sh
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/paiku-native-target}"
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+```
+
+For **Tauri** Terminal experiments, use `$TMPDIR/personal-os-desktop-target` and the same `DEVELOPER_DIR`. Details: [`docs/agent-kb/paiku-terminal.md`](docs/agent-kb/paiku-terminal.md).
+
+**Do not run multiple Paiku builds at once** — they fight over `~/.paiku/` (session + terminal prefs) and `:8787`.
+
+After copying a new binary into `/Applications/Paiku.app`, **always** `codesign --force --deep --sign - /Applications/Paiku.app` (and `xattr -cr`). Overwriting the Mach-O alone breaks the signature and Finder shows “Paiku can’t be opened”.
 
 ## Hard rules
 
@@ -44,18 +62,20 @@ For Paiku Terminal work, set `CARGO_TARGET_DIR` to a local disk (default scripts
 - **Pack format is the contract** between capture and server. Change it via TDD in `pack-core`, then fixtures, then consumers. Canonical spec: [`docs/pack-format.md`](docs/pack-format.md).
 - Keep `@personal-os/pack-core` browser-safe; parsing/`node:*` stay behind `/parse` and `/node` entry points.
 - Put shared server behavior in `packService.ts`; keep MCP and HTTP adapters thin.
-- **Paiku native terminal (macOS):** default is GhosttyKit Metal when the vendored xcframework is present; otherwise NSView `TermView` over the Paiku PTY. Force TermView with `PAIKU_GHOSTTY=0`. Never a hidden web xterm underlay when native owns. App modals must hide the overlay (`chromeObscured` and/or `.modalBackdrop`) or the dialog paints underneath. Measure the **panes** box (not an empty abspos host) or agent TUIs get half-width. Full invariants: [`docs/agent-kb/paiku-terminal.md`](docs/agent-kb/paiku-terminal.md).
-- **Do not silently break Terminal product features** while touching the grid: workspace Open/Clear + active-tab `cd`, file tree/preview, themes, clipboard prefs, pane splitters, multi-tab session lifecycle, restart snapshot, Skills, Connect MCP, or Capture sync.
+- **macOS product default = `apps/paiku-native`:** no WKWebView / React desktop UI / hide-webview Ghostty overlays. Ghostty owns the term grid; measure the real panes box. UX parity over novelty (`paiku-pm`). Full invariants: [`docs/agent-kb/paiku-terminal.md`](docs/agent-kb/paiku-terminal.md).
+- **Open folder must not ANR:** sheet `beginSheetModalForWindow` (not `runModal` while Ghostty ticks); clone `focused_tab_id` before `inject_to_focused` (Mutex deadlock); cap tree entries (~400). File tree = **`NSOutlineView`** source-list (`ui/file_tree.rs`); Open shows the tree with the **folder basename** as a header above it. Preview right-click: Add to Terminal / **Copy location** (`path:lines`). Cmd+V paste is handled by Paiku (never forward to Ghostty without clipboard callbacks). Chrome tokens: `ui/tokens.rs` / [`docs/agent-kb/paiku-design-tokens.md`](docs/agent-kb/paiku-design-tokens.md).
+- **One chrome bar** on native Terminal: `Terminal | Shelves | Skills | MCP | Tree` + workspace name; tabs `+` / titles / `×` / `Add ref`. Prefs / Open folder via **menus** (not header). Draggable tree/preview/terminal splitters (default explorer 25%; preview|term split remaining when preview open). App menu: **Quit Paiku** (⌘Q). Prefs themes must **visibly apply** to chrome, preview, tree, and Ghostty (`ui/theme.rs`).
+- **Do not silently break Terminal product features** while touching the grid: workspace Open/Clear + active-tab `cd`, file tree/preview, themes, clipboard prefs, multi-tab session lifecycle, restart snapshot, Skills, Connect MCP, or Capture sync.
+- **Tauri `apps/desktop`:** still valid for parity reference and non-macOS; do not patch `terminal_workbench` overlay path as the native rewrite vehicle.
 
 ## Doc hygiene (required)
 
-After **substantive** work (features, APIs, pack format, architecture, or agent workflows), **ask** whether to update `AGENTS.md` and/or `docs/agent-kb/`.
+After **substantive** work (features, APIs, pack format, architecture, or agent workflows), **ask** whether to update `AGENTS.md` and/or `docs/agent-kb/` — unless a standing exception applies.
 
-- Do **not** update those files silently.
-- Propose a short list of what would change, then wait for yes/no.
+- **Paiku pipeline standing rule:** when `paiku-owner` / `paiku-dev` / `paiku-qa` / `paiku-pm` ships a change or new behavior, update this file and the relevant `docs/agent-kb/` entries **in the same turn**. `paiku-pm` fails the parity gate if those updates are missing. See [`.cursor/skills/paiku-pm/SKILL.md`](.cursor/skills/paiku-pm/SKILL.md).
+- Otherwise: do **not** update those files silently; propose a short list and wait for yes/no.
+- Explicit “update agent docs” requests: do that in the same turn.
 - Details: [`docs/agent-kb/keeping-docs-current.md`](docs/agent-kb/keeping-docs-current.md)
-
-Exception: when the user explicitly asks to update agent docs (this file / `docs/agent-kb/`), do that update in the same turn.
 
 ## Canonical docs
 
@@ -64,6 +84,7 @@ Exception: when the user explicitly asks to update agent docs (this file / `docs
 - [MCP and HTTP API](docs/mcp-and-api.md)
 - [Development](docs/development.md)
 - [Paiku terminal invariants (agent-kb)](docs/agent-kb/paiku-terminal.md)
+- [Native rewrite design](docs/superpowers/specs/2026-12-07-paiku-native-app-rewrite-design.md)
 - [Design spec](docs/superpowers/specs/2026-09-04-personal-context-os-design.md)
 - [Plugin bundle design](docs/superpowers/specs/2026-10-21-plugin-bundle-design.md)
 - [Changelog](CHANGELOG.md)

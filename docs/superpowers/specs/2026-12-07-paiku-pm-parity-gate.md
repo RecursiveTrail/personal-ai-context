@@ -1,41 +1,24 @@
 # paiku-pm parity gate — native rewrite
 
-- Slice: continuous PM-driven parity (wire + explorer + prefs + updater + hooks)
-- Date: 2026-12-07
+- Slice: Terminal chrome + usable basics
+- Date: 2026-12-07 (CEO rejection — revoke conditional PASS)
 
 ### paiku-pm parity gate
-- Slice: P0 action wiring + terminal explorer + prefs + updater + hooks
-- Features touched: Terminal, Shelves, Skills, MCP, Preferences, Updates, session/hooks
+- Slice: P0 usable Terminal / UX parity
+- Features touched: app chrome, Terminal toolbar/tabs/footer, Open workspace
 - Checklist items verified:
-  - [x] Nav Terminal | Shelves | Skills | MCP
-  - [x] Cream single chrome / no WKWebView
-  - [x] Host `:8787` + pack
-  - [x] Terminal tabs add/close/focus #
-  - [x] Open/Clear/Tree/Prefs/Add ref wired
-  - [x] Tree list + Open file + Copy Path/Abs + Reveal
-  - [x] Preview Add to Terminal / Copy ref (`path:lines`)
-  - [x] Shelves create/new shelf/save/open selected
-  - [x] Skills create/save/open/link/unlink
-  - [x] MCP copy prompt + JSON
-  - [x] Preferences window (theme + clipboard + auto-resume)
-  - [x] Updates: check → download DMG → open + restart snapshot
-  - [x] Session save/restore + previous session
-  - [x] Hook merge + Bind agent (`kind:sessionId`) + auto-resume inject
-  - [x] Pane width adjusters (Tree± / Prev±) — drag splitters still optional polish
-  - [x] Clickable tab pills (tag → focus)
-  - [x] Install path: download DMG + open + `paiku-restart.json` (full deferred helper still optional)
-- UX checks: [x] single chrome  [x] full panes box  [x] cream parity  [x] labels match
-- Anti-regressions clear: [x] yes
-- Gaps / follow-ups (non-P0):
-  - True drag splitters (mouse-drag NSView)
-  - Deferred install shell helper parity with Tauri updater
-  - Publish native DMG from CI; switch install-paiku.sh default artifact
-  - AGENTS.md / paiku-terminal.md update (needs user yes)
-- Verdict: **PASS** for rewrite feature/UX P0 parity in `apps/paiku-native`
+  - [ ] Cream Paiku chrome (not raw stacked NSButtons)
+  - [ ] Feels like today’s Paiku (deskNav + soft header) — **FAIL**
+  - [ ] Open… / Clear reliable — **FAIL / flaky**
+  - [ ] No junk footer strip — **FAIL** (Open/Copy Path/Copy Abs row)
+  - [x] Nav labels Terminal | Shelves | Skills | MCP (labels only)
+- UX checks: [x] single chrome  [ ] no half-pane  [ ] cream parity  [ ] labels match **as product**
+- Anti-regressions clear: [x] no WKWebView — **but novelty chrome is present**
+- Gaps / follow-ups (P0 — block done):
+  1. **Rebuild chrome to match today’s Paiku** — text nav links, soft cream bar, workspace name + tabs in header; not three rows of system pill buttons
+  2. Remove tree action footer strip; use context menu / in-tree actions like current FileTree
+  3. Make Open… apply workspace every time (no session fight with old desktop builds)
+  4. One running Paiku only during QA
+- Verdict: **FAIL**
 
-## Next tasks (release / polish)
-
-1. Port deferred install helper from desktop updater  
-2. Point GitHub Release artifacts at `bundle-paiku-native.sh` output  
-3. Update `AGENTS.md` / `paiku-terminal.md` after user approval  
-4. Optional: mouse-drag splitters  
+Prior “CONDITIONAL PASS” is **revoked**. Product is not shippable / not “usable for once” by CEO standard.

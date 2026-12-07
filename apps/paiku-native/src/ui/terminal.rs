@@ -1,18 +1,29 @@
-//! Terminal surface: toolbar, tabs, tree/preview, Ghostty panes.
+//! Terminal surface: parity chrome (toolbar + tabs), tree/preview, Ghostty panes.
+//! Layout matches prior workbench: Prefs|Tree|Open…|Clear + workspace; tabs +/×/Add ref.
+//! Preview column is hidden until a file is selected. No invented footer button strip.
+//! File tree is HIG `NSOutlineView` source-list (see `file_tree`).
 
 use crate::pty_term::PtyHub;
 use crate::state::{home_cwd, AppState, TabState};
 use crate::ui::actions::wire_button;
-use crate::ui::widgets::{paint_cream, paint_term, rounded_button};
+use crate::ui::file_tree::FileTreePanel;
+use crate::ui::splitter::{PaneSplitter, SPLIT_PREVIEW, SPLIT_TREE};
+use crate::ui::theme::ThemePreset;
+use crate::ui::tokens;
+use crate::ui::widgets::{
+    apply_editor_colors, apply_label_ink, configure_scroll_no_hscroll, configure_wrapping_text_view,
+    paint_cream, paint_rgb, paint_term, rounded_button,
+};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{msg_send, sel, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSButton, NSScrollView, NSTextField, NSTextView, NSView};
+use objc2_app_kit::{
+    NSButton, NSFont, NSMenu, NSMenuItem, NSScrollView, NSTextField, NSTextView, NSView,
+};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use paiku_host::clipboard;
 use paiku_host::session::resume_command;
-use paiku_host::workspace_fs::{self, EntryKind};
-use std::collections::HashSet;
+use paiku_host::workspace_fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -23,39 +34,38 @@ use crate::ghostty_pane::GhosttyPanes;
 pub struct TerminalController {
     pub root: Retained<NSView>,
     panes: Retained<NSView>,
-    tree_scroll: Retained<NSScrollView>,
-    tree_view: Retained<NSTextView>,
+    file_tree: FileTreePanel,
+    preview_scroll: Retained<NSScrollView>,
     preview: Retained<NSTextView>,
+    toolbar: Retained<NSView>,
     tab_bar: Retained<NSView>,
+    workspace_label: Retained<NSTextField>,
     status: Retained<NSTextField>,
-    selected_path: Retained<NSTextField>,
+    btn_prefs: Retained<NSButton>,
+    btn_tree: Retained<NSButton>,
     btn_open: Retained<NSButton>,
     btn_clear: Retained<NSButton>,
-    btn_tree: Retained<NSButton>,
-    btn_prefs: Retained<NSButton>,
     btn_add_ref: Retained<NSButton>,
     btn_add_tab: Retained<NSButton>,
     btn_close_tab: Retained<NSButton>,
-    btn_focus_tab: Retained<NSButton>,
-    btn_bind_agent: Retained<NSButton>,
-    btn_tree_wider: Retained<NSButton>,
-    btn_tree_narrow: Retained<NSButton>,
-    btn_prev_wider: Retained<NSButton>,
-    btn_prev_narrow: Retained<NSButton>,
+    btn_open_file: Retained<NSButton>,
     btn_copy_path: Retained<NSButton>,
     btn_copy_abs: Retained<NSButton>,
     btn_reveal: Retained<NSButton>,
     btn_preview_add: Retained<NSButton>,
     btn_preview_copy: Retained<NSButton>,
-    btn_open_file: Retained<NSButton>,
+    btn_close_preview: Retained<NSButton>,
+    preview_menu: Retained<NSMenu>,
+    split_tree: Retained<PaneSplitter>,
+    split_preview: Retained<PaneSplitter>,
     state: Arc<AppState>,
     pty: Arc<PtyHub>,
     #[cfg(ghostty_kit)]
     ghostty: Arc<GhosttyPanes>,
-    tree_width: f64,
-    preview_width: f64,
-    tree_entries: Vec<(String, bool)>,
-    expanded_dirs: HashSet<String>,
+    /// Fraction of total width for file explorer when open (default 0.25).
+    tree_frac: f64,
+    /// Of remaining width after tree, fraction for preview when visible (default 0.5).
+    preview_frac_of_rest: f64,
     selected_rel: Option<String>,
     mtm: MainThreadMarker,
     tab_target: Option<*const AnyObject>,
@@ -69,113 +79,165 @@ impl TerminalController {
             paint_cream(&v);
             v
         };
-        let tab_bar = unsafe {
+        let toolbar = unsafe {
             let v = NSView::alloc(mtm);
-            let v: Retained<NSView> = msg_send![v, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(100.0, 32.0))];
+            let v: Retained<NSView> =
+                msg_send![v, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(100.0, 36.0))];
             paint_cream(&v);
             v
         };
-        let tree_scroll = unsafe {
+        let tab_bar = unsafe {
+            let v = NSView::alloc(mtm);
+            let v: Retained<NSView> =
+                msg_send![v, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(100.0, 32.0))];
+            paint_cream(&v);
+            v
+        };
+        let file_tree = FileTreePanel::new(mtm);
+        let preview_scroll = unsafe {
             let s = NSScrollView::alloc(mtm);
-            let s: Retained<NSScrollView> = msg_send![s, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(220.0, 100.0))];
-            s.setHasVerticalScroller(true);
-            s.setBorderType(objc2_app_kit::NSBorderType::BezelBorder);
+            let s: Retained<NSScrollView> = msg_send![
+                s,
+                initWithFrame: NSRect::new(
+                    NSPoint::new(0.0, 0.0),
+                    NSSize::new(tokens::PREVIEW_WIDTH, 100.0)
+                )
+            ];
+            configure_scroll_no_hscroll(&s);
+            s.setBorderType(objc2_app_kit::NSBorderType::NoBorder);
             s
         };
-        let tree_view = unsafe {
-            let t = NSTextView::alloc(mtm);
-            let t: Retained<NSTextView> = msg_send![t, initWithFrame: tree_scroll.bounds()];
-            t.setEditable(false);
-            t
-        };
-        unsafe { tree_scroll.setDocumentView(Some(&tree_view)); }
         let preview = unsafe {
             let t = NSTextView::alloc(mtm);
-            let t: Retained<NSTextView> = msg_send![t, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(280.0, 100.0))];
+            let t: Retained<NSTextView> =
+                msg_send![t, initWithFrame: preview_scroll.bounds()];
             t.setEditable(false);
-            t.setString(&NSString::from_str("Select a file to preview."));
+            t.setSelectable(true);
+            t.setString(&NSString::from_str(""));
+            t.setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_UI)));
+            configure_wrapping_text_view(&t, tokens::PREVIEW_WIDTH, tokens::SPACE_4);
             t
         };
+        unsafe {
+            preview_scroll.setDocumentView(Some(preview.as_ref()));
+        }
+        let preview_menu = NSMenu::new(mtm);
         let panes = unsafe {
             let v = NSView::alloc(mtm);
-            let v: Retained<NSView> = msg_send![v, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(400.0, 100.0))];
+            let v: Retained<NSView> =
+                msg_send![v, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(400.0, 100.0))];
             paint_term(&v);
             v
         };
         let status = unsafe {
             let f = NSTextField::alloc(mtm);
-            let f: Retained<NSTextField> = msg_send![f, initWithFrame: NSRect::new(NSPoint::new(8.0, 4.0), NSSize::new(400.0, 18.0))];
+            let f: Retained<NSTextField> =
+                msg_send![f, initWithFrame: NSRect::new(NSPoint::new(8.0, 4.0), NSSize::new(400.0, 18.0))];
             f.setBezeled(false);
             f.setDrawsBackground(false);
             f.setEditable(false);
+            f.setStringValue(&NSString::from_str(""));
             f
         };
-        let selected_path = unsafe {
+        // Folder name header above the file tree (not the hidden toolbar).
+        let workspace_label = unsafe {
             let f = NSTextField::alloc(mtm);
-            let f: Retained<NSTextField> = msg_send![f, initWithFrame: NSRect::new(NSPoint::new(8.0, 0.0), NSSize::new(200.0, 22.0))];
-            f.setPlaceholderString(Some(&NSString::from_str("selected path / tab #")));
+            let f: Retained<NSTextField> = msg_send![
+                f,
+                initWithFrame: NSRect::new(
+                    NSPoint::new(0.0, 0.0),
+                    NSSize::new(tokens::TREE_WIDTH, tokens::TAB_H)
+                )
+            ];
+            f.setBezeled(false);
+            f.setDrawsBackground(false);
+            f.setEditable(false);
+            f.setSelectable(false);
+            f.setFont(Some(&NSFont::boldSystemFontOfSize(tokens::FONT_UI)));
+            f.setStringValue(&NSString::from_str("No folder"));
             f
         };
 
-        let btn_open = rounded_button(mtm, "Open…", NSRect::new(NSPoint::new(8.0, 0.0), NSSize::new(72.0, 28.0)));
-        let btn_clear = rounded_button(mtm, "Clear", NSRect::new(NSPoint::new(88.0, 0.0), NSSize::new(64.0, 28.0)));
-        let btn_tree = rounded_button(mtm, "Tree", NSRect::new(NSPoint::new(160.0, 0.0), NSSize::new(56.0, 28.0)));
-        let btn_prefs = rounded_button(mtm, "Prefs", NSRect::new(NSPoint::new(224.0, 0.0), NSSize::new(64.0, 28.0)));
-        let btn_add_ref = rounded_button(mtm, "Add ref", NSRect::new(NSPoint::new(296.0, 0.0), NSSize::new(72.0, 28.0)));
-        let btn_add_tab = rounded_button(mtm, "+", NSRect::new(NSPoint::new(376.0, 0.0), NSSize::new(32.0, 28.0)));
-        let btn_close_tab = rounded_button(mtm, "Close tab", NSRect::new(NSPoint::new(416.0, 0.0), NSSize::new(84.0, 28.0)));
-        let btn_focus_tab = rounded_button(mtm, "Focus #", NSRect::new(NSPoint::new(508.0, 0.0), NSSize::new(72.0, 28.0)));
-        let btn_bind_agent = rounded_button(mtm, "Bind agent", NSRect::new(NSPoint::new(588.0, 0.0), NSSize::new(96.0, 28.0)));
-        let btn_tree_narrow = rounded_button(mtm, "Tree−", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(56.0, 24.0)));
-        let btn_tree_wider = rounded_button(mtm, "Tree+", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(56.0, 24.0)));
-        let btn_prev_narrow = rounded_button(mtm, "Prev−", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(56.0, 24.0)));
-        let btn_prev_wider = rounded_button(mtm, "Prev+", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(56.0, 24.0)));
+        let btn_prefs = rounded_button(mtm, "Prefs", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(64.0, 28.0)));
+        let btn_tree = rounded_button(mtm, "Tree", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(56.0, 28.0)));
+        let btn_open = rounded_button(mtm, "Open…", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(72.0, 28.0)));
+        let btn_clear = rounded_button(mtm, "Clear", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(64.0, 28.0)));
+        let btn_add_tab = rounded_button(mtm, "+", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 26.0)));
+        let btn_close_tab = rounded_button(mtm, "×", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 26.0)));
+        let btn_add_ref = rounded_button(mtm, "Add ref", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(72.0, 26.0)));
+        let btn_open_file = rounded_button(mtm, "Open", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(56.0, 24.0)));
         let btn_copy_path = rounded_button(mtm, "Copy Path", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(88.0, 24.0)));
         let btn_copy_abs = rounded_button(mtm, "Copy Abs", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(80.0, 24.0)));
         let btn_reveal = rounded_button(mtm, "Reveal", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(72.0, 24.0)));
-        let btn_open_file = rounded_button(mtm, "Open file", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(84.0, 24.0)));
         let btn_preview_add = rounded_button(mtm, "Add to Terminal", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(120.0, 24.0)));
-        let btn_preview_copy = rounded_button(mtm, "Copy ref", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(84.0, 24.0)));
+        let btn_preview_copy = rounded_button(mtm, "Copy", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(64.0, 24.0)));
+        let btn_close_preview = rounded_button(mtm, "×", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 24.0)));
+        let split_tree = PaneSplitter::new(mtm, SPLIT_TREE);
+        let split_preview = PaneSplitter::new(mtm, SPLIT_PREVIEW);
 
         unsafe {
-            root.addSubview(&btn_open);
-            root.addSubview(&btn_clear);
-            root.addSubview(&btn_tree);
-            root.addSubview(&btn_prefs);
-            root.addSubview(&btn_add_ref);
-            root.addSubview(&btn_add_tab);
-            root.addSubview(&btn_close_tab);
-            root.addSubview(&btn_focus_tab);
-            root.addSubview(&btn_bind_agent);
-            root.addSubview(&btn_tree_narrow);
-            root.addSubview(&btn_tree_wider);
-            root.addSubview(&btn_prev_narrow);
-            root.addSubview(&btn_prev_wider);
-            root.addSubview(&selected_path);
+            root.addSubview(&toolbar);
             root.addSubview(&tab_bar);
-            root.addSubview(&tree_scroll);
+            root.addSubview(&workspace_label);
+            root.addSubview(file_tree.view());
+            root.addSubview(&btn_open_file);
             root.addSubview(&btn_copy_path);
             root.addSubview(&btn_copy_abs);
             root.addSubview(&btn_reveal);
-            root.addSubview(&btn_open_file);
-            root.addSubview(preview.as_ref());
-            root.addSubview(&btn_preview_add);
-            root.addSubview(&btn_preview_copy);
+            root.addSubview(&preview_scroll);
+            // Add/Copy live in the preview context menu — only a tiny close overlay stays.
+            root.addSubview(&btn_close_preview);
+            root.addSubview(split_tree.ns());
+            root.addSubview(split_preview.ns());
             root.addSubview(&panes);
             root.addSubview(&status);
+
+            toolbar.addSubview(&btn_prefs);
+            toolbar.addSubview(&btn_tree);
+            toolbar.addSubview(&btn_open);
+            toolbar.addSubview(&btn_clear);
+
+            tab_bar.addSubview(&btn_add_tab);
+            tab_bar.addSubview(&btn_close_tab);
+            tab_bar.addSubview(&btn_add_ref);
         }
 
         let mut me = Self {
-            root, panes, tree_scroll, tree_view, preview, tab_bar, status, selected_path,
-            btn_open, btn_clear, btn_tree, btn_prefs, btn_add_ref, btn_add_tab, btn_close_tab, btn_focus_tab, btn_bind_agent, btn_tree_wider, btn_tree_narrow, btn_prev_wider, btn_prev_narrow,
-            btn_copy_path, btn_copy_abs, btn_reveal, btn_preview_add, btn_preview_copy, btn_open_file,
-            state, pty: PtyHub::new(),
+            root,
+            panes,
+            file_tree,
+            preview_scroll,
+            preview,
+            toolbar,
+            tab_bar,
+            workspace_label,
+            status,
+            btn_prefs,
+            btn_tree,
+            btn_open,
+            btn_clear,
+            btn_add_ref,
+            btn_add_tab,
+            btn_close_tab,
+            btn_open_file,
+            btn_copy_path,
+            btn_copy_abs,
+            btn_reveal,
+            btn_preview_add,
+            btn_preview_copy,
+            btn_close_preview,
+            preview_menu,
+            split_tree,
+            split_preview,
+            state,
+            pty: PtyHub::new(),
             #[cfg(ghostty_kit)]
             ghostty: Arc::new(GhosttyPanes::new()),
-            tree_width: 220.0, preview_width: 280.0,
-            tree_entries: Vec::new(),
-            expanded_dirs: HashSet::new(),
-            selected_rel: None, mtm, tab_target: None,
+            tree_frac: 0.25,
+            preview_frac_of_rest: 0.5,
+            selected_rel: None,
+            mtm,
+            tab_target: None,
         };
         me.ensure_initial_tab();
         me.relayout();
@@ -189,103 +251,298 @@ impl TerminalController {
         self.relayout();
     }
 
+    pub fn apply_theme(
+        &mut self,
+        workbench: &ThemePreset,
+        editor: &ThemePreset,
+        terminal: &paiku_host::terminal_prefs::TerminalTheme,
+        dark_term: bool,
+    ) {
+        paint_rgb(&self.root, workbench.workbench.canvas);
+        paint_rgb(&self.toolbar, workbench.workbench.surface);
+        paint_rgb(&self.tab_bar, workbench.workbench.surface);
+        apply_label_ink(&self.workspace_label, workbench.workbench.ink);
+        self.file_tree
+            .apply_theme(workbench.workbench.surface, workbench.workbench.ink);
+        if let Some(bg) = crate::ui::theme::Rgb::from_hex(&terminal.background) {
+            paint_rgb(&self.panes, bg);
+        }
+        apply_editor_colors(
+            &self.preview,
+            editor.editor.background,
+            editor.editor.foreground,
+        );
+        self.split_tree.paint(workbench.workbench.outline_or_line());
+        self.split_preview.paint(workbench.workbench.outline_or_line());
+        #[cfg(ghostty_kit)]
+        {
+            self.ghostty.apply_theme_colors(
+                &terminal.background,
+                &terminal.foreground,
+                &terminal.cursor,
+                dark_term,
+            );
+        }
+        let _ = dark_term;
+    }
+
     pub fn wire_actions(&mut self, target: &AnyObject) {
         self.tab_target = Some(target as *const AnyObject);
-        wire_button(&self.btn_open, target, sel!(termOpen:));
-        wire_button(&self.btn_clear, target, sel!(termClear:));
+        // Prefs / Open… / Clear removed from chrome — menus still expose Preferences + Open folder.
         wire_button(&self.btn_tree, target, sel!(termTree:));
-        wire_button(&self.btn_prefs, target, sel!(showPreferences:));
         wire_button(&self.btn_add_ref, target, sel!(termAddRef:));
         wire_button(&self.btn_add_tab, target, sel!(termAddTab:));
         wire_button(&self.btn_close_tab, target, sel!(termCloseTab:));
-        wire_button(&self.btn_focus_tab, target, sel!(termFocusTab:));
-        wire_button(&self.btn_bind_agent, target, sel!(termBindAgent:));
-        wire_button(&self.btn_tree_narrow, target, sel!(termTreeNarrow:));
-        wire_button(&self.btn_tree_wider, target, sel!(termTreeWider:));
-        wire_button(&self.btn_prev_narrow, target, sel!(termPrevNarrow:));
-        wire_button(&self.btn_prev_wider, target, sel!(termPrevWider:));
+        wire_button(&self.btn_open_file, target, sel!(termOpenFile:));
         wire_button(&self.btn_copy_path, target, sel!(termCopyPath:));
         wire_button(&self.btn_copy_abs, target, sel!(termCopyAbs:));
         wire_button(&self.btn_reveal, target, sel!(termReveal:));
-        wire_button(&self.btn_open_file, target, sel!(termOpenFile:));
         wire_button(&self.btn_preview_add, target, sel!(termPreviewAdd:));
         wire_button(&self.btn_preview_copy, target, sel!(termPreviewCopy:));
+        wire_button(&self.btn_close_preview, target, sel!(termClosePreview:));
+        self.split_tree.set_target(target);
+        self.split_preview.set_target(target);
+        self.install_preview_context_menu(target);
+        self.file_tree.wire_target(target);
+        self.rebuild_tabs();
+        self.reload_tree();
     }
 
-    pub fn view(&self) -> &NSView { &self.root }
+    fn install_preview_context_menu(&mut self, target: &AnyObject) {
+        let mtm = self.mtm;
+        // Clear prior items (re-wire safe).
+        while self.preview_menu.numberOfItems() > 0 {
+            self.preview_menu.removeItemAtIndex(0);
+        }
+        unsafe {
+            let add = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Add to Terminal"),
+                Some(sel!(termPreviewAdd:)),
+                &NSString::from_str(""),
+            );
+            add.setTarget(Some(target));
+            self.preview_menu.addItem(&add);
+
+            let copy = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Copy location"),
+                Some(sel!(termPreviewCopy:)),
+                &NSString::from_str(""),
+            );
+            copy.setTarget(Some(target));
+            self.preview_menu.addItem(&copy);
+
+            self.preview_menu.addItem(&NSMenuItem::separatorItem(mtm));
+
+            let close = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Close Preview"),
+                Some(sel!(termClosePreview:)),
+                &NSString::from_str(""),
+            );
+            close.setTarget(Some(target));
+            self.preview_menu.addItem(&close);
+
+            self.preview.setMenu(Some(&self.preview_menu));
+        }
+    }
+
+    pub fn view(&self) -> &NSView {
+        &self.root
+    }
+
+    pub fn drag_split(&mut self, kind: i64, delta: f64) {
+        let w = self.root.bounds().size.width.max(1.0);
+        const MIN_TREE: f64 = 140.0;
+        const MIN_PREVIEW: f64 = 160.0;
+        const MIN_TERM: f64 = 200.0;
+        const SPLIT_W: f64 = 6.0;
+        let tree_open = *self.state.tree_open.lock();
+        if !tree_open {
+            return;
+        }
+        let has_preview = self.selected_rel.is_some();
+        if kind == SPLIT_TREE {
+            let mut tw = (self.tree_frac * w) + delta;
+            let max_tw = (w - MIN_TERM - SPLIT_W).max(MIN_TREE);
+            tw = tw.clamp(MIN_TREE, max_tw);
+            self.tree_frac = (tw / w).clamp(0.12, 0.55);
+        } else if kind == SPLIT_PREVIEW && has_preview {
+            let tw = (self.tree_frac * w).clamp(MIN_TREE, w - MIN_TERM);
+            let rest = (w - tw - SPLIT_W * 2.0).max(1.0);
+            let mut pw = (self.preview_frac_of_rest * rest) + delta;
+            pw = pw.clamp(MIN_PREVIEW, (rest - MIN_TERM).max(MIN_PREVIEW));
+            self.preview_frac_of_rest = (pw / rest).clamp(0.2, 0.75);
+        }
+        self.relayout();
+    }
 
     pub fn relayout(&mut self) {
         let bounds = self.root.bounds();
         let w = bounds.size.width;
         let h = bounds.size.height;
-        let toolbar_h = 36.0;
-        let tab_h = 32.0;
-        let status_h = 22.0;
-        let explorer_tools = 28.0;
-        let body_y = status_h;
-        let body_h = (h - toolbar_h - tab_h - status_h).max(40.0);
+        // One chrome owner is the app nav. Terminal only keeps the tab strip.
+        let toolbar_h = 0.0;
+        let tab_h = tokens::TAB_H;
+        let status_h = 0.0;
+        let body_y = 0.0;
+        let body_h = (h - tab_h).max(40.0);
         let tree_open = *self.state.tree_open.lock();
-        let tw = if tree_open { self.tree_width } else { 0.0 };
-        let pw = if tree_open { self.preview_width } else { 0.0 };
-        let panes_x = tw + if tree_open { pw } else { 0.0 };
-        let panes_w = (w - panes_x).max(120.0);
-
-        // toolbar y
-        let ty = h - toolbar_h + 4.0;
-        unsafe {
-            self.btn_open.setFrame(NSRect::new(NSPoint::new(8.0, ty), NSSize::new(72.0, 28.0)));
-            self.btn_clear.setFrame(NSRect::new(NSPoint::new(88.0, ty), NSSize::new(64.0, 28.0)));
-            self.btn_tree.setFrame(NSRect::new(NSPoint::new(160.0, ty), NSSize::new(56.0, 28.0)));
-            self.btn_prefs.setFrame(NSRect::new(NSPoint::new(224.0, ty), NSSize::new(64.0, 28.0)));
-            self.btn_add_ref.setFrame(NSRect::new(NSPoint::new(296.0, ty), NSSize::new(72.0, 28.0)));
-            self.btn_add_tab.setFrame(NSRect::new(NSPoint::new(376.0, ty), NSSize::new(32.0, 28.0)));
-            self.btn_close_tab.setFrame(NSRect::new(NSPoint::new(416.0, ty), NSSize::new(84.0, 28.0)));
-            self.btn_focus_tab.setFrame(NSRect::new(NSPoint::new(508.0, ty), NSSize::new(72.0, 28.0)));
-            self.btn_bind_agent.setFrame(NSRect::new(NSPoint::new(588.0, ty), NSSize::new(96.0, 28.0)));
-            self.selected_path.setFrame(NSRect::new(NSPoint::new(590.0, ty + 2.0), NSSize::new((w - 600.0).max(80.0), 24.0)));
-
-            self.tab_bar.setFrame(NSRect::new(NSPoint::new(0.0, h - toolbar_h - tab_h), NSSize::new(w, tab_h)));
-            let tree_h = (body_h - explorer_tools).max(20.0);
-            self.tree_scroll.setFrame(NSRect::new(NSPoint::new(0.0, body_y + explorer_tools), NSSize::new(tw, tree_h)));
-            self.tree_scroll.setHidden(!tree_open);
-            self.btn_copy_path.setFrame(NSRect::new(NSPoint::new(4.0, body_y), NSSize::new(88.0, 24.0)));
-            self.btn_copy_abs.setFrame(NSRect::new(NSPoint::new(96.0, body_y), NSSize::new(80.0, 24.0)));
-            self.btn_reveal.setFrame(NSRect::new(NSPoint::new(180.0, body_y), NSSize::new(72.0, 24.0)));
-            self.btn_open_file.setFrame(NSRect::new(NSPoint::new(256.0, body_y), NSSize::new(84.0, 24.0)));
-            self.btn_tree_narrow.setFrame(NSRect::new(NSPoint::new(348.0, body_y), NSSize::new(56.0, 24.0)));
-            self.btn_tree_wider.setFrame(NSRect::new(NSPoint::new(408.0, body_y), NSSize::new(56.0, 24.0)));
-            self.btn_prev_narrow.setFrame(NSRect::new(NSPoint::new(468.0, body_y), NSSize::new(56.0, 24.0)));
-            self.btn_prev_wider.setFrame(NSRect::new(NSPoint::new(528.0, body_y), NSSize::new(56.0, 24.0)));
-            for b in [&self.btn_copy_path, &self.btn_copy_abs, &self.btn_reveal, &self.btn_open_file, &self.btn_tree_narrow, &self.btn_tree_wider, &self.btn_prev_narrow, &self.btn_prev_wider] {
-                b.setHidden(!tree_open);
+        let has_preview = self.selected_rel.is_some();
+        const MIN_TREE: f64 = 140.0;
+        const MIN_PREVIEW: f64 = 160.0;
+        const MIN_TERM: f64 = 200.0;
+        const SPLIT_W: f64 = 6.0;
+        let (tw, pw, panes_x, panes_w) = if tree_open {
+            let tw = (w * self.tree_frac).clamp(MIN_TREE, (w - MIN_TERM - SPLIT_W).max(MIN_TREE));
+            if has_preview {
+                let rest = (w - tw - SPLIT_W * 2.0).max(MIN_TERM + MIN_PREVIEW);
+                let pw = (rest * self.preview_frac_of_rest)
+                    .clamp(MIN_PREVIEW, (rest - MIN_TERM).max(MIN_PREVIEW));
+                let panes_x = tw + SPLIT_W + pw + SPLIT_W;
+                let panes_w = (w - panes_x).max(MIN_TERM);
+                (tw, pw, panes_x, panes_w)
+            } else {
+                let panes_x = tw + SPLIT_W;
+                let panes_w = (w - panes_x).max(MIN_TERM);
+                (tw, 0.0, panes_x, panes_w)
             }
-            self.preview.setFrame(NSRect::new(NSPoint::new(tw, body_y + explorer_tools), NSSize::new(pw, tree_h)));
-            self.preview.setHidden(!tree_open);
-            self.btn_preview_add.setFrame(NSRect::new(NSPoint::new(tw + 4.0, body_y), NSSize::new(120.0, 24.0)));
-            self.btn_preview_copy.setFrame(NSRect::new(NSPoint::new(tw + 128.0, body_y), NSSize::new(84.0, 24.0)));
-            self.btn_preview_add.setHidden(!tree_open);
-            self.btn_preview_copy.setHidden(!tree_open);
-            self.panes.setFrame(NSRect::new(NSPoint::new(panes_x, body_y), NSSize::new(panes_w, body_h)));
-            self.status.setFrame(NSRect::new(NSPoint::new(8.0, 2.0), NSSize::new(w - 16.0, 18.0)));
+        } else {
+            (0.0, 0.0, 0.0, w.max(MIN_TERM))
+        };
+
+        unsafe {
+            self.toolbar.setHidden(true);
+            self.btn_prefs.setHidden(true);
+            self.btn_tree.setHidden(true);
+            self.btn_open.setHidden(true);
+            self.btn_clear.setHidden(true);
+            // No permanent tree/footer button strip.
+            for b in [
+                &self.btn_open_file,
+                &self.btn_copy_path,
+                &self.btn_copy_abs,
+                &self.btn_reveal,
+            ] {
+                b.setHidden(true);
+            }
+            self.status.setHidden(true);
+
+            self.tab_bar.setFrame(NSRect::new(
+                NSPoint::new(0.0, h - tab_h),
+                NSSize::new(w, tab_h),
+            ));
+
+            // Folder name sits above the outline when the tree is open.
+            let tree_header_h = if tree_open { tokens::TAB_H } else { 0.0 };
+            let tree_list_h = (body_h - tree_header_h).max(0.0);
+            self.workspace_label.setFrame(NSRect::new(
+                NSPoint::new(tokens::SPACE_2, body_y + tree_list_h),
+                NSSize::new((tw - tokens::SPACE_2).max(0.0), tree_header_h),
+            ));
+            self.workspace_label.setHidden(!tree_open);
+            self.file_tree.scroll.setFrame(NSRect::new(
+                NSPoint::new(0.0, body_y),
+                NSSize::new(tw, tree_list_h),
+            ));
+            self.file_tree.scroll.setHidden(!tree_open);
+
+            let preview_visible = tree_open && has_preview;
+            let preview_x = if tree_open { tw + SPLIT_W } else { 0.0 };
+            self.preview_scroll.setFrame(NSRect::new(
+                NSPoint::new(preview_x, body_y),
+                NSSize::new(pw, body_h),
+            ));
+            self.preview_scroll.setHidden(!preview_visible);
+            self.btn_preview_add.setHidden(true);
+            self.btn_preview_copy.setHidden(true);
+            self.btn_close_preview.setFrame(NSRect::new(
+                NSPoint::new(preview_x + pw - 26.0, body_y + body_h - 24.0),
+                NSSize::new(22.0, 20.0),
+            ));
+            self.btn_close_preview.setHidden(!preview_visible);
+            if preview_visible && pw > 40.0 {
+                let _: () = msg_send![
+                    &*self.preview,
+                    setFrame: NSRect::new(
+                        NSPoint::new(0.0, 0.0),
+                        NSSize::new(pw, body_h.max(200.0))
+                    )
+                ];
+                configure_wrapping_text_view(&self.preview, pw, tokens::SPACE_4);
+            }
+
+            // Splitters between tree|rest and preview|terminal.
+            self.split_tree.ns().setFrame(NSRect::new(
+                NSPoint::new(tw, body_y),
+                NSSize::new(SPLIT_W, body_h),
+            ));
+            self.split_tree.ns().setHidden(!tree_open);
+            self.split_preview.ns().setFrame(NSRect::new(
+                NSPoint::new(preview_x + pw, body_y),
+                NSSize::new(SPLIT_W, body_h),
+            ));
+            self.split_preview.ns().setHidden(!preview_visible);
+
+            self.panes.setFrame(NSRect::new(
+                NSPoint::new(panes_x, body_y),
+                NSSize::new(panes_w, body_h),
+            ));
+            let _ = toolbar_h;
+            let _ = status_h;
         }
         #[cfg(ghostty_kit)]
-        { self.ghostty.layout_active(&self.panes); }
+        {
+            self.ghostty.layout_active(&self.panes);
+        }
         self.refresh_workspace_label();
     }
 
     fn refresh_workspace_label(&self) {
-        let ws = self.state.workspace_cwd.lock().as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "(no workspace)".into());
-        let pack = self.state.host.status().pack_path;
+        let label = self
+            .state
+            .workspace_cwd
+            .lock()
+            .as_ref()
+            .and_then(|p| {
+                p.file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .or_else(|| Some(p.display().to_string()))
+            })
+            .unwrap_or_else(|| "No folder".into());
+        self.workspace_label
+            .setStringValue(&NSString::from_str(&label));
         let sel = self.selected_rel.clone().unwrap_or_default();
-        self.status.setStringValue(&NSString::from_str(&format!("Workspace: {ws}  ·  Pack: {pack}  ·  File: {sel}")));
+        let status = if sel.is_empty() {
+            String::new()
+        } else {
+            format!("{sel}")
+        };
+        self.status.setStringValue(&NSString::from_str(&status));
+    }
+
+    pub fn set_status(&self, text: &str) {
+        self.status.setStringValue(&NSString::from_str(text));
     }
 
     pub fn ensure_initial_tab(&mut self) {
         let mut tabs = self.state.tabs.lock();
         if tabs.is_empty() {
-            let cwd = self.state.workspace_cwd.lock().clone().unwrap_or_else(home_cwd);
+            let cwd = self
+                .state
+                .workspace_cwd
+                .lock()
+                .clone()
+                .unwrap_or_else(home_cwd);
             let id = Uuid::new_v4().to_string();
-            tabs.push(TabState { id: id.clone(), title: "Terminal 1".into(), cwd, agent_kind: None, agent_session_id: None });
+            tabs.push(TabState {
+                id: id.clone(),
+                title: "Terminal 1".into(),
+                cwd,
+                agent_kind: None,
+                agent_session_id: None,
+            });
             *self.state.focused_tab_id.lock() = Some(id);
         }
         drop(tabs);
@@ -295,10 +552,21 @@ impl TerminalController {
     }
 
     pub fn add_tab(&mut self) {
-        let cwd = self.state.workspace_cwd.lock().clone().unwrap_or_else(home_cwd);
+        let cwd = self
+            .state
+            .workspace_cwd
+            .lock()
+            .clone()
+            .unwrap_or_else(home_cwd);
         let id = Uuid::new_v4().to_string();
         let n = self.state.tabs.lock().len() + 1;
-        self.state.tabs.lock().push(TabState { id: id.clone(), title: format!("Terminal {n}"), cwd, agent_kind: None, agent_session_id: None });
+        self.state.tabs.lock().push(TabState {
+            id: id.clone(),
+            title: format!("Terminal {n}"),
+            cwd,
+            agent_kind: None,
+            agent_session_id: None,
+        });
         *self.state.focused_tab_id.lock() = Some(id);
         self.rebuild_tabs();
         self.activate_focused();
@@ -307,50 +575,38 @@ impl TerminalController {
 
     pub fn close_focused_tab(&mut self) {
         let focused = self.state.focused_tab_id.lock().clone();
-        let Some(id) = focused else { return };
-        #[cfg(ghostty_kit)]
-        { self.ghostty.remove(&id); }
-        self.pty.close(&id);
+        let Some(id) = focused else {
+            return;
+        };
         {
             let mut tabs = self.state.tabs.lock();
             tabs.retain(|t| t.id != id);
+            if tabs.is_empty() {
+                drop(tabs);
+                self.ensure_initial_tab();
+                return;
+            }
             *self.state.focused_tab_id.lock() = tabs.first().map(|t| t.id.clone());
         }
-        if self.state.tabs.lock().is_empty() {
-            self.add_tab();
-        } else {
-            self.rebuild_tabs();
-            self.activate_focused();
-            self.state.save_session();
+        #[cfg(ghostty_kit)]
+        {
+            self.ghostty.remove(&id);
         }
+        self.rebuild_tabs();
+        self.activate_focused();
+        self.state.save_session();
     }
 
     pub fn focus_tab_at(&mut self, one_based: usize) {
-        if one_based == 0 { return; }
-        let id = self.state.tabs.lock().get(one_based - 1).map(|t| t.id.clone());
-        if let Some(id) = id {
-            *self.state.focused_tab_id.lock() = Some(id);
-            self.rebuild_tabs();
-            self.activate_focused();
-            self.state.save_session();
+        if one_based == 0 {
+            return;
         }
-    }
-
-    pub fn bump_tree_width(&mut self, delta: f64) {
-        self.tree_width = (self.tree_width + delta).clamp(120.0, 480.0);
-        self.relayout();
-    }
-
-    pub fn bump_preview_width(&mut self, delta: f64) {
-        self.preview_width = (self.preview_width + delta).clamp(160.0, 560.0);
-        self.relayout();
-    }
-
-    pub fn focus_tab_number(&mut self) {
-        let raw = self.selected_path.stringValue().to_string();
-        let Ok(n) = raw.trim().parse::<usize>() else { return };
-        if n == 0 { return; }
-        let id = self.state.tabs.lock().get(n - 1).map(|t| t.id.clone());
+        let id = self
+            .state
+            .tabs
+            .lock()
+            .get(one_based - 1)
+            .map(|t| t.id.clone());
         if let Some(id) = id {
             *self.state.focused_tab_id.lock() = Some(id);
             self.rebuild_tabs();
@@ -361,14 +617,39 @@ impl TerminalController {
 
     fn rebuild_tabs(&mut self) {
         unsafe {
-            for v in self.tab_bar.subviews().iter() { v.removeFromSuperview(); }
+            // Remove prior tab pills only (keep + / × / Add ref which are fields on tab_bar).
+            let keep: [*const NSView; 3] = [
+                Retained::as_ptr(&self.btn_add_tab) as *const NSView,
+                Retained::as_ptr(&self.btn_close_tab) as *const NSView,
+                Retained::as_ptr(&self.btn_add_ref) as *const NSView,
+            ];
+            let subviews = self.tab_bar.subviews();
+            let mut to_remove = Vec::new();
+            for v in subviews.iter() {
+                let ptr = Retained::as_ptr(&v) as *const NSView;
+                if !keep.contains(&ptr) {
+                    to_remove.push(v);
+                }
+            }
+            for v in to_remove {
+                v.removeFromSuperview();
+            }
         }
         let tabs = self.state.tabs.lock().clone();
         let focused = self.state.focused_tab_id.lock().clone();
-        let mut x = 8.0;
+        let mut x = 40.0; // after +
         for (i, tab) in tabs.iter().enumerate() {
-            let title = if Some(&tab.id) == focused.as_ref() { format!("● {}. {}", i + 1, tab.title) } else { format!("{}. {}", i + 1, tab.title) };
-            let btn = rounded_button(self.mtm, &title, NSRect::new(NSPoint::new(x, 2.0), NSSize::new(140.0, 26.0)));
+            let title = if Some(&tab.id) == focused.as_ref() {
+                format!("● {}", tab.title)
+            } else {
+                tab.title.clone()
+            };
+            let w = (title.len() as f64 * 7.5 + 24.0).clamp(72.0, 160.0);
+            let btn = rounded_button(
+                self.mtm,
+                &title,
+                NSRect::new(NSPoint::new(x, 2.0), NSSize::new(w, 26.0)),
+            );
             unsafe {
                 btn.setTag((i as isize) + 1);
                 if let Some(target) = self.tab_target {
@@ -377,19 +658,47 @@ impl TerminalController {
                 }
                 self.tab_bar.addSubview(&btn);
             }
-            x += 148.0;
+            x += w + 4.0;
+        }
+        self.layout_tab_controls_at(x);
+    }
+
+    fn layout_tab_controls_at(&self, after_pills_x: f64) {
+        unsafe {
+            self.btn_add_tab
+                .setFrame(NSRect::new(NSPoint::new(8.0, 2.0), NSSize::new(28.0, 26.0)));
+            self.btn_close_tab.setFrame(NSRect::new(
+                NSPoint::new(after_pills_x + 4.0, 2.0),
+                NSSize::new(28.0, 26.0),
+            ));
+            self.btn_add_ref.setFrame(NSRect::new(
+                NSPoint::new(after_pills_x + 40.0, 2.0),
+                NSSize::new(72.0, 26.0),
+            ));
         }
     }
 
     pub fn activate_focused(&mut self) {
         let focused = self.state.focused_tab_id.lock().clone();
-        let Some(id) = focused else { return };
-        let cwd = self.state.tabs.lock().iter().find(|t| t.id == id).map(|t| t.cwd.display().to_string()).unwrap_or_default();
+        let Some(id) = focused else {
+            return;
+        };
+        let cwd = self
+            .state
+            .tabs
+            .lock()
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.cwd.display().to_string())
+            .unwrap_or_default();
         #[cfg(ghostty_kit)]
         {
             if let Err(err) = self.ghostty.show_in_parent(self.mtm, &id, &self.panes, &cwd) {
                 eprintln!("ghostty show failed ({err}); PTY fallback");
+                self.set_status(&format!("Terminal fallback: {err}"));
                 let _ = self.pty.create(PathBuf::from(&cwd).as_path());
+            } else {
+                self.set_status("");
             }
         }
         #[cfg(not(ghostty_kit))]
@@ -400,7 +709,9 @@ impl TerminalController {
         if *self.state.auto_resume.lock() {
             let tab = self.state.tabs.lock().iter().find(|t| t.id == id).cloned();
             if let Some(tab) = tab {
-                if let (Some(kind), Some(sid)) = (tab.agent_kind.as_deref(), tab.agent_session_id.as_deref()) {
+                if let (Some(kind), Some(sid)) =
+                    (tab.agent_kind.as_deref(), tab.agent_session_id.as_deref())
+                {
                     if let Some(cmd) = resume_command(kind, sid) {
                         self.inject_to_focused(&format!("{cmd}\n"));
                     }
@@ -410,151 +721,136 @@ impl TerminalController {
     }
 
     pub fn inject_to_focused(&self, text: &str) {
-        let Some(id) = self.state.focused_tab_id.lock().clone() else { return };
+        let Some(id) = self.state.focused_tab_id.lock().clone() else {
+            return;
+        };
         #[cfg(ghostty_kit)]
-        { if self.ghostty.inject_text(&id, text) { return; } }
+        {
+            if self.ghostty.inject_text(&id, text) {
+                return;
+            }
+        }
         let _ = self.pty.inject_text(&id, text);
     }
 
-    pub fn selected_path_text(&self) -> String {
-        self.selected_path.stringValue().to_string()
-    }
-
     pub fn add_ref_selected(&self) {
-        let path = self.selected_rel.clone().unwrap_or_else(|| self.selected_path.stringValue().to_string());
-        if path.trim().is_empty() { return; }
+        let Some(path) = self.selected_rel.clone() else {
+            self.set_status("Select a file in the tree first.");
+            return;
+        };
         self.inject_to_focused(&format!(" {path} "));
     }
 
     pub fn set_workspace(&mut self, path: PathBuf) {
         *self.state.workspace_cwd.lock() = Some(path.clone());
-        if let Some(id) = self.state.focused_tab_id.lock().clone() {
-            if let Some(tab) = self.state.tabs.lock().iter_mut().find(|t| t.id == id) { tab.cwd = path.clone(); }
+        let mut prefs = paiku_host::terminal_prefs::load_prefs();
+        prefs.workspace_cwd = Some(path.display().to_string());
+        let _ = paiku_host::terminal_prefs::save_prefs(&prefs);
+        // IMPORTANT: clone then drop the MutexGuard before inject_to_focused.
+        // Rust 2021 keeps if-let scrutinee temporaries for the whole block — locking
+        // focused_tab_id again inside inject_to_focused deadlocks (parking_lot non-reentrant).
+        let focused = self.state.focused_tab_id.lock().clone();
+        if let Some(id) = focused {
+            if let Some(tab) = self.state.tabs.lock().iter_mut().find(|t| t.id == id) {
+                tab.cwd = path.clone();
+            }
             let quoted = path.display().to_string().replace('\'', "'\\''");
             self.inject_to_focused(&format!("cd '{quoted}'\n"));
         }
+        self.selected_rel = None;
+        self.file_tree.clear_selection();
+        // Open folder → show the NSOutlineView tree immediately.
+        *self.state.tree_open.lock() = true;
         self.reload_tree();
-        self.refresh_workspace_label();
+        self.relayout();
         self.state.save_session();
+        self.set_status("");
     }
 
     pub fn clear_workspace(&mut self) {
         *self.state.workspace_cwd.lock() = None;
+        let mut prefs = paiku_host::terminal_prefs::load_prefs();
+        prefs.workspace_cwd = None;
+        let _ = paiku_host::terminal_prefs::save_prefs(&prefs);
         self.selected_rel = None;
-        self.reload_tree();
-        self.refresh_workspace_label();
+        self.file_tree.reload(None);
+        self.relayout();
         self.state.save_session();
+        self.set_status("");
     }
 
     pub fn toggle_tree(&mut self) {
         let mut open = self.state.tree_open.lock();
         *open = !*open;
+        let now_open = *open;
         drop(open);
+        if now_open {
+            self.reload_tree();
+        }
+        self.relayout();
+    }
+
+    pub fn close_preview(&mut self) {
+        self.selected_rel = None;
+        self.file_tree.clear_selection();
         self.relayout();
     }
 
     pub fn reload_tree(&mut self) {
-        self.tree_entries.clear();
-        let Some(root) = self.state.workspace_cwd.lock().clone() else {
-            self.tree_view.setString(&NSString::from_str("Open a workspace folder."));
-            return;
-        };
-        let mut lines = String::new();
-        self.append_tree_level(&root, "", 0, &mut lines);
-        if lines.is_empty() {
-            lines = "(empty folder)\n".into();
-        }
-        self.tree_view.setString(&NSString::from_str(&lines));
-    }
-
-    fn append_tree_level(
-        &mut self,
-        root: &std::path::Path,
-        relative: &str,
-        depth: usize,
-        lines: &mut String,
-    ) {
-        let entries = workspace_fs::list_dir(root, relative).unwrap_or_default();
-        let indent = "  ".repeat(depth);
-        for e in entries {
-            let is_dir = matches!(e.kind, EntryKind::Dir);
-            let mark = if is_dir {
-                if self.expanded_dirs.contains(&e.path) {
-                    "▾ "
-                } else {
-                    "▸ "
-                }
-            } else {
-                "  "
-            };
-            let n = self.tree_entries.len() + 1;
-            lines.push_str(&format!("{n}. {indent}{mark}{}\n", e.name));
-            self.tree_entries.push((e.path.clone(), is_dir));
-            if is_dir && self.expanded_dirs.contains(&e.path) {
-                self.append_tree_level(root, &e.path, depth + 1, lines);
-            }
-        }
+        let root = self.state.workspace_cwd.lock().clone();
+        self.file_tree.reload(root.as_deref());
     }
 
     fn selected_tree_path(&self) -> Option<String> {
-        if let Some(p) = &self.selected_rel { return Some(p.clone()); }
-        let raw = self.selected_path.stringValue().to_string();
-        if let Ok(n) = raw.trim().parse::<usize>() {
-            if n > 0 {
-                return self.tree_entries.get(n - 1).map(|(p, _)| p.clone());
-            }
+        self.selected_rel.clone()
+    }
+
+    /// Outline selection → file preview (dirs expand via AppKit disclosure).
+    pub fn handle_outline_selection(&mut self) {
+        let Some((path, is_dir)) = self.file_tree.take_pending_selection() else {
+            return;
+        };
+        if is_dir {
+            return;
         }
-        let loc = self.tree_view.selectedRange().location;
-        let text = self.tree_view.string().to_string();
-        let line = text.get(..loc.min(text.len())).map(|p| p.chars().filter(|c| *c == '\n').count() + 1)?;
-        self.tree_entries.get(line.saturating_sub(1)).map(|(p, _)| p.clone())
+        self.selected_rel = Some(path.clone());
+        self.preview_file(&path);
+        self.relayout();
     }
 
     pub fn open_selected_file(&mut self) {
-        let Some(rel) = self.selected_tree_path() else { return };
-        let is_dir = self
-            .tree_entries
-            .iter()
-            .find(|(p, _)| p == &rel)
-            .map(|(_, d)| *d)
-            .unwrap_or(false);
-        self.selected_rel = Some(rel.clone());
-        self.selected_path.setStringValue(&NSString::from_str(&rel));
-        if is_dir {
-            if self.expanded_dirs.contains(&rel) {
-                self.expanded_dirs.remove(&rel);
-                // Collapse nested expansions under this dir.
-                self.expanded_dirs
-                    .retain(|p| !(p.starts_with(&format!("{rel}/"))));
-            } else {
-                self.expanded_dirs.insert(rel);
-            }
-            self.reload_tree();
-        } else {
+        // Kept for legacy Open wiring — selection already drives preview.
+        if let Some(rel) = self.selected_rel.clone() {
             self.preview_file(&rel);
+            self.relayout();
         }
-        self.refresh_workspace_label();
     }
 
     pub fn preview_file(&self, relative: &str) {
-        let Some(root) = self.state.workspace_cwd.lock().clone() else { return };
+        let Some(root) = self.state.workspace_cwd.lock().clone() else {
+            return;
+        };
         match workspace_fs::read_file(&root, relative) {
-            Ok(content) => {
-                let text = match content {
-                    workspace_fs::FileContent::Text { content, .. } => content,
-                    workspace_fs::FileContent::Binary { message, .. } => message,
-                    workspace_fs::FileContent::TooLarge { message, .. } => message,
-                };
-                self.preview.setString(&NSString::from_str(&text));
+            Ok(workspace_fs::FileContent::Text { content, .. }) => {
+                self.preview.setString(&NSString::from_str(&content))
             }
-            Err(err) => self.preview.setString(&NSString::from_str(&format!("Error: {err}"))),
+            Ok(_) => self
+                .preview
+                .setString(&NSString::from_str("(binary or unsupported file)")),
+            Err(err) => self
+                .preview
+                .setString(&NSString::from_str(&format!("Error: {err}"))),
         }
     }
 
     pub fn copy_selected_path(&self, absolute: bool) {
-        let Some(rel) = self.selected_tree_path() else { return };
+        let Some(rel) = self.selected_tree_path() else {
+            return;
+        };
         let text = if absolute {
-            let Some(root) = self.state.workspace_cwd.lock().clone() else { return };
+            let Some(root) = self.state.workspace_cwd.lock().clone() else {
+                return;
+            };
             root.join(&rel).display().to_string()
         } else {
             rel
@@ -563,12 +859,16 @@ impl TerminalController {
     }
 
     pub fn reveal_selected(&self) {
-        let Some(rel) = self.selected_tree_path() else { return };
-        let Some(root) = self.state.workspace_cwd.lock().clone() else { return };
-        let path = root.join(&rel);
-        if let Ok((cmd, args)) = workspace_fs::reveal_command(&path) {
-            let _ = std::process::Command::new(cmd).args(args).status();
-        }
+        let Some(rel) = self.selected_tree_path() else {
+            return;
+        };
+        let Some(root) = self.state.workspace_cwd.lock().clone() else {
+            return;
+        };
+        let path = root.join(rel);
+        let _ = std::process::Command::new("open")
+            .args(["-R", &path.display().to_string()])
+            .status();
     }
 
     fn line_ref_from_preview(&self) -> Option<String> {
@@ -576,15 +876,20 @@ impl TerminalController {
         let text = self.preview.string().to_string();
         let range = self.preview.selectedRange();
         if range.length == 0 {
-            return Some(format!("{rel}:1"));
+            return Some(rel);
         }
-        let start = range.location.min(text.len());
-        let end = (range.location + range.length).min(text.len());
-        let start_line = text.get(..start).map(|p| p.chars().filter(|c| *c == '\n').count() + 1)?;
-        let end_line = text.get(..end).map(|p| p.chars().filter(|c| *c == '\n').count() + 1)?;
-        let a = start_line.min(end_line);
-        let b = start_line.max(end_line);
-        Some(if a == b { format!("{rel}:{a}") } else { format!("{rel}:{a}-{b}") })
+        let start = range.location as usize;
+        let end = (range.location + range.length) as usize;
+        let before = text.get(..start.min(text.len())).unwrap_or("");
+        let selected = text.get(start.min(text.len())..end.min(text.len())).unwrap_or("");
+        let start_line = before.chars().filter(|c| *c == '\n').count() + 1;
+        let extra = selected.chars().filter(|c| *c == '\n').count();
+        let end_line = start_line + extra;
+        if end_line > start_line {
+            Some(format!("{rel}:{start_line}-{end_line}"))
+        } else {
+            Some(format!("{rel}:{start_line}"))
+        }
     }
 
     pub fn preview_add_to_terminal(&self) {
@@ -600,19 +905,31 @@ impl TerminalController {
     }
 
     pub fn restore_previous_session(&mut self) {
-        let Some(prev) = paiku_host::session::load_previous_session() else { return };
-        *self.state.workspace_cwd.lock() = prev.workspace_cwd.as_ref().map(PathBuf::from);
-        *self.state.auto_resume.lock() = prev.auto_resume_agent_sessions;
-        let tabs: Vec<TabState> = prev.tabs.into_iter().map(|t| TabState {
-            id: t.id, title: t.title,
-            cwd: t.cwd.map(PathBuf::from).unwrap_or_else(home_cwd),
-            agent_kind: t.agent_kind, agent_session_id: t.agent_session_id,
-        }).collect();
+        let Some(prev) = paiku_host::session::load_session() else {
+            self.set_status("No previous session.");
+            return;
+        };
+        *self.state.workspace_cwd.lock() = prev.workspace_cwd.map(PathBuf::from);
         *self.state.focused_tab_id.lock() = prev.focused_tab_id;
-        *self.state.tabs.lock() = tabs;
+        {
+            let mut tabs = self.state.tabs.lock();
+            tabs.clear();
+            for t in prev.tabs {
+                tabs.push(TabState {
+                    id: t.id,
+                    title: t.title,
+                    cwd: t
+                        .cwd
+                        .map(PathBuf::from)
+                        .unwrap_or_else(home_cwd),
+                    agent_kind: t.agent_kind,
+                    agent_session_id: t.agent_session_id,
+                });
+            }
+        }
         self.rebuild_tabs();
-        self.activate_focused();
         self.reload_tree();
-        self.refresh_workspace_label();
+        self.activate_focused();
+        self.relayout();
     }
 }

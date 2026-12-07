@@ -1,23 +1,85 @@
-//! Preferences panel — workbench/editor/terminal themes + clipboard access + auto-resume.
+//! Preferences panel — workbench/editor/terminal themes + clipboard + auto-resume.
+//! Theme / clipboard / auto-resume use `NSPopUpButton` selects (not free-text fields).
 
 use crate::ui::actions::wire_button;
+use crate::ui::tokens;
 use crate::ui::widgets::{label, paint_cream, rounded_button};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{msg_send, sel, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSButton, NSTextField, NSView, NSWindow, NSWindowStyleMask};
+use objc2_app_kit::{NSButton, NSPopUpButton, NSView, NSWindow, NSWindowStyleMask};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use paiku_host::terminal_prefs::{self, TerminalPrefs};
 
+/// Display label → stored theme id (same catalog as desktop `THEME_PRESETS`).
+const THEME_OPTIONS: &[(&str, &str)] = &[
+    ("Paiku Soft", "paiku-soft"),
+    ("Light+", "light-plus"),
+    ("Quiet Light", "quiet-light"),
+    ("Dark+", "dark-plus"),
+    ("Solarized Dark", "solarized-dark"),
+    ("Monokai", "monokai"),
+];
+
+const CLIPBOARD_OPTIONS: &[(&str, &str)] = &[
+    ("Ask", "ask"),
+    ("Allow", "allow"),
+    ("Deny", "deny"),
+];
+
+const BOOL_OPTIONS: &[(&str, &str)] = &[("Yes", "true"), ("No", "false")];
+
 pub struct PrefsController {
     window: Retained<NSWindow>,
-    clipboard_field: Retained<NSTextField>,
-    workbench_field: Retained<NSTextField>,
-    editor_field: Retained<NSTextField>,
-    terminal_field: Retained<NSTextField>,
-    auto_resume_field: Retained<NSTextField>,
+    workbench_popup: Retained<NSPopUpButton>,
+    editor_popup: Retained<NSPopUpButton>,
+    terminal_popup: Retained<NSPopUpButton>,
+    clipboard_popup: Retained<NSPopUpButton>,
+    auto_resume_popup: Retained<NSPopUpButton>,
     btn_save: Retained<NSButton>,
     btn_close: Retained<NSButton>,
+}
+
+fn popup(
+    mtm: MainThreadMarker,
+    frame: NSRect,
+    options: &[(&str, &str)],
+) -> Retained<NSPopUpButton> {
+    let btn = unsafe {
+        let b = NSPopUpButton::alloc(mtm);
+        let b: Retained<NSPopUpButton> = msg_send![b, initWithFrame: frame pullsDown: false];
+        b
+    };
+    unsafe {
+        btn.removeAllItems();
+        for (label, _id) in options {
+            btn.addItemWithTitle(&NSString::from_str(label));
+        }
+    }
+    btn
+}
+
+fn select_by_id(popup: &NSPopUpButton, options: &[(&str, &str)], id: &str) {
+    let normalized = if id == "default" { "paiku-soft" } else { id };
+    let label = options
+        .iter()
+        .find(|(_, opt_id)| *opt_id == normalized)
+        .map(|(l, _)| *l)
+        .unwrap_or(options[0].0);
+    unsafe {
+        popup.selectItemWithTitle(&NSString::from_str(label));
+    }
+}
+
+fn selected_id(popup: &NSPopUpButton, options: &[(&str, &str)]) -> String {
+    let title = unsafe { popup.titleOfSelectedItem() }
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    options
+        .iter()
+        .find(|(label, _)| *label == title)
+        .map(|(_, id)| (*id).to_string())
+        .unwrap_or_else(|| options[0].1.to_string())
 }
 
 impl PrefsController {
@@ -43,9 +105,12 @@ impl PrefsController {
             window.setContentView(Some(&v));
             v
         };
+
+        let field_w = 480.0;
+        let field_h = tokens::CHROME_BTN_H;
         let heading = label(
             mtm,
-            "Themes (paiku-soft | solarized-dark | monokai | …)",
+            "Choose a preset for each layer",
             NSRect::new(NSPoint::new(20.0, 340.0), NSSize::new(460.0, 24.0)),
         );
         let wb_label = label(
@@ -53,98 +118,83 @@ impl PrefsController {
             "Workbench theme",
             NSRect::new(NSPoint::new(20.0, 310.0), NSSize::new(200.0, 18.0)),
         );
-        let workbench_field = unsafe {
-            let f = NSTextField::alloc(mtm);
-            let f: Retained<NSTextField> = msg_send![f, initWithFrame: NSRect::new(
-                NSPoint::new(20.0, 280.0),
-                NSSize::new(480.0, 24.0),
-            )];
-            f
-        };
+        let workbench_popup = popup(
+            mtm,
+            NSRect::new(NSPoint::new(20.0, 278.0), NSSize::new(field_w, field_h)),
+            THEME_OPTIONS,
+        );
         let ed_label = label(
             mtm,
             "Editor theme",
             NSRect::new(NSPoint::new(20.0, 250.0), NSSize::new(200.0, 18.0)),
         );
-        let editor_field = unsafe {
-            let f = NSTextField::alloc(mtm);
-            let f: Retained<NSTextField> = msg_send![f, initWithFrame: NSRect::new(
-                NSPoint::new(20.0, 220.0),
-                NSSize::new(480.0, 24.0),
-            )];
-            f
-        };
+        let editor_popup = popup(
+            mtm,
+            NSRect::new(NSPoint::new(20.0, 218.0), NSSize::new(field_w, field_h)),
+            THEME_OPTIONS,
+        );
         let term_label = label(
             mtm,
             "Terminal theme",
             NSRect::new(NSPoint::new(20.0, 190.0), NSSize::new(200.0, 18.0)),
         );
-        let terminal_field = unsafe {
-            let f = NSTextField::alloc(mtm);
-            let f: Retained<NSTextField> = msg_send![f, initWithFrame: NSRect::new(
-                NSPoint::new(20.0, 160.0),
-                NSSize::new(480.0, 24.0),
-            )];
-            f
-        };
+        let terminal_popup = popup(
+            mtm,
+            NSRect::new(NSPoint::new(20.0, 158.0), NSSize::new(field_w, field_h)),
+            THEME_OPTIONS,
+        );
         let clip_label = label(
             mtm,
-            "Clipboard access (ask|allow|deny)",
+            "Clipboard access",
             NSRect::new(NSPoint::new(20.0, 130.0), NSSize::new(280.0, 18.0)),
         );
-        let clipboard_field = unsafe {
-            let f = NSTextField::alloc(mtm);
-            let f: Retained<NSTextField> = msg_send![f, initWithFrame: NSRect::new(
-                NSPoint::new(20.0, 100.0),
-                NSSize::new(480.0, 24.0),
-            )];
-            f
-        };
+        let clipboard_popup = popup(
+            mtm,
+            NSRect::new(NSPoint::new(20.0, 98.0), NSSize::new(field_w, field_h)),
+            CLIPBOARD_OPTIONS,
+        );
         let resume_label = label(
             mtm,
-            "Auto-resume agents (true|false)",
+            "Auto-resume agents",
             NSRect::new(NSPoint::new(20.0, 70.0), NSSize::new(280.0, 18.0)),
         );
-        let auto_resume_field = unsafe {
-            let f = NSTextField::alloc(mtm);
-            let f: Retained<NSTextField> = msg_send![f, initWithFrame: NSRect::new(
-                NSPoint::new(20.0, 40.0),
-                NSSize::new(480.0, 24.0),
-            )];
-            f
-        };
+        let auto_resume_popup = popup(
+            mtm,
+            NSRect::new(NSPoint::new(20.0, 38.0), NSSize::new(field_w, field_h)),
+            BOOL_OPTIONS,
+        );
         let btn_save = rounded_button(
             mtm,
             "Save",
-            NSRect::new(NSPoint::new(320.0, 8.0), NSSize::new(80.0, 28.0)),
+            NSRect::new(NSPoint::new(320.0, 6.0), NSSize::new(80.0, tokens::CHROME_BTN_H)),
         );
         let btn_close = rounded_button(
             mtm,
             "Close",
-            NSRect::new(NSPoint::new(410.0, 8.0), NSSize::new(80.0, 28.0)),
+            NSRect::new(NSPoint::new(410.0, 6.0), NSSize::new(80.0, tokens::CHROME_BTN_H)),
         );
         unsafe {
             content.addSubview(&heading);
             content.addSubview(&wb_label);
-            content.addSubview(&workbench_field);
+            content.addSubview(&workbench_popup);
             content.addSubview(&ed_label);
-            content.addSubview(&editor_field);
+            content.addSubview(&editor_popup);
             content.addSubview(&term_label);
-            content.addSubview(&terminal_field);
+            content.addSubview(&terminal_popup);
             content.addSubview(&clip_label);
-            content.addSubview(&clipboard_field);
+            content.addSubview(&clipboard_popup);
             content.addSubview(&resume_label);
-            content.addSubview(&auto_resume_field);
+            content.addSubview(&auto_resume_popup);
             content.addSubview(&btn_save);
             content.addSubview(&btn_close);
         }
         Self {
             window,
-            clipboard_field,
-            workbench_field,
-            editor_field,
-            terminal_field,
-            auto_resume_field,
+            workbench_popup,
+            editor_popup,
+            terminal_popup,
+            clipboard_popup,
+            auto_resume_popup,
             btn_save,
             btn_close,
         }
@@ -156,17 +206,23 @@ impl PrefsController {
     }
 
     pub fn show(&self, prefs: &TerminalPrefs, auto_resume: bool) {
-        self.workbench_field
-            .setStringValue(&NSString::from_str(&prefs.workbench_theme_id));
-        self.editor_field
-            .setStringValue(&NSString::from_str(&prefs.editor_theme_id));
-        self.terminal_field
-            .setStringValue(&NSString::from_str(&prefs.theme.preset));
-        self.clipboard_field
-            .setStringValue(&NSString::from_str(&prefs.clipboard_access));
-        self.auto_resume_field.setStringValue(&NSString::from_str(
+        select_by_id(
+            &self.workbench_popup,
+            THEME_OPTIONS,
+            &prefs.workbench_theme_id,
+        );
+        select_by_id(&self.editor_popup, THEME_OPTIONS, &prefs.editor_theme_id);
+        select_by_id(&self.terminal_popup, THEME_OPTIONS, &prefs.theme.preset);
+        select_by_id(
+            &self.clipboard_popup,
+            CLIPBOARD_OPTIONS,
+            &prefs.clipboard_access,
+        );
+        select_by_id(
+            &self.auto_resume_popup,
+            BOOL_OPTIONS,
             if auto_resume { "true" } else { "false" },
-        ));
+        );
         unsafe {
             self.window.center();
             self.window.makeKeyAndOrderFront(None);
@@ -180,27 +236,22 @@ impl PrefsController {
     }
 
     pub fn read_auto_resume(&self) -> bool {
-        matches!(
-            self.auto_resume_field
-                .stringValue()
-                .to_string()
-                .to_lowercase()
-                .as_str(),
-            "true" | "1" | "yes" | "on"
-        )
+        selected_id(&self.auto_resume_popup, BOOL_OPTIONS) == "true"
     }
 
     pub fn save_prefs(&self) -> Result<TerminalPrefs, String> {
         let mut prefs = terminal_prefs::load_prefs();
-        prefs.workbench_theme_id = self.workbench_field.stringValue().to_string();
-        prefs.editor_theme_id = self.editor_field.stringValue().to_string();
-        let terminal = self.terminal_field.stringValue().to_string();
+        prefs.workbench_theme_id = selected_id(&self.workbench_popup, THEME_OPTIONS);
+        prefs.editor_theme_id = selected_id(&self.editor_popup, THEME_OPTIONS);
+        let terminal = selected_id(&self.terminal_popup, THEME_OPTIONS);
         if let Some(preset) = terminal_prefs::preset_theme(&terminal) {
             prefs.theme = preset;
         }
-        prefs.clipboard_access = terminal_prefs::normalize_clipboard_access(
-            &self.clipboard_field.stringValue().to_string(),
-        );
+        prefs.clipboard_access =
+            terminal_prefs::normalize_clipboard_access(&selected_id(
+                &self.clipboard_popup,
+                CLIPBOARD_OPTIONS,
+            ));
         terminal_prefs::save_prefs(&prefs)?;
         Ok(prefs)
     }

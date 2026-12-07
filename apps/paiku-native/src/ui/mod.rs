@@ -3,11 +3,15 @@
 pub mod actions;
 pub mod colors;
 pub mod connect;
+pub mod file_tree;
 pub mod menus;
 pub mod prefs;
 pub mod shelves;
 pub mod skills;
+pub mod splitter;
 pub mod terminal;
+pub mod theme;
+pub mod tokens;
 pub mod widgets;
 
 pub use colors::*;

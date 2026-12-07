@@ -1,42 +1,70 @@
 # Paiku Terminal — agent invariants
 
-Read this before changing `#/terminal`, `terminal_workbench`, `terminal_surface*`, Ghostty, or xterm fallback.
+Read this before changing Terminal / Ghostty / chrome in **either** the native app or the Tauri reference.
 
-## Architecture (0.3.10+)
+## Two codepaths (2026-12-07+)
+
+| Path | Role |
+|------|------|
+| **`apps/paiku-native` + `apps/paiku-host`** | **macOS product default.** Greenfield Rust + AppKit. Ghostty owns the grid. No WKWebView. Pipeline: `paiku-owner` → `paiku-dev` → `paiku-qa` → `paiku-pm`. |
+| **`apps/desktop` (Tauri)** | **Parity reference** + Linux/Windows. macOS still has `terminal_workbench` / overlay path — do **not** use that as the rewrite vehicle. |
+
+Design: [`docs/superpowers/specs/2026-12-07-paiku-native-app-rewrite-design.md`](../superpowers/specs/2026-12-07-paiku-native-app-rewrite-design.md).
+
+## Native app (`paiku-native`) — hard invariants
+
+1. **No WKWebView / React window UI / hide-webview Ghostty overlays.**
+2. **Ghostty owns the term grid**; measure the real panes box (full width). Keyboard → `ghostty_surface_key` (not `surface_text` per key). Wakeup drain loop; honor `ACTION_RENDER` / `OPEN_URL`.
+3. **One chrome bar:** `Terminal | Shelves | Skills | MCP | Tree` + workspace name. Prefs / Open folder / Clear are **menus only** (Preferences…, File → Open Terminal Folder…). Tab strip: `+` / titles / `×` / `Add ref`. Soft text buttons. No Focus# / Bind / permanent footer strips.
+4. **Preview column only when a file is selected**; otherwise terminal gets the rest after the tree. Tree can start closed; open a folder via **File → Open Terminal Folder…**. **Draggable splitters** between tree | preview | terminal — defaults: explorer **25%** of width; of the remaining **75%**, preview and terminal each **half** when a file is selected.
+5. **File tree UX:** Apple HIG **`NSOutlineView`** source-list (`ui/file_tree.rs`) — not numbered text and not stacked `NSButton` rows. Disclosure expand/collapse; select file → preview. Lazy children; cap ~400 nodes. Cream tokens from `ui/tokens.rs` ([`paiku-design-tokens.md`](paiku-design-tokens.md)). **Open folder name** (basename) is shown as a bold header **above** the outline when Tree is open.
+5b. **Preview chrome:** full-bleed scrollable preview with **content padding** (`SPACE_4` text-container inset) and **editor theme** colors from Preferences. Right-click: **Add to Terminal** / **Copy location** (`path` or `path:lines`) / Close. Tiny **×** overlay to close is OK. No spurious horizontal scroller.
+5c. **Terminal paste:** Cmd+V is handled by Paiku (read OS clipboard → inject text). Do **not** forward Cmd+V to Ghostty when clipboard callbacks are unset — that aborts the process.
+6. **Open folder must not ANR:** `NSOpenPanel` via `beginSheetModalForWindow` (never blocking `runModal` while Ghostty ticks). Do not rebuild the whole app route on Open. After choosing a folder, clone `focused_tab_id` **before** `inject_to_focused` (Rust 2021 if-let holds `MutexGuard` across the block → parking_lot deadlock / beachball).
+7. **One Paiku process** during QA — multiple builds fight over `~/.paiku/` and `:8787`. Prefer `/Applications/Paiku.app` or `dist/Paiku.app` with the binary you just built. Kill stray `paiku-native` / Tauri `personal-os-desktop` before relaunch.
+8. **`TERM=xterm-256color` + `COLORTERM=truecolor`.**
+9. **Session / prefs:** `~/.paiku/session.json`, `~/.paiku/paiku-terminal.json`; workspace falls back from prefs if session lost it. Preferences themes / clipboard / auto-resume use **`NSPopUpButton` selects** — same catalog as desktop (`paiku-soft` … `monokai`). **Save** must **visibly apply**: workbench canvas/surface/ink (nav + pages), editor colors on file preview/note editors, explorer background, panes host + Ghostty config (`~/.paiku/ghostty-theme.conf` + `surface_update_config`), then close the panel. App menu: **Quit Paiku** (⌘Q).
+10. **Parity over novelty** — `paiku-pm` gate; FAIL if chrome is redesigned or basics break.
+
+### Native build / run
+
+```sh
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/paiku-native-target}"
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+
+cargo test --manifest-path apps/paiku-host/Cargo.toml --lib
+cargo check --manifest-path apps/paiku-native/Cargo.toml
+npm run dev:paiku-native
+npm run build:paiku-native   # dist/Paiku.app (+ DMG via bundle script)
+# After fixes: recreate/sign the app (do NOT only overwrite the Mach-O — that breaks codesign
+# and Finder shows “Paiku can’t be opened” / launchd error 162).
+./scripts/bundle-paiku-native.sh
+rm -rf /Applications/Paiku.app && cp -R dist/Paiku.app /Applications/
+codesign --force --deep --sign - /Applications/Paiku.app && xattr -cr /Applications/Paiku.app
+open /Applications/Paiku.app
+```
+
+If pack path is on a sleeping external volume, launch falls back to `~/Paiku` after 2s instead of hanging.
+
+## Tauri reference (`apps/desktop`) — legacy macOS workbench
 
 | Layer | Owns |
-|-------|------|
-| **macOS native workbench** (`terminal_workbench.rs`) | Full `#/terminal` route: nav, tabs, file tree, preview, Ghostty/TermView pane. **Hides WKWebView** while active. |
-| React `App` | Calls `terminal_route_set_active`; listens `paiku://navigate` / open-folder / restart snapshot. Desk / Skills / Connect stay React. |
-| React `TerminalPage` | **Linux/Windows** (and macOS if route-active returns false): tabs/tree/xterm overlay path |
-| `SurfaceHub` / grid | macOS workbench fills the term pane via **`apply_fill_parent`**. Release builds default **`PAIKU_GHOSTTY=0` (TermView + PTY)** because current GhosttyKit `surface_new` fails in-process; unset `PAIKU_GHOSTTY` to link GhosttyKit for experiments. WKWebView stays hidden on Terminal. |
+|------|------|
+| **macOS native workbench** (`terminal_workbench.rs`) | Full `#/terminal` route: nav, tabs, file tree, preview, Ghostty/TermView. **Hides WKWebView** while active. |
+| React `App` | `terminal_route_set_active`; Desk / Skills / Connect stay React. |
+| React `TerminalPage` | **Linux/Windows** (and macOS if route-active returns false) |
 | `@xterm` | Non-macOS / Ghostty init miss |
 
-Design: [`docs/superpowers/specs/2026-12-07-paiku-native-terminal-route-design.md`](../superpowers/specs/2026-12-07-paiku-native-terminal-route-design.md).
+GhosttyKit: `apps/desktop/src-tauri/vendor/GhosttyKit.xcframework`. Force TermView with `PAIKU_GHOSTTY=0`.
 
-GhosttyKit links when `apps/desktop/src-tauri/vendor/GhosttyKit.xcframework` exists. Force TermView with `PAIKU_GHOSTTY=0`.
+### Tauri hard invariants (do not regress on that path)
 
-## Hard invariants (do not regress)
+1. Hide WKWebView on Terminal; no hidden web xterm underlay when native owns.
+2. Keyboard → `ghostty_surface_key`; mouse Y-flip; `OPEN_URL`.
+3. Measure panes box; `chromeObscured` / `.modalBackdrop` for modals.
+4. Keep Open/Clear, tree/preview, clipboard prefs, restart snapshot.
 
-1. **macOS Terminal route: hide WKWebView, show workbench.** Pane grid is TermView (release default) or Ghostty when Kit links and `surface_new` succeeds. Keep WKWebView hidden — do not revive the Metal↔webview overlay war.
-2. **No hidden web xterm underlay on macOS when native owns.** React must not remount `@xterm` while `terminal_route_set_active` is true.
-3. **Keyboard → `ghostty_surface_key`** (not `surface_text` per key). ⌘ chords leave `.text` null. Wakeup **drain loop** (no flood / no drop). Honor `ACTION_RENDER`.
-4. **Mouse / links:** Y-flip; `mouse_pos` before `mouse_button`; honor `OPEN_URL`.
-5. **Update on Terminal:** native Update screen over the workbench (Ghostty stays). Do **not** hide Ghostty / bring WKWebView front for Update. `chromeObscured` is ignored for workbench visibility.
-6. **Native nav** emits `paiku://navigate` for Shelves/Skills/MCP; React HashRouter handles the rest.
-7. **One Ghostty surface per tab**; hide inactive; free on close. Agent write/paste/cd → `inject_text` / `surface_text`.
-8. **`TERM=xterm-256color` + `COLORTERM=truecolor`.**
-9. **Linux/Windows stay on React `TerminalPage` + `@xterm`.**
-10. Keep workspace Open/Clear, tree/preview, clipboard prefs, restart snapshot working.
-11. **macOS prefs / paste-ask are native** (`terminal_workbench::open_preferences`, `allow_clipboard_read`) while the workbench is active — do not rely on React modals under a hidden WKWebView.
-
-## Overlay / workbench hide checklist
-
-- [ ] App-level dialog? Pass `chromeObscured` into `setTerminalRouteActive`.
-- [ ] Leaving `#/terminal` deactivates workbench and unhides WKWebView.
-- [ ] Manually: Terminal → Shelves → Terminal; Metal must not cover Desk.
-
-## Build / test
+### Tauri build / test
 
 ```sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/personal-os-desktop-target}"
@@ -49,5 +77,7 @@ npm run tauri:dev -w @personal-os/desktop
 
 ## Related
 
-- Spec: [`2026-12-07-paiku-native-terminal-route-design.md`](../superpowers/specs/2026-12-07-paiku-native-terminal-route-design.md)
+- Native rewrite: [`2026-12-07-paiku-native-app-rewrite-design.md`](../superpowers/specs/2026-12-07-paiku-native-app-rewrite-design.md)
+- Terminal route (Tauri): [`2026-12-07-paiku-native-terminal-route-design.md`](../superpowers/specs/2026-12-07-paiku-native-terminal-route-design.md)
 - Ghostty embed: [`2026-12-06-paiku-libghostty-terminal-design.md`](../superpowers/specs/2026-12-06-paiku-libghostty-terminal-design.md)
+- P0 usable Terminal requirements: [`2026-12-07-paiku-native-p0-usable-terminal-requirements.md`](../superpowers/specs/2026-12-07-paiku-native-p0-usable-terminal-requirements.md)

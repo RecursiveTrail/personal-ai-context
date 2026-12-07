@@ -1,6 +1,8 @@
 # Overview
 
-Personal Context OS joins apps with a **filesystem pack** contract. Capture writes Markdown notes into `personal-os-plugin.zip`. The Node context server is bundled in that zip and also runs from this repo (read-only MCP/HTTP). Optionally, **Paiku** (`apps/desktop`) is the local consciousness layer and MCP runtime: on-disk pack, write-capable Rust MCP, and localhost sync with the capture browser.
+Personal Context OS joins apps with a **filesystem pack** contract. Capture writes Markdown notes into `personal-os-plugin.zip`. The Node context server is bundled in that zip and also runs from this repo (read-only MCP/HTTP).
+
+**Paiku** is the local consciousness layer and MCP runtime: on-disk pack, write-capable MCP, localhost sync with the capture browser. On macOS the **shipped path is `apps/paiku-native`** (Rust + AppKit + Ghostty). `apps/desktop` (Tauri) remains the UX parity reference and the Linux/Windows shell until those are ported.
 
 ## Components
 
@@ -9,7 +11,9 @@ Personal Context OS joins apps with a **filesystem pack** contract. Capture writ
 | `packages/pack-core` | Note/manifest/shelf-file types, serialize/parse, search, Node filesystem load |
 | `apps/capture` | Speech, typing, and text-layer PDF import into the note field; `localStorage`, library edit, plugin zip export and import; syncs to Paiku when `127.0.0.1:8787` is up |
 | `apps/context-mcp` | Load pack at startup; MCP stdio + optional HTTP; business logic in `packService.ts`; bundled into the plugin zip |
-| `apps/desktop` (**Paiku**) | Tauri companion: on-disk pack, desk UI (`#/` Home, `#/skills` Skills, `#/terminal` Terminal — macOS GhosttyKit Metal or NSView overlay, `#/connect` Connect MCP), pack-backed skills under `<pack>/skills`, write-capable MCP (immediate), `127.0.0.1:8787` sync HTTP, Rust `personal-os-mcp` read/write. Terminal invariants: [`paiku-terminal.md`](paiku-terminal.md) |
+| `apps/paiku-host` | Shared Rust host: pack store/watch, `:8787` HTTP + Capture `/sync`, skills, workspace_fs, session/hooks, terminal prefs |
+| `apps/paiku-native` (**Paiku macOS**) | Greenfield AppKit app: Terminal (Ghostty), Shelves, Skills, Connect MCP, menus, updater; no WKWebView. Invariants: [`paiku-terminal.md`](paiku-terminal.md) |
+| `apps/desktop` (**Paiku Tauri reference**) | Tauri companion for parity + non-macOS: desk/Skills/Terminal/Connect, same host concerns historically in `src-tauri` |
 | `fixtures/personal-os` | Known pack for tests; update when contracts or default shelves change |
 
 ## Files are the contract
@@ -28,8 +32,16 @@ Do not add unless the user explicitly expands scope:
 
 See architecture non-goals and the design spec decision log for the full list.
 
+## Native UX polish (P0)
+
+Requirements + PM delivery lock: [`docs/superpowers/specs/2026-12-07-paiku-native-ux-polish-quit-themes-requirements.md`](../superpowers/specs/2026-12-07-paiku-native-ux-polish-quit-themes-requirements.md).
+
+Native UX: Quit ⌘Q; **Shelves** empty-state education (what/how + Create note / New shelf / suggested chips) when no note is selected; **Skills** clickable rows → title+body preview (no Open required); MCP copy feedback; preview padding; **Prefs themes apply** to nav/pages/preview/tree + Ghostty via `~/.paiku/ghostty-theme.conf`; header is `Terminal | Shelves | Skills | MCP | Tree` (Prefs/Open/Clear are menus); **draggable** tree/preview/terminal splitters (default explorer 25%, rest split when preview open).
+
 ## Dig deeper
 
 - [`docs/architecture.md`](../architecture.md) — diagrams, data flows, deferred work
 - [`docs/pack-format.md`](../pack-format.md) — shelves, frontmatter, manifest
+- [`docs/superpowers/specs/2026-12-07-paiku-native-app-rewrite-design.md`](../superpowers/specs/2026-12-07-paiku-native-app-rewrite-design.md) — native rewrite
 - [`docs/superpowers/specs/2026-09-04-personal-context-os-design.md`](../superpowers/specs/2026-09-04-personal-context-os-design.md) — product decisions
+- [`docs/superpowers/specs/2026-12-07-paiku-native-ux-polish-quit-themes-requirements.md`](../superpowers/specs/2026-12-07-paiku-native-ux-polish-quit-themes-requirements.md) — UX polish requirements

@@ -93,9 +93,15 @@ impl AppState {
                 .as_ref()
                 .map(|s| Route::from_str(&s.route))
                 .unwrap_or(Route::Terminal);
-            let workspace = session
+            let mut workspace = session
                 .as_ref()
                 .and_then(|s| s.workspace_cwd.as_ref().map(PathBuf::from));
+            // Fall back to terminal prefs when session snapshot lost the workspace
+            // (e.g. another Paiku build overwrote session.json).
+            if workspace.is_none() {
+                let prefs = paiku_host::terminal_prefs::load_prefs();
+                workspace = prefs.workspace_cwd.as_ref().map(PathBuf::from);
+            }
             let focused = session.as_ref().and_then(|s| s.focused_tab_id.clone());
             let tabs = session
                 .as_ref()
@@ -121,13 +127,17 @@ impl AppState {
             (route, workspace, focused, tabs, auto_resume)
         };
 
+        let prefs = paiku_host::terminal_prefs::load_prefs();
+        // Start with tree closed so the terminal owns the window until user opens Tree.
+        let tree_open = false;
+
         Arc::new(Self {
             host,
             route: Mutex::new(route),
             workspace_cwd: Mutex::new(workspace),
             tabs: Mutex::new(tabs),
             focused_tab_id: Mutex::new(focused),
-            tree_open: Mutex::new(true),
+            tree_open: Mutex::new(tree_open),
             auto_resume: Mutex::new(auto_resume),
         })
     }

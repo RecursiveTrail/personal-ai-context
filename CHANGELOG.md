@@ -4,6 +4,26 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-07
+
+### Added
+
+- **Shelves** empty-state education when no note is selected (what shelves are, how notes create them, Create note / New shelf, suggested shelf chips).
+- **Skills** clickable list rows → title + body preview immediately (no separate Open).
+
+### Changed
+
+- Terminal header trim: Prefs / Open… / Clear moved to menus; nav is `Terminal | Shelves | Skills | MCP | Tree`.
+- Draggable tree / preview / terminal splitters (explorer defaults to ~25%; remainder splits when preview is open).
+- Preferences themes apply to workbench chrome, preview/tree, and Ghostty (`~/.paiku/ghostty-theme.conf`) on Save — not save-only.
+
+### Fixed
+
+- Shelves create/reload no longer panics on note-list selection re-entry (`RefCell already borrowed`).
+- Skills list no longer pins rows to the bottom of an undersized scroll document.
+
+Pack format: **unchanged**.
+
 ## [0.4.2] - 2026-12-07
 
 ### Fixed

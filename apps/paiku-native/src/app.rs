@@ -7,9 +7,11 @@ use crate::ui::prefs::PrefsController;
 use crate::ui::shelves::ShelvesController;
 use crate::ui::skills::SkillsController;
 use crate::ui::terminal::TerminalController;
-use crate::ui::widgets::{paint_cream, rounded_button};
+use crate::ui::theme::{get_preset, is_dark_preset};
+use crate::ui::widgets::{paint_cream, paint_rgb, rounded_button, tint_chrome_button};
 use paiku_host::terminal_prefs;
 use crate::updater;
+use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -17,11 +19,12 @@ use objc2::{
     define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSButton, NSOpenPanel,
-    NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSModalResponse,
+    NSModalResponseOK, NSOpenPanel, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{
-    NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
+    NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
+    NSString, NSURL,
 };
 use paiku_host::{resolve_startup_pack, Host, DEFAULT_HTTP_ADDR};
 use std::cell::{Cell, RefCell};
@@ -99,10 +102,19 @@ define_class!(
         #[unsafe(method(openTerminalFolder:))]
         fn open_terminal_folder(&self, _sender: Option<&AnyObject>) {
             self.pick_directory(|this, path| {
-                if let Some(term) = this.ivars().terminal.borrow_mut().as_mut() {
-                    term.set_workspace(path);
+                if let Ok(mut slot) = this.ivars().terminal.try_borrow_mut() {
+                    if let Some(term) = slot.as_mut() {
+                        term.set_workspace(path);
+                    }
                 }
-                this.show_route(Route::Terminal);
+                if let Some(nav) = this.ivars().nav.borrow().as_ref() {
+                    rebuild_nav_highlight(
+                        nav,
+                        Route::Terminal,
+                        MainThreadMarker::from(this),
+                        this,
+                    );
+                }
             });
         }
 
@@ -270,28 +282,62 @@ Opened release page.",
         #[unsafe(method(termOpen:))]
         fn term_open(&self, _sender: Option<&AnyObject>) {
             self.pick_directory(|this, path| {
-                if let Some(term) = this.ivars().terminal.borrow_mut().as_mut() {
-                    term.set_workspace(path);
+                // Never hold RefMut across layout (RefCell panic = crash).
+                let applied = if let Ok(mut slot) = this.ivars().terminal.try_borrow_mut() {
+                    if let Some(term) = slot.as_mut() {
+                        term.set_workspace(path);
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !applied {
+                    show_alert("Workspace", "Could not apply folder (UI busy). Try again.");
+                    return;
                 }
-                this.show_route(crate::state::Route::Terminal);
+                // Stay on Terminal — do not re-enter show_route (layout thrash / ANR).
+                if let Some(nav) = this.ivars().nav.borrow().as_ref() {
+                    rebuild_nav_highlight(
+                        nav,
+                        crate::state::Route::Terminal,
+                        MainThreadMarker::from(this),
+                        this,
+                    );
+                }
             });
         }
         #[unsafe(method(termClear:))]
         fn term_clear(&self, _sender: Option<&AnyObject>) {
-            if let Some(term) = self.ivars().terminal.borrow_mut().as_mut() {
-                term.clear_workspace();
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(term) = slot.as_mut() {
+                    term.clear_workspace();
+                }
+            }
+            if let Some(nav) = self.ivars().nav.borrow().as_ref() {
+                rebuild_nav_highlight(
+                    nav,
+                    crate::state::Route::Terminal,
+                    MainThreadMarker::from(self),
+                    self,
+                );
             }
         }
         #[unsafe(method(termTree:))]
         fn term_tree(&self, _sender: Option<&AnyObject>) {
-            if let Some(term) = self.ivars().terminal.borrow_mut().as_mut() {
-                term.toggle_tree();
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(term) = slot.as_mut() {
+                    term.toggle_tree();
+                }
             }
         }
         #[unsafe(method(termAddTab:))]
         fn term_add_tab(&self, _sender: Option<&AnyObject>) {
-            if let Some(term) = self.ivars().terminal.borrow_mut().as_mut() {
-                term.add_tab();
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(term) = slot.as_mut() {
+                    term.add_tab();
+                }
             }
         }
         #[unsafe(method(shelvesCreate:))]
@@ -360,10 +406,13 @@ Opened release page.",
                 s.delete_current();
             }
         }
-        #[unsafe(method(skillsOpenSelected:))]
-        fn skills_open_selected(&self, _sender: Option<&AnyObject>) {
+        #[unsafe(method(skillsPick:))]
+        fn skills_pick(&self, sender: Option<&AnyObject>) {
+            let idx = sender
+                .map(|s| unsafe { objc2::msg_send![s, tag] })
+                .unwrap_or(0isize) as usize;
             if let Some(s) = self.ivars().skills.borrow_mut().as_mut() {
-                s.open_selected_line();
+                s.pick_index(idx);
             }
         }
         #[unsafe(method(skillsLink:))]
@@ -393,46 +442,12 @@ Opened release page.",
                 t.add_ref_selected();
             }
         }
-        #[unsafe(method(termBindAgent:))]
-        fn term_bind_agent(&self, _sender: Option<&AnyObject>) {
-            // selected_path field format: "claude:<session-id>" or "codex:<id>" or "cursor:<id>"
-            let raw = self
-                .ivars()
-                .terminal
-                .borrow()
-                .as_ref()
-                .map(|t| t.selected_path_text())
-                .unwrap_or_default();
-            let Some((kind, id)) = raw.split_once(':') else {
-                show_alert(
-                    "Bind agent",
-                    "Type kind:sessionId in the path field (claude:… / codex:… / cursor:…) then Bind agent.",
-                );
-                return;
-            };
-            let kind = kind.trim();
-            let id = id.trim();
-            if !matches!(kind, "claude" | "codex" | "cursor") || id.is_empty() {
-                show_alert("Bind agent", "Use claude:, codex:, or cursor: followed by the session id.");
-                return;
-            }
-            if let Some(state) = self.ivars().state.borrow().as_ref() {
-                if let Some(tab_id) = state.focused_tab_id.lock().clone() {
-                    state.record_agent_session(&tab_id, kind, id);
-                    show_alert("Bind agent", &format!("Bound {kind} session on focused tab."));
-                }
-            }
-        }
         #[unsafe(method(termCloseTab:))]
         fn term_close_tab(&self, _sender: Option<&AnyObject>) {
-            if let Some(t) = self.ivars().terminal.borrow_mut().as_mut() {
-                t.close_focused_tab();
-            }
-        }
-        #[unsafe(method(termFocusTab:))]
-        fn term_focus_tab(&self, _sender: Option<&AnyObject>) {
-            if let Some(t) = self.ivars().terminal.borrow_mut().as_mut() {
-                t.focus_tab_number();
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(t) = slot.as_mut() {
+                    t.close_focused_tab();
+                }
             }
         }
         #[unsafe(method(termSelectTab:))]
@@ -440,32 +455,26 @@ Opened release page.",
             let idx = sender
                 .map(|s| unsafe { objc2::msg_send![s, tag] })
                 .unwrap_or(0isize);
-            if let Some(t) = self.ivars().terminal.borrow_mut().as_mut() {
-                t.focus_tab_at(idx as usize);
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(t) = slot.as_mut() {
+                    t.focus_tab_at(idx as usize);
+                }
             }
         }
-        #[unsafe(method(termTreeNarrow:))]
-        fn term_tree_narrow(&self, _sender: Option<&AnyObject>) {
-            if let Some(t) = self.ivars().terminal.borrow_mut().as_mut() {
-                t.bump_tree_width(-40.0);
+        #[unsafe(method(termClosePreview:))]
+        fn term_close_preview(&self, _sender: Option<&AnyObject>) {
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(t) = slot.as_mut() {
+                    t.close_preview();
+                }
             }
         }
-        #[unsafe(method(termTreeWider:))]
-        fn term_tree_wider(&self, _sender: Option<&AnyObject>) {
-            if let Some(t) = self.ivars().terminal.borrow_mut().as_mut() {
-                t.bump_tree_width(40.0);
-            }
-        }
-        #[unsafe(method(termPrevNarrow:))]
-        fn term_prev_narrow(&self, _sender: Option<&AnyObject>) {
-            if let Some(t) = self.ivars().terminal.borrow_mut().as_mut() {
-                t.bump_preview_width(-40.0);
-            }
-        }
-        #[unsafe(method(termPrevWider:))]
-        fn term_prev_wider(&self, _sender: Option<&AnyObject>) {
-            if let Some(t) = self.ivars().terminal.borrow_mut().as_mut() {
-                t.bump_preview_width(40.0);
+        #[unsafe(method(termSplitDragKind:delta:))]
+        fn term_split_drag(&self, kind: i64, delta: f64) {
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(t) = slot.as_mut() {
+                    t.drag_split(kind, delta);
+                }
             }
         }
         #[unsafe(method(termCopyPath:))]
@@ -492,6 +501,14 @@ Opened release page.",
                 t.open_selected_file();
             }
         }
+        #[unsafe(method(termOutlineSelect:))]
+        fn term_outline_select(&self, _sender: Option<&AnyObject>) {
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(t) = slot.as_mut() {
+                    t.handle_outline_selection();
+                }
+            }
+        }
         #[unsafe(method(termPreviewAdd:))]
         fn term_preview_add(&self, _sender: Option<&AnyObject>) {
             if let Some(t) = self.ivars().terminal.borrow().as_ref() {
@@ -508,14 +525,33 @@ Opened release page.",
         fn prefs_save(&self, _sender: Option<&AnyObject>) {
             if let Some(panel) = self.ivars().prefs.borrow().as_ref() {
                 match panel.save_prefs() {
-                    Ok(_) => {
+                    Ok(prefs) => {
                         if let Some(state) = self.ivars().state.borrow().as_ref() {
                             *state.auto_resume.lock() = panel.read_auto_resume();
                             state.save_session();
                         }
-                        show_alert("Preferences", "Saved.");
+                        self.apply_theme_prefs(&prefs);
+                        panel.hide();
                     }
                     Err(err) => show_alert("Preferences", &err),
+                }
+            }
+        }
+        #[unsafe(method(shelvesSuggested:))]
+        fn shelves_suggested(&self, sender: Option<&AnyObject>) {
+            let idx = sender
+                .map(|s| unsafe { objc2::msg_send![s, tag] })
+                .unwrap_or(0isize) as usize;
+            if let Some(s) = self.ivars().shelves.borrow_mut().as_mut() {
+                s.create_suggested(idx);
+            }
+        }
+        #[unsafe(method(shelvesNoteSelectionChanged:))]
+        fn shelves_note_selection_changed(&self, _notification: Option<&NSNotification>) {
+            // May re-enter while shelvesCreate/reload still holds the RefCell.
+            if let Ok(mut slot) = self.ivars().shelves.try_borrow_mut() {
+                if let Some(s) = slot.as_mut() {
+                    s.note_selection_changed();
                 }
             }
         }
@@ -544,23 +580,71 @@ impl AppDelegate {
             }
         };
 
-        let pack = resolve_startup_pack().unwrap_or_else(|_| {
+        let mut pack = resolve_startup_pack().unwrap_or_else(|_| {
             paiku_host::default_pack_dir().unwrap_or_else(|_| PathBuf::from("Paiku"))
         });
+        // External volumes (e.g. T7) can sleep; blocking `exists` on the main thread
+        // makes launchd report "Paiku can't be opened". Fall back quickly.
+        let mut pack_warning: Option<String> = None;
+        if !path_reachable_quickly(&pack, std::time::Duration::from_secs(2)) {
+            let fallback = paiku_host::default_pack_dir()
+                .unwrap_or_else(|_| PathBuf::from("Paiku"));
+            pack_warning = Some(format!(
+                "Pack at {} did not respond in time (drive asleep or disconnected). Using {} instead. Change it via File → Change Pack Folder…",
+                pack.display(),
+                fallback.display()
+            ));
+            pack = fallback;
+        }
         let preferred: std::net::SocketAddr = DEFAULT_HTTP_ADDR
             .parse()
             .unwrap_or_else(|_| "127.0.0.1:8787".parse().expect("literal"));
-        let (host, bind_warning) = match runtime.block_on(Host::start_preferring(pack, preferred)) {
-            Ok(pair) => pair,
-            Err(err) => {
-                show_alert(
-                    "Paiku",
-                    &format!(
-                        "Could not start the local Capture sync server.\n\n{err}\n\nQuit any other Paiku instance and try again."
-                    ),
-                );
-                self.ivars().bootstrapping.set(false);
-                return;
+        // Host::start scans the pack. Never block the AppKit main thread on that,
+        // and never `runModal` during didFinishLaunching — both make Finder say
+        // "Paiku can't be opened". Time out → fall back to ~/Paiku; defer alerts.
+        let mut start_warning: Option<String> = None;
+        let (host, bind_warning) = {
+            let start_with = |pack_path: PathBuf| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let handle = runtime.handle().clone();
+                std::thread::spawn(move || {
+                    let result = handle.block_on(Host::start_preferring(pack_path, preferred));
+                    let _ = tx.send(result);
+                });
+                rx.recv_timeout(std::time::Duration::from_secs(5))
+            };
+            let fallback = paiku_host::default_pack_dir()
+                .unwrap_or_else(|_| PathBuf::from("Paiku"));
+            match start_with(pack.clone()) {
+                Ok(Ok(pair)) => pair,
+                first_err => {
+                    let why = match first_err {
+                        Ok(Err(err)) => format!("error: {err}"),
+                        Err(_) => "timed out (drive asleep?)".into(),
+                        Ok(Ok(_)) => unreachable!(),
+                    };
+                    start_warning = Some(format!(
+                        "Could not load pack {} ({why}). Falling back to {}.",
+                        pack.display(),
+                        fallback.display()
+                    ));
+                    match start_with(fallback.clone()) {
+                        Ok(Ok(pair)) => pair,
+                        Ok(Err(err)) => {
+                            // Last resort: still abort, but do not modal-alert here.
+                            eprintln!("Paiku host start failed: {err}");
+                            log_crash(&format!("host start failed: {err}"));
+                            self.ivars().bootstrapping.set(false);
+                            return;
+                        }
+                        Err(_) => {
+                            eprintln!("Paiku host start timed out on fallback {}", fallback.display());
+                            log_crash("host start timed out on fallback pack");
+                            self.ivars().bootstrapping.set(false);
+                            return;
+                        }
+                    }
+                }
             }
         };
         let state = AppState::new(Arc::new(host));
@@ -643,8 +727,9 @@ impl AppDelegate {
             if let Some(s) = self.ivars().shelves.borrow().as_ref() {
                 s.wire_actions(target);
             }
-            if let Some(s) = self.ivars().skills.borrow().as_ref() {
+            if let Some(s) = self.ivars().skills.borrow_mut().as_mut() {
                 s.wire_actions(target);
+                s.set_list_target(target);
             }
             if let Some(c) = self.ivars().connect.borrow().as_ref() {
                 c.wire_actions(target);
@@ -652,7 +737,22 @@ impl AppDelegate {
             if let Some(p) = self.ivars().prefs.borrow().as_ref() {
                 p.wire_actions(target);
             }
+            // Shelves note list: selection notification still helps Open note / click preview.
+            let center = NSNotificationCenter::defaultCenter();
+            if let Some(s) = self.ivars().shelves.borrow().as_ref() {
+                center.addObserver_selector_name_object(
+                    target,
+                    sel!(shelvesNoteSelectionChanged:),
+                    Some(&NSString::from_str(
+                        "NSTextViewDidChangeSelectionNotification",
+                    )),
+                    Some(s.note_list_view()),
+                );
+            }
         }
+
+        let theme_prefs = terminal_prefs::load_prefs();
+        self.apply_theme_prefs(&theme_prefs);
 
         self.layout_chrome();
         // Drop the route lock before show_route — parking_lot Mutex is not reentrant,
@@ -668,8 +768,62 @@ impl AppDelegate {
         }
         self.ivars().bootstrapping.set(false);
 
+        // Alerts only after the window is up — modal alerts during launch break open(1).
+        if let Some(warning) = pack_warning {
+            show_alert("Pack folder", &warning);
+        }
+        if let Some(warning) = start_warning {
+            show_alert("Pack folder", &warning);
+        }
         if let Some(warning) = bind_warning {
             show_alert("Capture sync", &warning);
+        }
+    }
+
+    fn apply_theme_prefs(&self, prefs: &terminal_prefs::TerminalPrefs) {
+        let workbench = get_preset(&prefs.workbench_theme_id);
+        let editor = get_preset(&prefs.editor_theme_id);
+        let dark_term = is_dark_preset(&prefs.theme.preset);
+        if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+            if let Some(t) = slot.as_mut() {
+                t.apply_theme(workbench, editor, &prefs.theme, dark_term);
+            }
+        }
+        if let Ok(mut slot) = self.ivars().shelves.try_borrow_mut() {
+            if let Some(s) = slot.as_mut() {
+                s.apply_theme(workbench, editor);
+            }
+        }
+        if let Ok(mut slot) = self.ivars().skills.try_borrow_mut() {
+            if let Some(s) = slot.as_mut() {
+                s.apply_theme(workbench, editor);
+            }
+        }
+        if let Ok(mut slot) = self.ivars().connect.try_borrow_mut() {
+            if let Some(c) = slot.as_mut() {
+                c.apply_theme(workbench, editor);
+            }
+        }
+        if let Some(content) = self.ivars().content.borrow().as_ref() {
+            paint_rgb(content, workbench.workbench.canvas);
+        }
+        if let Some(window) = self.ivars().window.borrow().as_ref() {
+            unsafe {
+                if let Some(cv) = window.contentView() {
+                    paint_rgb(&cv, workbench.workbench.canvas);
+                }
+            }
+        }
+        // Rebuild nav so button/label inks match the saved workbench theme.
+        if let Some(nav) = self.ivars().nav.borrow().as_ref() {
+            let route = self
+                .ivars()
+                .state
+                .borrow()
+                .as_ref()
+                .map(|s| *s.route.lock())
+                .unwrap_or(Route::Terminal);
+            rebuild_nav_highlight(nav, route, MainThreadMarker::from(self), self);
         }
     }
 
@@ -682,7 +836,7 @@ impl AppDelegate {
                 return;
             };
             let bounds = content.bounds();
-            let nav_h = 44.0;
+            let nav_h = 36.0;
             let body = NSRect::new(
                 NSPoint::new(0.0, 0.0),
                 NSSize::new(bounds.size.width, (bounds.size.height - nav_h).max(100.0)),
@@ -754,21 +908,63 @@ impl AppDelegate {
 
     fn pick_directory(&self, then: impl FnOnce(&AppDelegate, PathBuf) + 'static) {
         let mtm = MainThreadMarker::from(self);
+        let Some(window) = self.ivars().window.borrow().clone() else {
+            show_alert("Workspace", "Window not ready.");
+            return;
+        };
         let panel = unsafe { NSOpenPanel::openPanel(mtm) };
         unsafe {
             panel.setCanChooseFiles(false);
             panel.setCanChooseDirectories(true);
             panel.setAllowsMultipleSelection(false);
-            let result = panel.runModal();
-            if result == 1 {
-                // NSModalResponseOK
-                if let Some(url) = panel.URL() {
-                    if let Some(path) = url.path() {
-                        then(self, PathBuf::from(path.to_string()));
-                    }
+            panel.setCanCreateDirectories(false);
+            panel.setTitle(Some(&NSString::from_str("Open Terminal Folder")));
+            panel.setPrompt(Some(&NSString::from_str("Open")));
+            if let Some(state) = self.ivars().state.borrow().as_ref() {
+                if let Some(cwd) = state.workspace_cwd.lock().clone() {
+                    let url =
+                        NSURL::fileURLWithPath(&NSString::from_str(&cwd.display().to_string()));
+                    let _: () = msg_send![&*panel, setDirectoryURL: &*url];
                 }
             }
         }
+
+        // Non-blocking sheet: runModal() freezes the app while Ghostty keeps ticking (ANR).
+        // Completion runs on the main thread — apply workspace here (tree load is cheap when closed).
+        let this = self as *const AppDelegate;
+        let panel_retained = panel.clone();
+        let then = RefCell::new(Some(then));
+        let handler = RcBlock::new(move |response: NSModalResponse| {
+            if response != NSModalResponseOK {
+                return;
+            }
+            let path = panel_retained
+                .URL()
+                .and_then(|url| url.path())
+                .map(|p| PathBuf::from(p.to_string()))
+                .or_else(|| {
+                    let urls = panel_retained.URLs();
+                    if urls.count() == 0 {
+                        return None;
+                    }
+                    let url = urls.objectAtIndex(0);
+                    let path: Option<Retained<NSString>> = unsafe { msg_send![&*url, path] };
+                    path.map(|p| PathBuf::from(p.to_string()))
+                });
+            unsafe {
+                let _: () = msg_send![&*panel_retained, orderOut: std::ptr::null::<AnyObject>()];
+            }
+            let Some(path) = path else {
+                show_alert("Workspace", "No folder was selected.");
+                return;
+            };
+            let Some(cb) = then.borrow_mut().take() else {
+                return;
+            };
+            let this = unsafe { &*this };
+            cb(this, path);
+        });
+        panel.beginSheetModalForWindow_completionHandler(&window, &handler);
     }
 }
 
@@ -776,7 +972,7 @@ fn content_body_frame(content: &NSView) -> NSRect {
     let bounds = unsafe { content.bounds() };
     NSRect::new(
         NSPoint::new(0.0, 0.0),
-        NSSize::new(bounds.size.width, (bounds.size.height - 44.0).max(100.0)),
+        NSSize::new(bounds.size.width, (bounds.size.height - 36.0).max(100.0)),
     )
 }
 
@@ -784,33 +980,58 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate) -> Retained<NSView> 
     let nav = unsafe {
         let v = NSView::alloc(mtm);
         let v: Retained<NSView> =
-            msg_send![v, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1280.0, 44.0))];
+            msg_send![v, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1280.0, 36.0))];
         paint_cream(&v);
         v
     };
-    // Top nav = route labels only. Terminal owns Open…/Clear/Tree/Prefs/tabs.
-    let labels = ["Terminal", "Shelves", "Skills", "MCP"];
-    let sels = [
-        sel!(navTerminal:),
-        sel!(navShelves:),
-        sel!(navSkills:),
-        sel!(navConnect:),
+    // Routes + Tree only. Prefs / Open… / Clear live in menus (user-approved chrome trim).
+    let prefs = terminal_prefs::load_prefs();
+    let wb = get_preset(&prefs.workbench_theme_id);
+    paint_rgb(&nav, wb.workbench.surface);
+    let items: [(&str, objc2::runtime::Sel); 5] = [
+        ("Terminal", sel!(navTerminal:)),
+        ("Shelves", sel!(navShelves:)),
+        ("Skills", sel!(navSkills:)),
+        ("MCP", sel!(navConnect:)),
+        ("Tree", sel!(termTree:)),
     ];
-    let mut x = 16.0;
-    for (i, label) in labels.iter().enumerate() {
+    let mut x = 12.0;
+    for (label, action) in items {
+        let w = if label.chars().count() <= 4 { 52.0 } else { 72.0 };
         let btn = rounded_button(
             mtm,
             label,
-            NSRect::new(NSPoint::new(x, 8.0), NSSize::new(90.0, 28.0)),
+            NSRect::new(NSPoint::new(x, 4.0), NSSize::new(w, 28.0)),
         );
+        tint_chrome_button(&btn, wb.workbench.ink);
         unsafe {
             btn.setTarget(Some(delegate));
-            btn.setAction(Some(sels[i]));
+            btn.setAction(Some(action));
             nav.addSubview(&btn);
         }
-        x += 100.0;
+        x += w + 6.0;
     }
-    let _ = x;
+    let ws = delegate
+        .ivars()
+        .state
+        .borrow()
+        .as_ref()
+        .and_then(|s| {
+            s.workspace_cwd
+                .lock()
+                .as_ref()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        })
+        .unwrap_or_else(|| "Home".into());
+    let label = crate::ui::widgets::label(
+        mtm,
+        &ws,
+        NSRect::new(NSPoint::new(x + 8.0, 6.0), NSSize::new(280.0, 22.0)),
+    );
+    crate::ui::widgets::apply_label_ink(&label, wb.workbench.ink);
+    unsafe {
+        nav.addSubview(&label);
+    }
     nav
 }
 
@@ -827,9 +1048,11 @@ fn rebuild_nav_highlight(
         }
     }
     let rebuilt = build_nav(mtm, delegate);
+    let prefs = terminal_prefs::load_prefs();
+    let wb = get_preset(&prefs.workbench_theme_id);
+    paint_rgb(nav, wb.workbench.surface);
     let _ = route;
     unsafe {
-        // Copy buttons from rebuilt into nav — easier: just replace frame children by re-adding.
         for v in rebuilt.subviews().iter() {
             nav.addSubview(&v);
         }
@@ -845,6 +1068,16 @@ fn show_alert(title: &str, message: &str) {
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(message));
     alert.runModal();
+}
+
+/// True if `path.exists()` returns within `timeout` (avoids sleeping USB volumes blocking launch).
+fn path_reachable_quickly(path: &std::path::Path, timeout: std::time::Duration) -> bool {
+    let path = path.to_path_buf();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(path.exists());
+    });
+    rx.recv_timeout(timeout).unwrap_or(false)
 }
 
 fn crash_log_path() -> PathBuf {

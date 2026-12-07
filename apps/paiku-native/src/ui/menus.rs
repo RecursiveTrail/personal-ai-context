@@ -53,6 +53,14 @@ pub fn install_menus(app: &NSApplication, mtm: MainThreadMarker, actions: &MenuA
             Some(actions.preferences),
             &NSString::from_str(","),
         ));
+        app_menu.addItem(&NSMenuItem::separatorItem(mtm));
+        // Standard quit — `terminate:` hits applicationWillTerminate (session save).
+        app_menu.addItem(&NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str("Quit Paiku"),
+            Some(sel!(terminate:)),
+            &NSString::from_str("q"),
+        ));
         app_menu_item.setSubmenu(Some(&app_menu));
         menubar.addItem(&app_menu_item);
     }

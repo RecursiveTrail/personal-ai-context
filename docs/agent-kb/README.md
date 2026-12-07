@@ -4,10 +4,13 @@ Agent-facing guidance for Personal Context OS. Start from root [`AGENTS.md`](../
 
 | File | Open when you need… |
 |------|---------------------|
-| [`overview.md`](overview.md) | Product shape, package responsibilities, Paiku, V1 boundaries |
+| [`overview.md`](overview.md) | Product shape, package responsibilities, Paiku native vs Tauri, V1 boundaries |
 | [`workflows.md`](workflows.md) | Capture → pack → MCP, Capture ↔ Paiku sync, contract changes, shelves, MCP ops |
-| [`paiku-terminal.md`](paiku-terminal.md) | **Required before Terminal/overlay/Ghostty/xterm work** — architecture, anti-regression invariants, hide/layout checklists |
+| [`paiku-terminal.md`](paiku-terminal.md) | **Required before Terminal/Ghostty/chrome work** — native + Tauri invariants, Open ANR rules, build commands |
+| [`paiku-design-tokens.md`](paiku-design-tokens.md) | Cream/ink/accent/term + spacing/type tokens for native chrome |
 | [`conventions.md`](conventions.md) | Commands, entry points, tests, fixtures, changelog habits |
-| [`keeping-docs-current.md`](keeping-docs-current.md) | When and how to propose updates to agent docs |
+| [`keeping-docs-current.md`](keeping-docs-current.md) | When and how to update agent docs |
+
+Pipeline skills (Cursor): `.cursor/skills/paiku-owner`, `paiku-dev`, `paiku-qa`, `paiku-pm`.
 
 Canonical product docs live under [`docs/`](../). Prefer editing those for architecture, pack format, MCP/API, and development procedures; keep this folder short and agent-oriented.

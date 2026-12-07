@@ -61,7 +61,14 @@ cat > "$OUT/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+# Ad-hoc sign so Finder/launchd accept the app (unsigned overwrite → "Paiku can't be opened").
+if command -v codesign >/dev/null 2>&1; then
+  codesign --force --deep --sign - "$OUT" 2>/dev/null || true
+  xattr -cr "$OUT" 2>/dev/null || true
+fi
+
 echo "Bundled $OUT"
+echo "Install tip: cp -R \"$OUT\" /Applications/ && codesign --force --deep --sign - /Applications/Paiku.app"
 
 if command -v hdiutil >/dev/null 2>&1; then
   ARCH="$(uname -m)"

@@ -1,0 +1,376 @@
+//! Workspace file tree — Apple HIG `NSOutlineView` source-list (not row-button stopgap).
+
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{
+    define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly,
+};
+use objc2_app_kit::{
+    NSControlTextEditingDelegate, NSOutlineView, NSOutlineViewDataSource, NSOutlineViewDelegate,
+    NSScrollView, NSTableColumn, NSTableView, NSTableViewStyle, NSView,
+};
+use objc2_foundation::{NSInteger, NSNotification, NSPoint, NSRect, NSSize, NSString};
+use paiku_host::workspace_fs::{self, EntryKind};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use super::theme::Rgb;
+use super::tokens;
+
+const MAX_NODES: usize = 400;
+
+struct TreeItemIvars {
+    path: RefCell<String>,
+    name: RefCell<String>,
+    is_dir: Cell<bool>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PaikuTreeItem"]
+    #[ivars = TreeItemIvars]
+    struct TreeItem;
+
+    unsafe impl NSObjectProtocol for TreeItem {}
+);
+
+impl TreeItem {
+    fn new(mtm: MainThreadMarker, path: String, name: String, is_dir: bool) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(TreeItemIvars {
+            path: RefCell::new(path),
+            name: RefCell::new(name),
+            is_dir: Cell::new(is_dir),
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn path(&self) -> String {
+        self.ivars().path.borrow().clone()
+    }
+
+    fn name(&self) -> String {
+        self.ivars().name.borrow().clone()
+    }
+
+    fn is_dir(&self) -> bool {
+        self.ivars().is_dir.get()
+    }
+}
+
+struct TreeSourceIvars {
+    root: RefCell<Option<PathBuf>>,
+    roots: RefCell<Vec<Retained<TreeItem>>>,
+    children: RefCell<HashMap<String, Vec<Retained<TreeItem>>>>,
+    node_count: Cell<usize>,
+    target: Cell<Option<*const AnyObject>>,
+    pending: RefCell<Option<(String, bool)>>,
+    quiet: Cell<bool>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PaikuTreeSource"]
+    #[ivars = TreeSourceIvars]
+    struct TreeSource;
+
+    unsafe impl NSObjectProtocol for TreeSource {}
+
+    unsafe impl NSControlTextEditingDelegate for TreeSource {}
+
+    unsafe impl NSOutlineViewDataSource for TreeSource {
+        #[unsafe(method(outlineView:numberOfChildrenOfItem:))]
+        fn number_of_children(
+            &self,
+            _ov: &NSOutlineView,
+            item: Option<&AnyObject>,
+        ) -> NSInteger {
+            match item {
+                None => self.ivars().roots.borrow().len() as NSInteger,
+                Some(obj) => {
+                    let Some(node) = obj.downcast_ref::<TreeItem>() else {
+                        return 0;
+                    };
+                    if !node.is_dir() {
+                        return 0;
+                    }
+                    self.ensure_children(node).len() as NSInteger
+                }
+            }
+        }
+
+        #[unsafe(method_id(outlineView:child:ofItem:))]
+        fn child(
+            &self,
+            _ov: &NSOutlineView,
+            index: NSInteger,
+            item: Option<&AnyObject>,
+        ) -> Retained<AnyObject> {
+            let idx = index as usize;
+            let retained = match item {
+                None => self.ivars().roots.borrow().get(idx).cloned(),
+                Some(obj) => obj.downcast_ref::<TreeItem>().and_then(|node| {
+                    self.ensure_children(node).get(idx).cloned()
+                }),
+            };
+            match retained {
+                Some(t) => Retained::into_super(Retained::into_super(t)),
+                None => {
+                    // Should not happen; return a dummy.
+                    let mtm = MainThreadMarker::from(self);
+                    let dummy = TreeItem::new(mtm, String::new(), String::new(), false);
+                    Retained::into_super(Retained::into_super(dummy))
+                }
+            }
+        }
+
+        #[unsafe(method(outlineView:isItemExpandable:))]
+        fn is_expandable(&self, _ov: &NSOutlineView, item: &AnyObject) -> bool {
+            item.downcast_ref::<TreeItem>()
+                .map(|n| n.is_dir())
+                .unwrap_or(false)
+        }
+
+        #[unsafe(method_id(outlineView:objectValueForTableColumn:byItem:))]
+        fn object_value(
+            &self,
+            _ov: &NSOutlineView,
+            _column: Option<&NSTableColumn>,
+            item: Option<&AnyObject>,
+        ) -> Option<Retained<AnyObject>> {
+            let name = item
+                .and_then(|o| o.downcast_ref::<TreeItem>())
+                .map(|n| n.name())
+                .unwrap_or_default();
+            let s = NSString::from_str(&name);
+            Some(Retained::into_super(Retained::into_super(s)))
+        }
+    }
+
+    unsafe impl NSOutlineViewDelegate for TreeSource {
+        #[unsafe(method(outlineViewSelectionDidChange:))]
+        fn selection_did_change(&self, notification: &NSNotification) {
+            if self.ivars().quiet.get() {
+                return;
+            }
+            let Some(obj) = notification.object() else {
+                return;
+            };
+            let Ok(ov) = obj.downcast::<NSOutlineView>() else {
+                return;
+            };
+            let row = ov.selectedRow();
+            if row < 0 {
+                return;
+            }
+            let Some(item) = ov.itemAtRow(row) else {
+                return;
+            };
+            let Some(node) = item.downcast_ref::<TreeItem>() else {
+                return;
+            };
+            let path = node.path();
+            let is_dir = node.is_dir();
+            if path.is_empty() {
+                return;
+            }
+            *self.ivars().pending.borrow_mut() = Some((path, is_dir));
+            if let Some(target) = self.ivars().target.get() {
+                unsafe {
+                    let _: () = msg_send![target, termOutlineSelect: None::<&AnyObject>];
+                }
+            }
+        }
+    }
+);
+
+impl TreeSource {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(TreeSourceIvars {
+            root: RefCell::new(None),
+            roots: RefCell::new(Vec::new()),
+            children: RefCell::new(HashMap::new()),
+            node_count: Cell::new(0),
+            target: Cell::new(None),
+            pending: RefCell::new(None),
+            quiet: Cell::new(false),
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn ensure_children(&self, node: &TreeItem) -> Vec<Retained<TreeItem>> {
+        let path = node.path();
+        if let Some(cached) = self.ivars().children.borrow().get(&path) {
+            return cached.clone();
+        }
+        let Some(root) = self.ivars().root.borrow().clone() else {
+            return Vec::new();
+        };
+        if self.ivars().node_count.get() >= MAX_NODES {
+            return Vec::new();
+        }
+        let mtm = MainThreadMarker::from(self);
+        let entries = workspace_fs::list_dir(&root, &path).unwrap_or_default();
+        let mut kids = Vec::new();
+        for e in entries {
+            if self.ivars().node_count.get() >= MAX_NODES {
+                break;
+            }
+            let is_dir = matches!(e.kind, EntryKind::Dir);
+            let item = TreeItem::new(mtm, e.path.clone(), e.name.clone(), is_dir);
+            self.ivars()
+                .node_count
+                .set(self.ivars().node_count.get() + 1);
+            kids.push(item);
+        }
+        self.ivars()
+            .children
+            .borrow_mut()
+            .insert(path, kids.clone());
+        kids
+    }
+
+    fn reload_root(&self, root: Option<PathBuf>) {
+        *self.ivars().root.borrow_mut() = root.clone();
+        self.ivars().children.borrow_mut().clear();
+        self.ivars().roots.borrow_mut().clear();
+        self.ivars().node_count.set(0);
+        *self.ivars().pending.borrow_mut() = None;
+        let Some(root) = root else {
+            return;
+        };
+        let mtm = MainThreadMarker::from(self);
+        let entries = workspace_fs::list_dir(&root, "").unwrap_or_default();
+        let mut roots = Vec::new();
+        for e in entries {
+            if self.ivars().node_count.get() >= MAX_NODES {
+                break;
+            }
+            let is_dir = matches!(e.kind, EntryKind::Dir);
+            let item = TreeItem::new(mtm, e.path.clone(), e.name.clone(), is_dir);
+            self.ivars()
+                .node_count
+                .set(self.ivars().node_count.get() + 1);
+            roots.push(item);
+        }
+        *self.ivars().roots.borrow_mut() = roots;
+    }
+
+    fn take_pending(&self) -> Option<(String, bool)> {
+        self.ivars().pending.borrow_mut().take()
+    }
+
+    fn set_target(&self, target: *const AnyObject) {
+        self.ivars().target.set(Some(target));
+    }
+}
+
+pub struct FileTreePanel {
+    pub scroll: Retained<NSScrollView>,
+    outline: Retained<NSOutlineView>,
+    source: Retained<TreeSource>,
+}
+
+impl FileTreePanel {
+    pub fn new(mtm: MainThreadMarker) -> Self {
+        let scroll = unsafe {
+            let s = NSScrollView::alloc(mtm);
+            let s: Retained<NSScrollView> = msg_send![
+                s,
+                initWithFrame: NSRect::new(
+                    NSPoint::new(0.0, 0.0),
+                    NSSize::new(tokens::TREE_WIDTH, 100.0)
+                )
+            ];
+            s.setHasVerticalScroller(true);
+            s.setHasHorizontalScroller(false);
+            s.setAutohidesScrollers(true);
+            s.setBorderType(objc2_app_kit::NSBorderType::NoBorder);
+            s.setDrawsBackground(true);
+            s.setBackgroundColor(&tokens::cream());
+            s
+        };
+
+        let column = unsafe {
+            let c = NSTableColumn::alloc(mtm);
+            let c: Retained<NSTableColumn> =
+                msg_send![c, initWithIdentifier: &*NSString::from_str("name")];
+            c
+        };
+        column.setMinWidth(80.0);
+        column.setWidth(tokens::TREE_WIDTH - 16.0);
+
+        let outline = unsafe {
+            let o = NSOutlineView::alloc(mtm);
+            let o: Retained<NSOutlineView> = msg_send![
+                o,
+                initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0))
+            ];
+            o.setHeaderView(None);
+            o.addTableColumn(&column);
+            o.setOutlineTableColumn(Some(&column));
+            o.setStyle(NSTableViewStyle::SourceList);
+            o.setRowHeight(tokens::ROW_H);
+            o.setAllowsMultipleSelection(false);
+            o.setAllowsEmptySelection(true);
+            o.setBackgroundColor(&tokens::cream());
+            o
+        };
+
+        let source = TreeSource::new(mtm);
+        unsafe {
+            let ds = ProtocolObject::<dyn NSOutlineViewDataSource>::from_ref(&*source);
+            let dg = ProtocolObject::<dyn NSOutlineViewDelegate>::from_ref(&*source);
+            outline.setDataSource(Some(ds));
+            outline.setDelegate(Some(dg));
+            scroll.setDocumentView(Some(outline.as_ref()));
+        }
+
+        Self {
+            scroll,
+            outline,
+            source,
+        }
+    }
+
+    pub fn view(&self) -> &NSView {
+        self.scroll.as_ref()
+    }
+
+    pub fn apply_theme(&self, bg: Rgb, _fg: Rgb) {
+        let color = bg.ns_color();
+        unsafe {
+            self.scroll.setDrawsBackground(true);
+            self.scroll.setBackgroundColor(&color);
+            self.outline.setBackgroundColor(&color);
+        }
+    }
+
+    pub fn wire_target(&self, target: &AnyObject) {
+        self.source.set_target(target as *const AnyObject);
+    }
+
+    pub fn reload(&self, root: Option<&Path>) {
+        self.source
+            .ivars()
+            .quiet
+            .set(true);
+        self.source.reload_root(root.map(|p| p.to_path_buf()));
+        self.outline.reloadData();
+        self.source.ivars().quiet.set(false);
+    }
+
+    pub fn take_pending_selection(&self) -> Option<(String, bool)> {
+        self.source.take_pending()
+    }
+
+    pub fn clear_selection(&self) {
+        self.source.ivars().quiet.set(true);
+        unsafe {
+            self.outline.deselectAll(None);
+        }
+        self.source.ivars().quiet.set(false);
+    }
+}

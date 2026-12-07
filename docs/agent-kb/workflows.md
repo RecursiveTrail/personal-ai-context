@@ -24,25 +24,26 @@ Details: root [`README.md`](../../README.md), [`docs/mcp-and-api.md`](../mcp-and
 
 ## Capture ↔ Paiku sync
 
-When Paiku is running (`npm run tauri:dev -w @personal-os/desktop` or an installed build):
+When Paiku is running (`npm run dev:paiku-native`, `npm run tauri:dev -w @personal-os/desktop`, or an installed `/Applications/Paiku.app`):
 
 1. Capture shows **Companion online** when `http://127.0.0.1:8787/health` succeeds; otherwise **Offline (local only)**.
 2. On load and window focus, capture `POST`s `localStorage` notes to `/sync` and replaces the browser store with the merged list.
 3. Merge is last-write-wins on `updated`. Equal timestamps take the incoming note only when content differs; identical notes are not rewritten. `created` is kept from the first copy stored. Notes only on the companion stay.
 4. HTTP sync / PUT / DELETE and MCP `upsert_note` / `delete_note` all apply to the on-disk pack immediately (no approval queue).
 5. Capture deletes send best-effort `DELETE /notes/:id` when Paiku is up. A delete while Paiku was down is not inferred from a missing id and can return on the next sync — remove it in the desk or with `DELETE /notes/:id`.
-6. Zip export remains the plugin install path for `apps/context-mcp`. For Cursor against Paiku’s pack, use the desk **Connect MCP** page at `#/connect` (resolved `personal-os-mcp` + pack paths).
+6. Zip export remains the plugin install path for `apps/context-mcp`. For Cursor against Paiku’s pack, use **Connect MCP** (native Connect surface or Tauri `#/connect`) for resolved `personal-os-mcp` + pack paths.
+7. **One Paiku only** — do not run native + Tauri together; they share `~/.paiku/` and fight for `:8787`.
 
-Details: [`apps/capture/README.md`](../../apps/capture/README.md#paiku-companion-sync), [`apps/desktop/README.md`](../../apps/desktop/README.md), [`docs/mcp-and-api.md`](../mcp-and-api.md#desktop-companion).
+Details: [`apps/capture/README.md`](../../apps/capture/README.md#paiku-companion-sync), [`docs/mcp-and-api.md`](../mcp-and-api.md#desktop-companion).
 
 ## Paiku Skills and Terminal workspace
 
-Before changing Terminal overlay / Ghostty / xterm behavior, read **[`paiku-terminal.md`](paiku-terminal.md)** (anti-regression invariants). Summary:
+Before changing Terminal / Ghostty / chrome, read **[`paiku-terminal.md`](paiku-terminal.md)**. Prefer implementing on **`apps/paiku-native`** for macOS.
 
-1. **Skills** (`#/skills`): Markdown skills in `<pack>/skills/*.md` (frontmatter + body). Create, edit, delete, and preview like desk notes. Skills are not shelves and are not part of the pack-format contract for MCP notes.
-2. **Terminal** (`#/terminal`): **File → Open Folder…** sets the workspace. The **active** tab receives a shell `cd`; new tabs start in that folder. **Clear workspace** returns the active tab to home for future/new tabs.
-3. With a workspace open, the Terminal left sidebar lists files (skipping heavy dirs like `node_modules` / `.git`). Click a file for a read-only split preview; `.md` uses the shared Markdown viewer. Keep tree/preview/splitters/clipboard prefs working when touching the grid.
-4. **macOS native grid (0.3.3+):** GhosttyKit Metal by default when `vendor/GhosttyKit.xcframework` is present (`cfg(ghostty_kit)`); else or with `PAIKU_GHOSTTY=0`, NSView `TermView` paints the Paiku PTY. Web `@xterm` is a **lazy fallback only** — never remount a hidden underlay once native owns. React measures the **panes** box and calls `terminal_surface_set_bounds` (include `viewportHeight`). Hide the overlay for Update / Preferences / paste ask via `chromeObscured` and/or `.modalBackdrop`. With Ghostty, paste and `terminal_write` inject into the visible surface. Build GhosttyKit per [`apps/desktop/src-tauri/vendor/README-ghostty.md`](../../apps/desktop/src-tauri/vendor/README-ghostty.md) (xcframework gitignored; ReleaseFast only).
+1. **Skills:** Markdown under `<pack>/skills/*.md` (frontmatter + body). Not shelves; not pack-format MCP notes. Native UI: click a skill row to preview title+body; **New skill** / Save / Delete / Link to… / Unlink. **Shelves:** with nothing selected, show DeskEmptyState-style education + suggested shelf chips; empty shelves stay hidden until they have a note.
+2. **Terminal workspace:** **Open…** / **Clear** (nav or File → Open Terminal Folder…). Active tab gets `cd`; new tabs inherit workspace. On native, Open uses a **sheet** (not blocking `runModal`).
+3. **Tree / preview:** Tree starts closed on native; open via **Tree**. Preview only when a file is selected. Skip heavy dirs (`node_modules`, `.git`). Cap listing size to avoid ANR.
+4. **macOS product grid:** Ghostty in `paiku-native` (`ghostty_pane.rs`). Keyboard → `ghostty_surface_key`. Tauri `terminal_workbench` / WKWebView hide path is **reference only** — do not extend that overlay war for the rewrite.
 
 ## Change the pack contract
 
@@ -71,4 +72,4 @@ Full checklist: [Add an MCP operation](../development.md#add-an-mcp-operation).
 
 ## After the work
 
-If the change was substantive, ask before updating agent docs — see [`keeping-docs-current.md`](keeping-docs-current.md).
+If the change was substantive, ask before updating agent docs — see [`keeping-docs-current.md`](keeping-docs-current.md). If the user already asked to keep agent docs current, update `AGENTS.md` / `docs/agent-kb/` in the same turn.

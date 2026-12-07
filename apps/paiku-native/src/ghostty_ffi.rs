@@ -103,6 +103,27 @@ pub unsafe fn surface_text(surface: ghostty_surface_t, text: *const i8, len: usi
     ghostty_sys::ghostty_surface_text(surface, text, len);
 }
 
+pub unsafe fn config_load_file(cfg: ghostty_config_t, path: &std::ffi::CStr) {
+    ghostty_sys::ghostty_config_load_file(cfg, path.as_ptr());
+}
+
+pub unsafe fn app_update_config(app: ghostty_app_t, cfg: ghostty_config_t) {
+    ghostty_sys::ghostty_app_update_config(app, cfg);
+}
+
+pub unsafe fn surface_update_config(surface: ghostty_surface_t, cfg: ghostty_config_t) {
+    ghostty_sys::ghostty_surface_update_config(surface, cfg);
+}
+
+pub unsafe fn app_set_color_scheme(app: ghostty_app_t, dark: bool) {
+    let scheme = if dark {
+        ghostty_sys::ghostty_color_scheme_e_GHOSTTY_COLOR_SCHEME_DARK
+    } else {
+        ghostty_sys::ghostty_color_scheme_e_GHOSTTY_COLOR_SCHEME_LIGHT
+    };
+    ghostty_sys::ghostty_app_set_color_scheme(app, scheme);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

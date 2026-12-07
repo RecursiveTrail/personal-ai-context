@@ -29,13 +29,13 @@ Do not pull Node or gray-matter into the browser entry.
 - User-visible or contract changes: update `[Unreleased]` in `CHANGELOG.md`
 - Release bar: [`docs/development.md` release checklist](../development.md#release-checklist)
 
-## Paiku UI (desktop)
+## Paiku UI
 
-- **Before Terminal changes:** read [`paiku-terminal.md`](paiku-terminal.md). On macOS the grid is a native overlay (GhosttyKit Metal when linked, else NSView); `@xterm` is lazy-loaded only as a fallback — never keep a hidden underlay once native owns.
-- Do not assume a webview modal alone is visible on `#/terminal` — hide the overlay via `chromeObscured` and/or `.modalBackdrop`. Cover new obscuring paths with a `TerminalPage` test.
-- Measure the panes box for surface bounds (empty abspos hosts cause half-width agent TUIs). Pass `viewportHeight`. Ghostty size uses backing pixels × scale.
-- Prefer `CARGO_TARGET_DIR` on a local disk (`$TMPDIR/personal-os-desktop-target` or e.g. `~/.cache/paiku-desktop-target`) when building/running Tauri from a volume that rejects `._` AppleDouble files. GhosttyKit builds need full Xcode + Metal toolchain (`DEVELOPER_DIR`).
-- Focused checks: `npm test -w @personal-os/desktop -- src/components/TerminalPage.test.tsx` and `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib`.
+- **macOS default:** implement in `apps/paiku-native` + `apps/paiku-host`. Read [`paiku-terminal.md`](paiku-terminal.md). Use `paiku-pm` for parity; do not invent chrome.
+- **Native CARGO_TARGET_DIR:** `$TMPDIR/paiku-native-target`; `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`. Commands: `npm run dev:paiku-native`, `npm run build:paiku-native`.
+- After native fixes the user will actually launch, copy the binary into `/Applications/Paiku.app/Contents/MacOS/Paiku` (and/or `dist/Paiku.app`) and quit other Paiku processes.
+- **Tauri reference (`apps/desktop`):** still used for parity/React tests and non-macOS. Overlay invariants (hide WKWebView, `chromeObscured`, panes box) apply on that path only — do not revive hide-webview for the rewrite.
+- Tauri `CARGO_TARGET_DIR`: `$TMPDIR/personal-os-desktop-target`. Focused checks: `npm test -w @personal-os/desktop -- src/components/TerminalPage.test.tsx` and `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib`.
 
 ## Code style
 
