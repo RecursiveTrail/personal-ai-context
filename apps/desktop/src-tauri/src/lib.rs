@@ -645,8 +645,10 @@ fn terminal_route_set_active(
     surface: State<'_, Arc<SurfaceHub>>,
     prefs: State<'_, Arc<Mutex<TerminalPrefs>>>,
     active: bool,
-    chrome_obscured: bool,
+    #[allow(non_snake_case)]
+    chromeObscured: Option<bool>,
 ) -> bool {
+    let chrome_obscured = chromeObscured.unwrap_or(false);
     #[cfg(target_os = "macos")]
     {
         terminal_workbench::set_route_active(

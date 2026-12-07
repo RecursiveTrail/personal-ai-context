@@ -17,6 +17,7 @@ use objc2_app_kit::{
     NSAlertThirdButtonReturn, NSBezelStyle, NSButton, NSControlSize, NSScrollView, NSSplitView,
     NSSplitViewDividerStyle, NSTextField, NSTextView, NSView,
 };
+use dispatch2::DispatchQueue;
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use parking_lot::Mutex;
 use std::cell::Cell;
@@ -994,6 +995,9 @@ fn find_webview(content: &NSView) -> Option<Retained<NSView>> {
 }
 
 /// Activate/deactivate the native Terminal workbench. Returns true on macOS.
+///
+/// Must run AppKit mutations on the main thread. Tauri commands often arrive
+/// off-main; returning early left the workbench covering Update dialog buttons.
 pub fn set_route_active(
     app: &AppHandle,
     window: &WebviewWindow,
@@ -1003,8 +1007,52 @@ pub fn set_route_active(
     active: bool,
     chrome_obscured: bool,
 ) -> bool {
+    if objc2::MainThreadMarker::new().is_some() {
+        return set_route_active_on_main(
+            app,
+            window,
+            sessions,
+            surface,
+            prefs,
+            active,
+            chrome_obscured,
+        );
+    }
+    let app = app.clone();
+    let window = window.clone();
+    let sessions = Arc::clone(sessions);
+    let surface = Arc::clone(surface);
+    let prefs = Arc::clone(prefs);
+    let out = Arc::new(Mutex::new(false));
+    let out_main = Arc::clone(&out);
+    DispatchQueue::main().exec_sync(move || {
+        *out_main.lock() = set_route_active_on_main(
+            &app,
+            &window,
+            &sessions,
+            &surface,
+            &prefs,
+            active,
+            chrome_obscured,
+        );
+    });
+    let ok = *out.lock();
+    ok
+}
+
+fn set_route_active_on_main(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    sessions: &Arc<TerminalSessions>,
+    surface: &Arc<SurfaceHub>,
+    prefs: &Arc<Mutex<TerminalPrefs>>,
+    active: bool,
+    chrome_obscured: bool,
+) -> bool {
     let show = active && !chrome_obscured;
-    ROUTE_ACTIVE.store(show, Ordering::Release);
+    // Route "active for Terminal features" even while chrome is obscured, so
+    // prefs/paste helpers still know we own Terminal — but the view is hidden.
+    ROUTE_ACTIVE.store(active && !chrome_obscured, Ordering::Release);
 
     let Ok(content_ptr) = window.ns_view() else {
         return false;
@@ -1043,11 +1091,12 @@ pub fn set_route_active(
     }
     let wb = unsafe { &*(wb_ptr as *const WorkbenchView) };
 
-    if let Some(wv) = find_webview(content) {
-        wv.setHidden(show);
-    }
-    wb.ns().setHidden(!show);
     if show {
+        // Cover the webview with the workbench.
+        if let Some(wv) = find_webview(content) {
+            wv.setHidden(false);
+        }
+        wb.ns().setHidden(false);
         wb.ns().setFrame(content.bounds());
         content.addSubview(wb.ns());
         wb.sync_from_prefs();
@@ -1064,10 +1113,28 @@ pub fn set_route_active(
             wb.layout_chrome();
         }
     } else {
+        // Update dialog / leave Terminal: Ghostty + workbench must not eat clicks.
         #[cfg(ghostty_kit)]
         surface.hide_ghostty();
+        wb.ns().setHidden(true);
+        // Bring WKWebView above any leftover native siblings for modal hit-testing.
+        if let Some(wv) = find_webview(content) {
+            wv.setHidden(false);
+            content.addSubview(&wv);
+        } else if content_is_webview(content) {
+            // ns_view() is the WKWebView itself — just keep workbench hidden under it.
+            content.setHidden(false);
+        }
     }
     true
+}
+
+fn content_is_webview(content: &NSView) -> bool {
+    content
+        .class()
+        .name()
+        .to_string_lossy()
+        .contains("WebView")
 }
 
 pub fn is_route_active() -> bool {

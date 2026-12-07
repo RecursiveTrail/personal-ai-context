@@ -22,7 +22,7 @@ GhosttyKit links when `apps/desktop/src-tauri/vendor/GhosttyKit.xcframework` exi
 2. **No hidden web xterm underlay on macOS when native owns.** React must not remount `@xterm` while `terminal_route_set_active` is true.
 3. **Keyboard → `ghostty_surface_key`** (not `surface_text` per key). ⌘ chords leave `.text` null. Wakeup **drain loop** (no flood / no drop). Honor `ACTION_RENDER`.
 4. **Mouse / links:** Y-flip; `mouse_pos` before `mouse_button`; honor `OPEN_URL`.
-5. **Update / chrome obscure:** `terminal_route_set_active(active, chrome_obscured)` — when Update dialog is open, hide workbench / show webview as needed so dialogs are visible.
+5. **Update / chrome obscure:** `terminal_route_set_active(active, chromeObscured)` must run AppKit hide/show **on the main queue**, hide Ghostty hosts, hide the workbench, and **bring WKWebView frontmost** — otherwise Update Close/Download get no hits under a leftover Metal/workbench sibling.
 6. **Native nav** emits `paiku://navigate` for Shelves/Skills/MCP; React HashRouter handles the rest.
 7. **One Ghostty surface per tab**; hide inactive; free on close. Agent write/paste/cd → `inject_text` / `surface_text`.
 8. **`TERM=xterm-256color` + `COLORTERM=truecolor`.**

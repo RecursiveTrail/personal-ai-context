@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.3.11] - 2026-12-07
+
+### Fixed
+
+- Update dialog (and other chrome-obscured UI) was unclickable on macOS Terminal: workbench hide now runs on the main queue, Ghostty hosts are occluded, and WKWebView is brought frontmost so Close/Download receive hits.
+
 ## [0.3.10] - 2026-12-07
 
 ### Added
