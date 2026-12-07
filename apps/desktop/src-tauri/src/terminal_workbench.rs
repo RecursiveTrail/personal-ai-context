@@ -13,8 +13,9 @@ use objc2::rc::Retained;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSBezelStyle, NSButton, NSControlSize, NSScrollView, NSSplitView, NSSplitViewDividerStyle,
-    NSTextField, NSTextView, NSView,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle,
+    NSAlertThirdButtonReturn, NSBezelStyle, NSButton, NSControlSize, NSScrollView, NSSplitView,
+    NSSplitViewDividerStyle, NSTextField, NSTextView, NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use parking_lot::Mutex;
@@ -138,7 +139,7 @@ define_class!(
 
         #[unsafe(method(prefs:))]
         fn prefs_m(&self, _: Option<&AnyObject>) {
-            self.cycle_clipboard_prefs();
+            self.show_preferences();
         }
 
         #[unsafe(method(addRef:))]
@@ -364,7 +365,7 @@ impl WorkbenchView {
             ("Shelves", sel!(navShelves:)),
             ("Skills", sel!(navSkills:)),
             ("MCP", sel!(navConnect:)),
-            ("Clipboard", sel!(prefs:)),
+            ("Prefs", sel!(prefs:)),
             ("Tree", sel!(toggleTree:)),
             ("Open…", sel!(openFolder:)),
             ("Clear", sel!(clearFolder:)),
@@ -867,22 +868,69 @@ impl WorkbenchView {
         }
     }
 
-    fn cycle_clipboard_prefs(&self) {
+    fn show_preferences(&self) {
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return;
+        };
         let Some(prefs_arc) = self.prefs_arc() else {
             return;
         };
-        let mut prefs = prefs_arc.lock().clone();
-        prefs.clipboard_access = match prefs.clipboard_access.as_str() {
-            "ask" => "allow".into(),
-            "allow" => "deny".into(),
-            _ => "ask".into(),
+        loop {
+            let prefs = prefs_arc.lock().clone();
+            let alert = NSAlert::new(mtm);
+            alert.setAlertStyle(NSAlertStyle::Informational);
+            alert.setMessageText(&NSString::from_str("Terminal Preferences"));
+            alert.setInformativeText(&NSString::from_str(&format!(
+                "Theme: {}\nClipboard: {}\nFont size: {}",
+                prefs.theme.preset, prefs.clipboard_access, prefs.theme.font_size
+            )));
+            alert.addButtonWithTitle(&NSString::from_str("Next theme"));
+            alert.addButtonWithTitle(&NSString::from_str("Clipboard…"));
+            alert.addButtonWithTitle(&NSString::from_str("Done"));
+            let response = alert.runModal();
+            if response == NSAlertFirstButtonReturn {
+                let mut next = prefs_arc.lock().clone();
+                next.theme = next_theme_preset(&next.theme.preset);
+                let _ = terminal_prefs::save_prefs(&next);
+                *prefs_arc.lock() = next;
+                self.apply_terminal_surface();
+                self.rebuild_nav(mtm);
+                continue;
+            }
+            if response == NSAlertSecondButtonReturn {
+                self.pick_clipboard_mode(mtm);
+                self.rebuild_nav(mtm);
+                continue;
+            }
+            break;
+        }
+    }
+
+    fn pick_clipboard_mode(&self, mtm: objc2::MainThreadMarker) {
+        let Some(prefs_arc) = self.prefs_arc() else {
+            return;
         };
+        let alert = NSAlert::new(mtm);
+        alert.setAlertStyle(NSAlertStyle::Informational);
+        alert.setMessageText(&NSString::from_str("Clipboard access"));
+        alert.setInformativeText(&NSString::from_str(
+            "When a program or paste wants the clipboard:",
+        ));
+        alert.addButtonWithTitle(&NSString::from_str("Ask"));
+        alert.addButtonWithTitle(&NSString::from_str("Allow"));
+        alert.addButtonWithTitle(&NSString::from_str("Deny"));
+        let response = alert.runModal();
+        let mode = if response == NSAlertFirstButtonReturn {
+            "ask"
+        } else if response == NSAlertSecondButtonReturn {
+            "allow"
+        } else {
+            "deny"
+        };
+        let mut prefs = prefs_arc.lock().clone();
+        prefs.clipboard_access = mode.into();
         let _ = terminal_prefs::save_prefs(&prefs);
         *prefs_arc.lock() = prefs;
-        if let Some(mtm) = objc2::MainThreadMarker::new() {
-            self.rebuild_nav(mtm);
-        }
-        self.apply_terminal_surface();
     }
 
     fn sync_from_prefs(&self) {
@@ -1039,4 +1087,82 @@ pub fn refresh_workspace(prefs: &Arc<Mutex<TerminalPrefs>>, sessions: &Arc<Termi
         }
     }
     wb.sync_from_prefs();
+}
+
+/// Open the native preferences alert (menu Preferences… while Terminal is active).
+pub fn open_preferences() {
+    let ptr = WORKBENCH.load(Ordering::Acquire);
+    if ptr.is_null() || !ROUTE_ACTIVE.load(Ordering::Acquire) {
+        return;
+    }
+    let wb = unsafe { &*(ptr as *const WorkbenchView) };
+    wb.show_preferences();
+}
+
+const THEME_CYCLE: &[&str] = &[
+    "paiku-soft",
+    "light-plus",
+    "quiet-light",
+    "dark-plus",
+    "solarized-dark",
+    "monokai",
+];
+
+fn next_theme_preset(current: &str) -> terminal_prefs::TerminalTheme {
+    let idx = THEME_CYCLE.iter().position(|id| *id == current).unwrap_or(0);
+    let next = THEME_CYCLE[(idx + 1) % THEME_CYCLE.len()];
+    terminal_prefs::preset_theme(next).unwrap_or_else(|| {
+        terminal_prefs::preset_theme("paiku-soft").expect("paiku-soft")
+    })
+}
+
+/// Respect clipboard prefs for Ghostty paste / OSC-52. Returns whether to allow.
+pub fn allow_clipboard_read() -> bool {
+    let ptr = WORKBENCH.load(Ordering::Acquire);
+    let mode = if ptr.is_null() {
+        "ask".to_string()
+    } else {
+        let wb = unsafe { &*(ptr as *const WorkbenchView) };
+        wb.prefs_arc()
+            .map(|p| p.lock().clipboard_access.clone())
+            .unwrap_or_else(|| "ask".into())
+    };
+    match mode.as_str() {
+        "allow" => true,
+        "deny" => false,
+        _ => prompt_clipboard_ask(),
+    }
+}
+
+fn prompt_clipboard_ask() -> bool {
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return false;
+    };
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Warning);
+    alert.setMessageText(&NSString::from_str("Paste into the terminal?"));
+    alert.setInformativeText(&NSString::from_str(
+        "A program or paste wants to read the clipboard.",
+    ));
+    alert.addButtonWithTitle(&NSString::from_str("Allow once"));
+    alert.addButtonWithTitle(&NSString::from_str("Always allow"));
+    alert.addButtonWithTitle(&NSString::from_str("Don’t allow"));
+    let response = alert.runModal();
+    if response == NSAlertFirstButtonReturn {
+        return true;
+    }
+    if response == NSAlertSecondButtonReturn {
+        let ptr = WORKBENCH.load(Ordering::Acquire);
+        if !ptr.is_null() {
+            let wb = unsafe { &*(ptr as *const WorkbenchView) };
+            if let Some(prefs_arc) = wb.prefs_arc() {
+                let mut prefs = prefs_arc.lock().clone();
+                prefs.clipboard_access = "allow".into();
+                let _ = terminal_prefs::save_prefs(&prefs);
+                *prefs_arc.lock() = prefs;
+            }
+        }
+        return true;
+    }
+    false
 }

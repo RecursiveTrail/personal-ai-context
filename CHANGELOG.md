@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.3.10] - 2026-12-07
+
+### Added
+
+- Native Terminal prefs (theme cycle + clipboard ask/allow/deny) and paste-ask `NSAlert` on macOS workbench; Preferences menu opens the native panel while Terminal is active. Ghostty clipboard confirm respects those prefs.
+
 ## [0.3.9] - 2026-12-07
 
 ### Changed

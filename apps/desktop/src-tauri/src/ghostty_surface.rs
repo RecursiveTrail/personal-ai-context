@@ -899,9 +899,26 @@ unsafe extern "C" fn confirm_read_clipboard_cb(
     state: *mut c_void,
     _request: ghostty_sys::ghostty_clipboard_request_e,
 ) {
-    // Allow paste/OSC-52 read without an extra prompt for now (prefs ask UI is web-side).
     let surface = ACTIVE_SURFACE.load(Ordering::Acquire);
     if surface.is_null() {
+        return;
+    }
+    // Native workbench: honor ask/allow/deny. Overlay/React path still allows.
+    #[cfg(target_os = "macos")]
+    let allowed = if crate::terminal_workbench::is_route_active() {
+        crate::terminal_workbench::allow_clipboard_read()
+    } else {
+        true
+    };
+    #[cfg(not(target_os = "macos"))]
+    let allowed = true;
+    if !allowed {
+        ghostty_sys::ghostty_surface_complete_clipboard_request(
+            surface,
+            ptr::null(),
+            state,
+            false,
+        );
         return;
     }
     let text = if _str.is_null() {

@@ -2,7 +2,7 @@
 
 Read this before changing `#/terminal`, `terminal_workbench`, `terminal_surface*`, Ghostty, or xterm fallback.
 
-## Architecture (0.3.9+)
+## Architecture (0.3.10+)
 
 | Layer | Owns |
 |-------|------|
@@ -28,6 +28,7 @@ GhosttyKit links when `apps/desktop/src-tauri/vendor/GhosttyKit.xcframework` exi
 8. **`TERM=xterm-256color` + `COLORTERM=truecolor`.**
 9. **Linux/Windows stay on React `TerminalPage` + `@xterm`.**
 10. Keep workspace Open/Clear, tree/preview, clipboard prefs, restart snapshot working.
+11. **macOS prefs / paste-ask are native** (`terminal_workbench::open_preferences`, `allow_clipboard_read`) while the workbench is active — do not rely on React modals under a hidden WKWebView.
 
 ## Overlay / workbench hide checklist
 

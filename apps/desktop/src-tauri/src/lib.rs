@@ -955,7 +955,16 @@ pub fn run() {
                     }
                 }
                 MENU_PREFERENCES => {
-                    let _ = app.emit(OPEN_PREFERENCES_EVENT, ());
+                    #[cfg(target_os = "macos")]
+                    if terminal_workbench::is_route_active() {
+                        terminal_workbench::open_preferences();
+                    } else {
+                        let _ = app.emit(OPEN_PREFERENCES_EVENT, ());
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        let _ = app.emit(OPEN_PREFERENCES_EVENT, ());
+                    }
                 }
                 MENU_CHECK_UPDATES => {
                     let _ = app.emit(UPDATER_OPEN_EVENT, ());
