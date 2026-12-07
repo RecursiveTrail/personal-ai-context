@@ -4,6 +4,16 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-08
+
+### Added
+
+- Preview **line-number gutters** and **theme-aware syntax highlighting** (syntect) on Terminal and Skills/Shelves read-only previews.
+- **⌘T** New Terminal Tab and **⌘W** Close Tab (closes active preview tab first, then Terminal tab).
+- Reveal/select opened files in the Terminal outline; **persist open preview tabs** across quit/relaunch.
+
+Pack format: **unchanged**.
+
 ## [0.4.7] - 2026-12-08
 
 ### Added

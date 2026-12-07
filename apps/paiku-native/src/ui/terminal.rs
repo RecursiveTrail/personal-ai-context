@@ -8,6 +8,7 @@ use crate::pty_term::PtyHub;
 use crate::state::{home_cwd, AppState, TabState};
 use crate::ui::actions::wire_button;
 use crate::ui::file_tree::FileTreePanel;
+use crate::ui::preview_text::{self, enable_preview_hscroll};
 use crate::ui::splitter::{PaneSplitter, SPLIT_PREVIEW, SPLIT_TREE};
 use crate::ui::theme::ThemePreset;
 use crate::ui::tokens;
@@ -74,7 +75,7 @@ pub struct TerminalController {
     explorer_collapsed: bool,
     /// Active preview path (also in `open_previews` when Some).
     selected_rel: Option<String>,
-    /// Ordered set of open preview files (multi-tab; FR4). Not persisted this slice.
+    /// Ordered set of open preview files (multi-tab; persisted via session FR5).
     open_previews: Vec<String>,
     mtm: MainThreadMarker,
     tab_target: Option<*const AnyObject>,
@@ -129,6 +130,7 @@ impl TerminalController {
         };
         unsafe {
             preview_scroll.setDocumentView(Some(preview.as_ref()));
+            enable_preview_hscroll(&preview_scroll);
         }
         let preview_menu = NSMenu::new(mtm);
         let panes = unsafe {
@@ -298,6 +300,10 @@ impl TerminalController {
             editor.editor.background,
             editor.editor.foreground,
         );
+        // Re-color open preview so syntax tracks editor theme Save (AC2).
+        if let Some(rel) = self.selected_rel.clone() {
+            self.preview_file(&rel);
+        }
         self.split_tree.paint(workbench.workbench.outline_or_line());
         self.split_preview.paint(workbench.workbench.outline_or_line());
         #[cfg(ghostty_kit)]
@@ -527,7 +533,11 @@ impl TerminalController {
                         NSSize::new(pw, preview_body_h.max(200.0))
                     )
                 ];
-                configure_wrapping_text_view(&self.preview, pw, tokens::SPACE_4);
+                // Code preview uses non-wrapping monospace (gutter alignment); keep padding.
+                unsafe {
+                    let _: () = msg_send![&*self.preview, setTextContainerInset: NSSize::new(tokens::SPACE_4, tokens::SPACE_4)];
+                }
+                let _ = pw;
             }
 
             // Splitters between tree|rest and preview|terminal.
@@ -652,6 +662,15 @@ impl TerminalController {
         self.rebuild_tabs();
         self.activate_focused();
         self.state.save_session();
+    }
+
+    /// ⌘W: close active preview tab first; else focused Terminal tab (FR3). Never quits.
+    pub fn close_preview_or_terminal_tab(&mut self) {
+        if !self.open_previews.is_empty() {
+            self.close_preview();
+            return;
+        }
+        self.close_focused_tab();
     }
 
     pub fn focus_tab_at(&mut self, one_based: usize) {
@@ -802,6 +821,7 @@ impl TerminalController {
             self.inject_to_focused(&format!("cd '{quoted}'\n"));
         }
         self.clear_preview_tabs();
+        self.sync_preview_session();
         self.file_tree.clear_selection();
         // Open folder → show the NSOutlineView tree immediately.
         *self.state.tree_open.lock() = true;
@@ -817,6 +837,7 @@ impl TerminalController {
         prefs.workspace_cwd = None;
         let _ = paiku_host::terminal_prefs::save_prefs(&prefs);
         self.clear_preview_tabs();
+        self.sync_preview_session();
         self.file_tree.reload(None);
         self.relayout();
         self.state.save_session();
@@ -835,11 +856,12 @@ impl TerminalController {
         self.relayout();
     }
 
-    /// Close the active preview tab; last close restores no-preview layout (FR4 / AC5).
+    /// Close the active preview tab; last close restores no-preview layout.
     pub fn close_preview(&mut self) {
         let Some(active) = self.selected_rel.clone() else {
             self.clear_preview_tabs();
             self.file_tree.clear_selection();
+            self.sync_preview_session();
             self.relayout();
             return;
         };
@@ -847,11 +869,14 @@ impl TerminalController {
         if let Some(next) = self.open_previews.last().cloned() {
             self.selected_rel = Some(next.clone());
             self.preview_file(&next);
+            let _ = self.file_tree.reveal_relative_path(&next);
             self.rebuild_preview_tabs();
+            self.sync_preview_session();
             self.relayout();
         } else {
             self.clear_preview_tabs();
             self.file_tree.clear_selection();
+            self.sync_preview_session();
             self.relayout();
         }
     }
@@ -859,13 +884,19 @@ impl TerminalController {
     fn clear_preview_tabs(&mut self) {
         self.open_previews.clear();
         self.selected_rel = None;
-        self.preview.setString(&NSString::from_str(""));
+        preview_text::set_plain_preview(&self.preview, "");
         unsafe {
             let subviews = self.preview_tab_bar.subviews();
             for v in subviews.iter() {
                 v.removeFromSuperview();
             }
         }
+    }
+
+    fn sync_preview_session(&self) {
+        *self.state.open_previews.lock() = self.open_previews.clone();
+        *self.state.active_preview.lock() = self.selected_rel.clone();
+        self.state.save_session();
     }
 
     pub fn reload_tree(&mut self) {
@@ -894,7 +925,7 @@ impl TerminalController {
         }
     }
 
-    /// Open path in preview tabs (no duplicate); focus existing tab if already open (FR3/FR4).
+    /// Open path in preview tabs (no duplicate); focus existing tab if already open.
     pub fn open_or_focus_preview(&mut self, relative: &str) {
         let rel = relative.replace('\\', "/");
         if let Some(idx) = self.open_previews.iter().position(|p| p == &rel) {
@@ -905,7 +936,10 @@ impl TerminalController {
             self.selected_rel = Some(rel.clone());
         }
         self.preview_file(&rel);
+        // FR4: reveal/select in outline (non-fatal). Quiet so selection doesn't re-enter.
+        let _ = self.file_tree.reveal_relative_path(&rel);
         self.rebuild_preview_tabs();
+        self.sync_preview_session();
         self.relayout();
     }
 
@@ -959,7 +993,9 @@ impl TerminalController {
         };
         self.selected_rel = Some(path.clone());
         self.preview_file(&path);
+        let _ = self.file_tree.reveal_relative_path(&path);
         self.rebuild_preview_tabs();
+        self.sync_preview_session();
         self.relayout();
     }
 
@@ -1007,14 +1043,15 @@ impl TerminalController {
         };
         match workspace_fs::read_file(&root, relative) {
             Ok(workspace_fs::FileContent::Text { content, .. }) => {
-                self.preview.setString(&NSString::from_str(&content))
+                preview_text::set_code_preview(&self.preview, relative, &content);
             }
-            Ok(_) => self
-                .preview
-                .setString(&NSString::from_str("(binary or unsupported file)")),
-            Err(err) => self
-                .preview
-                .setString(&NSString::from_str(&format!("Error: {err}"))),
+            Ok(_) => preview_text::set_plain_preview(
+                &self.preview,
+                "(binary or unsupported file)",
+            ),
+            Err(err) => {
+                preview_text::set_plain_preview(&self.preview, &format!("Error: {err}"))
+            }
         }
     }
 
@@ -1081,9 +1118,6 @@ impl TerminalController {
 
     /// Refresh Terminal chrome after `AppState.apply_restored_session`.
     pub fn rebuild_after_session_restore(&mut self) {
-        // Preview tabs are not persisted this slice (owner decision).
-        self.clear_preview_tabs();
-        self.file_tree.clear_selection();
         *self.state.tree_open.lock() = true;
         self.explorer_collapsed = false;
         if self.state.tabs.lock().is_empty() {
@@ -1093,8 +1127,50 @@ impl TerminalController {
         self.rebuild_tabs();
         self.reload_tree();
         self.activate_focused();
+        self.restore_preview_tabs_from_state();
         self.relayout();
         self.set_status("");
+    }
+
+    /// FR5: reopen persisted preview paths (skip missing); restore active when possible.
+    pub fn restore_preview_tabs_from_state(&mut self) {
+        let paths = self.state.open_previews.lock().clone();
+        let active = self.state.active_preview.lock().clone();
+        self.clear_preview_tabs();
+        if paths.is_empty() {
+            self.file_tree.clear_selection();
+            return;
+        }
+        let Some(root) = self.state.workspace_cwd.lock().clone() else {
+            *self.state.open_previews.lock() = Vec::new();
+            *self.state.active_preview.lock() = None;
+            return;
+        };
+        let mut restored = Vec::new();
+        for rel in paths {
+            let abs = root.join(&rel);
+            if abs.is_file() {
+                restored.push(rel);
+            }
+        }
+        if restored.is_empty() {
+            *self.state.open_previews.lock() = Vec::new();
+            *self.state.active_preview.lock() = None;
+            self.file_tree.clear_selection();
+            return;
+        }
+        let focus = active
+            .filter(|a| restored.iter().any(|p| p == a))
+            .or_else(|| restored.last().cloned());
+        self.open_previews = restored;
+        if let Some(rel) = focus {
+            self.selected_rel = Some(rel.clone());
+            self.preview_file(&rel);
+            let _ = self.file_tree.reveal_relative_path(&rel);
+        }
+        self.rebuild_preview_tabs();
+        *self.state.open_previews.lock() = self.open_previews.clone();
+        *self.state.active_preview.lock() = self.selected_rel.clone();
     }
 
     pub fn restore_previous_session(&mut self) {

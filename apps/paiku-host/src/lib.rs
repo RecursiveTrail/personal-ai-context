@@ -7,6 +7,7 @@ pub mod http;
 pub mod mcp_connect;
 pub mod pack;
 pub mod paiku_config;
+pub mod preview_highlight;
 pub mod restart_state;
 pub mod session;
 pub mod skill_links;

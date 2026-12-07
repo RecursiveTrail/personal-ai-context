@@ -32,6 +32,12 @@ pub struct AppSession {
     pub route: String,
     #[serde(default = "default_auto_resume")]
     pub auto_resume_agent_sessions: bool,
+    /// Open Terminal preview tab paths (workspace-relative). Persisted across quit (FR5).
+    #[serde(default)]
+    pub open_previews: Vec<String>,
+    /// Active preview path when `open_previews` is non-empty.
+    #[serde(default)]
+    pub active_preview: Option<String>,
 }
 
 fn default_auto_resume() -> bool {
@@ -193,9 +199,25 @@ mod tests {
             }],
             route: "terminal".into(),
             auto_resume_agent_sessions: true,
+            open_previews: vec!["src/main.rs".into(), "README.md".into()],
+            active_preview: Some("README.md".into()),
         };
         save_session_to(&path, &session).unwrap();
         assert_eq!(load_session_from(&path).unwrap(), session);
+    }
+
+    #[test]
+    fn open_previews_default_on_legacy_json() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        std::fs::write(
+            &path,
+            r#"{"workspaceCwd":"/tmp","focusedTabId":null,"tabs":[],"route":"terminal","autoResumeAgentSessions":true}"#,
+        )
+        .unwrap();
+        let s = load_session_from(&path).unwrap();
+        assert!(s.open_previews.is_empty());
+        assert!(s.active_preview.is_none());
     }
 
     #[test]

@@ -7,9 +7,11 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSControlTextEditingDelegate, NSOutlineView, NSOutlineViewDataSource, NSOutlineViewDelegate,
-    NSScrollView, NSTableColumn, NSTableView, NSTableViewStyle, NSView,
+    NSScrollView, NSTableColumn, NSTableViewStyle, NSView,
 };
-use objc2_foundation::{NSInteger, NSNotification, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    NSIndexSet, NSInteger, NSNotification, NSPoint, NSRect, NSSize, NSString,
+};
 use paiku_host::workspace_fs::{self, EntryKind};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -396,5 +398,78 @@ impl FileTreePanel {
             self.outline.deselectAll(None);
         }
         self.source.ivars().quiet.set(false);
+    }
+
+    /// Expand parents and select `relative` in the outline (FR4). Non-fatal on miss.
+    pub fn reveal_relative_path(&self, relative: &str) -> bool {
+        let rel = relative.replace('\\', "/");
+        if rel.is_empty() {
+            return false;
+        }
+        self.source.ivars().quiet.set(true);
+        let ok = self.reveal_relative_path_inner(&rel);
+        self.source.ivars().quiet.set(false);
+        ok
+    }
+
+    fn reveal_relative_path_inner(&self, rel: &str) -> bool {
+        let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.is_empty() {
+            return false;
+        }
+
+        let mut parent: Option<Retained<TreeItem>> = None;
+        let mut current_path = String::new();
+        for (i, part) in parts.iter().enumerate() {
+            if !current_path.is_empty() {
+                current_path.push('/');
+            }
+            current_path.push_str(part);
+            let is_last = i + 1 == parts.len();
+
+            let found = match parent.as_ref() {
+                None => self
+                    .source
+                    .ivars()
+                    .roots
+                    .borrow()
+                    .iter()
+                    .find(|n| n.path() == current_path)
+                    .cloned(),
+                Some(p) => self
+                    .source
+                    .ensure_children(p)
+                    .into_iter()
+                    .find(|n| n.path() == current_path),
+            };
+            let Some(item) = found else {
+                return false;
+            };
+
+            if !is_last {
+                if item.is_dir() {
+                    unsafe {
+                        let _: () = msg_send![&*self.outline, expandItem: &*item];
+                    }
+                } else {
+                    return false;
+                }
+                parent = Some(item);
+            } else {
+                unsafe {
+                    let row: NSInteger = msg_send![&*self.outline, rowForItem: &*item];
+                    if row < 0 {
+                        return false;
+                    }
+                    self.outline.selectRowIndexes_byExtendingSelection(
+                        &NSIndexSet::indexSetWithIndex(row as usize),
+                        false,
+                    );
+                    self.outline.scrollRowToVisible(row);
+                }
+                return true;
+            }
+        }
+        false
     }
 }

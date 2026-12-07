@@ -2,12 +2,13 @@
 
 use crate::ui::actions::wire_button;
 use crate::ui::file_tree::FileTreePanel;
+use crate::ui::preview_text::{self, enable_preview_hscroll};
 use crate::ui::splitter::{PaneSplitter, SPLIT_BROWSE};
 use crate::ui::theme::ThemePreset;
 use crate::ui::tokens;
 use crate::ui::widgets::{
     apply_editor_colors, apply_explorer_collapse_icon, apply_label_ink, configure_scroll_no_hscroll,
-    configure_wrapping_text_view, icon_button, label, paint_rgb,
+    icon_button, label, paint_rgb,
 };
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -34,6 +35,8 @@ pub struct PackBrowseController {
     explorer_frac: f64,
     root_path: PathBuf,
     empty_copy: String,
+    /// Last absolute path shown in preview (for theme re-apply).
+    preview_abs: Option<PathBuf>,
 }
 
 impl PackBrowseController {
@@ -92,6 +95,7 @@ impl PackBrowseController {
 
         unsafe {
             preview_scroll.setDocumentView(Some(&preview));
+            enable_preview_hscroll(&preview_scroll);
             root.addSubview(&header_l);
             root.addSubview(&btn_collapse);
             root.addSubview(file_tree.view());
@@ -113,6 +117,7 @@ impl PackBrowseController {
             explorer_frac,
             root_path,
             empty_copy: empty_copy.to_string(),
+            preview_abs: None,
         };
         me.show_empty();
         me.reload_tree();
@@ -165,6 +170,9 @@ impl PackBrowseController {
             editor.editor.background,
             editor.editor.foreground,
         );
+        if let Some(abs) = self.preview_abs.clone() {
+            self.open_file(&abs);
+        }
         self.split.paint(workbench.workbench.outline_or_line());
     }
 
@@ -228,8 +236,19 @@ impl PackBrowseController {
         if abs_path.is_dir() {
             return;
         }
-        let text = std::fs::read_to_string(abs_path).unwrap_or_else(|e| format!("(unreadable: {e})"));
-        self.preview.setString(&NSString::from_str(&text));
+        self.preview_abs = Some(abs_path.to_path_buf());
+        match std::fs::read_to_string(abs_path) {
+            Ok(text) => {
+                let name = abs_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file");
+                preview_text::set_code_preview(&self.preview, name, &text);
+            }
+            Err(e) => {
+                preview_text::set_plain_preview(&self.preview, &format!("(unreadable: {e})"));
+            }
+        }
         unsafe {
             self.empty_hint.setHidden(true);
             self.preview_scroll.setHidden(false);
@@ -238,8 +257,18 @@ impl PackBrowseController {
         }
     }
 
-    pub fn show_empty(&self) {
-        self.preview.setString(&NSString::from_str(""));
+    /// Plain string currently shown in the browse preview (includes `N │` gutter when set).
+    pub fn preview_text_dump(&self) -> String {
+        self.preview.string().to_string()
+    }
+
+    pub fn preview_abs_path(&self) -> Option<PathBuf> {
+        self.preview_abs.clone()
+    }
+
+    pub fn show_empty(&mut self) {
+        self.preview_abs = None;
+        preview_text::set_plain_preview(&self.preview, "");
         self.empty_hint
             .setStringValue(&NSString::from_str(&self.empty_copy));
         unsafe {
@@ -294,7 +323,11 @@ impl PackBrowseController {
                 NSPoint::new(preview_x, h * 0.45),
                 NSSize::new(preview_w, 80.0),
             ));
-            configure_wrapping_text_view(&self.preview, preview_w, tokens::SPACE_4);
+            let _: () = msg_send![
+                &*self.preview,
+                setTextContainerInset: NSSize::new(tokens::SPACE_4, tokens::SPACE_4)
+            ];
+            let _ = preview_w;
         }
     }
 }

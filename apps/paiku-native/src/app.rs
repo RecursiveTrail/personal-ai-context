@@ -69,6 +69,15 @@ define_class!(
 
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _notification: &NSNotification) {
+            // Flush live preview tabs into AppState before writing session (FR5).
+            if let Ok(slot) = self.ivars().terminal.try_borrow() {
+                if let Some(t) = slot.as_ref() {
+                    if let Some(state) = self.ivars().state.borrow().as_ref() {
+                        *state.open_previews.lock() = t.open_preview_paths();
+                        *state.active_preview.lock() = t.active_preview_path();
+                    }
+                }
+            }
             if let Some(state) = self.ivars().state.borrow().clone() {
                 state.save_session();
             }
@@ -560,6 +569,15 @@ Opened release page.",
                 }
             }
         }
+        /// File → Close Tab (⌘W): preview first, else Terminal tab (FR3).
+        #[unsafe(method(termCloseTabOrPreview:))]
+        fn term_close_tab_or_preview(&self, _sender: Option<&AnyObject>) {
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(t) = slot.as_mut() {
+                    t.close_preview_or_terminal_tab();
+                }
+            }
+        }
         #[unsafe(method(termSelectTab:))]
         fn term_select_tab(&self, sender: Option<&AnyObject>) {
             let idx = sender
@@ -948,6 +966,13 @@ impl AppDelegate {
         let theme_prefs = terminal_prefs::load_prefs();
         self.apply_theme_prefs(&theme_prefs);
 
+        // FR5: reopen preview tabs from session after Terminal is wired.
+        if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+            if let Some(t) = slot.as_mut() {
+                t.restore_preview_tabs_from_state();
+            }
+        }
+
         self.layout_chrome();
         // Drop the route lock before show_route — parking_lot Mutex is not reentrant,
         // and show_route locks route again (held-guard-across-call = launch deadlock / ANR).
@@ -982,6 +1007,20 @@ impl AppDelegate {
                     let app = this as *const AppDelegate;
                     unsafe {
                         (*app).run_dev_quick_open_smoke();
+                    }
+                });
+            });
+        }
+
+        // Non-HID: Skills/Shelves preview gutter (AC1) — dump `N │` prefix without HID.
+        if std::env::var_os("PAIKU_DEV_SMOKE_BROWSE_GUTTER").is_some() {
+            let this = self as *const AppDelegate as usize;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(900));
+                DispatchQueue::main().exec_async(move || {
+                    let app = this as *const AppDelegate;
+                    unsafe {
+                        (*app).run_dev_browse_gutter_smoke();
                     }
                 });
             });
@@ -1266,6 +1305,195 @@ for w in info {{
             .args(["-x", "-l", &wid.to_string(), shot2.to_str().unwrap_or("")])
             .status();
         let _ = fs::write(evidence.join("READY.txt"), "ready_for_paiku_qa\n");
+    }
+
+    /// Exercises Skills + Shelves `open_file` → shared `preview_text::set_code_preview` without HID.
+    /// Writes `/tmp/paiku-dev-evidence/work-ux-ac1/` breadcrumbs for paiku-qa (AC1 browse gutter).
+    fn run_dev_browse_gutter_smoke(&self) {
+        use std::fs;
+
+        let evidence = PathBuf::from(
+            std::env::var("PAIKU_DEV_SMOKE_EVIDENCE")
+                .unwrap_or_else(|_| "/tmp/paiku-dev-evidence/work-ux-ac1".into()),
+        );
+        let _ = fs::create_dir_all(&evidence);
+        let mut log = String::new();
+        log.push_str(&format!(
+            "smoke_start ts={}\ncode_path=browse::open_file → preview_text::set_code_preview (same as Terminal)\n",
+            chrono::Utc::now().to_rfc3339()
+        ));
+
+        let pack = self
+            .ivars()
+            .state
+            .borrow()
+            .as_ref()
+            .map(|s| s.host.pack_path())
+            .unwrap_or_else(|| PathBuf::from("/Users/abhisheksingh/.personal-os/personal-os"));
+        log.push_str(&format!("pack={}\n", pack.display()));
+
+        let skill_md = std::env::var("PAIKU_DEV_SMOKE_SKILL_MD")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| pack.join("skills/writing-skills-guideline.md"));
+        let shelf_md = std::env::var("PAIKU_DEV_SMOKE_SHELF_MD")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| {
+                pack.join("ai-collaboration/react-component-file-structure.md")
+            });
+
+        let window = self.ivars().window.borrow().clone();
+        let Some(window) = window else {
+            log.push_str("FAIL no window\n");
+            let _ = fs::write(evidence.join("SUMMARY.txt"), &log);
+            return;
+        };
+
+        // --- Skills ---
+        self.show_route(Route::Skills);
+        let skill_exists = skill_md.is_file();
+        log.push_str(&format!(
+            "skills_md={} exists={skill_exists}\n",
+            skill_md.display()
+        ));
+        if skill_exists {
+            if let Ok(mut slot) = self.ivars().skills.try_borrow_mut() {
+                if let Some(s) = slot.as_mut() {
+                    s.open_file(&skill_md);
+                }
+            }
+        }
+        unsafe {
+            window.displayIfNeeded();
+            let _: () = msg_send![&*window, display];
+            let date = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.2);
+            objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(&date);
+        }
+        let skills_dump = self
+            .ivars()
+            .skills
+            .borrow()
+            .as_ref()
+            .map(|s| s.preview_text_dump())
+            .unwrap_or_default();
+        let skills_abs = self
+            .ivars()
+            .skills
+            .borrow()
+            .as_ref()
+            .and_then(|s| s.preview_abs_path());
+        let skills_prefix: String = skills_dump.chars().take(240).collect();
+        let skills_gutter = skills_dump.contains("1 │ ") && skills_dump.contains("2 │ ");
+        log.push_str(&format!(
+            "skills_preview_abs={:?}\nskills_gutter_ok={skills_gutter}\nskills_preview_prefix={:?}\n",
+            skills_abs, skills_prefix
+        ));
+        let _ = fs::write(evidence.join("skills-preview-prefix.txt"), &skills_prefix);
+        let _ = fs::write(evidence.join("skills-preview-full.txt"), &skills_dump);
+        let wid = window.windowNumber();
+        let shot_skills = evidence.join("01-skills-gutter.png");
+        let status_skills = std::process::Command::new("screencapture")
+            .args(["-x", "-l", &wid.to_string(), shot_skills.to_str().unwrap_or("")])
+            .status();
+        log.push_str(&format!(
+            "skills_screencapture window={wid} status={status_skills:?} file={}\n",
+            shot_skills.display()
+        ));
+
+        // --- Shelves ---
+        self.show_route(Route::Shelves);
+        let shelf_exists = shelf_md.is_file();
+        log.push_str(&format!(
+            "shelves_md={} exists={shelf_exists}\n",
+            shelf_md.display()
+        ));
+        if shelf_exists {
+            if let Ok(mut slot) = self.ivars().shelves.try_borrow_mut() {
+                if let Some(s) = slot.as_mut() {
+                    s.open_file(&shelf_md);
+                }
+            }
+        }
+        unsafe {
+            window.displayIfNeeded();
+            let _: () = msg_send![&*window, display];
+            let date = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.2);
+            objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(&date);
+        }
+        let shelves_dump = self
+            .ivars()
+            .shelves
+            .borrow()
+            .as_ref()
+            .map(|s| s.preview_text_dump())
+            .unwrap_or_default();
+        let shelves_abs = self
+            .ivars()
+            .shelves
+            .borrow()
+            .as_ref()
+            .and_then(|s| s.preview_abs_path());
+        let shelves_prefix: String = shelves_dump.chars().take(240).collect();
+        let shelves_gutter = shelves_dump.contains("1 │ ") && shelves_dump.contains("2 │ ");
+        log.push_str(&format!(
+            "shelves_preview_abs={:?}\nshelves_gutter_ok={shelves_gutter}\nshelves_preview_prefix={:?}\n",
+            shelves_abs, shelves_prefix
+        ));
+        let _ = fs::write(evidence.join("shelves-preview-prefix.txt"), &shelves_prefix);
+        let _ = fs::write(evidence.join("shelves-preview-full.txt"), &shelves_dump);
+        let shot_shelves = evidence.join("02-shelves-gutter.png");
+        let status_shelves = std::process::Command::new("screencapture")
+            .args([
+                "-x",
+                "-l",
+                &wid.to_string(),
+                shot_shelves.to_str().unwrap_or(""),
+            ])
+            .status();
+        log.push_str(&format!(
+            "shelves_screencapture window={wid} status={status_shelves:?} file={}\n",
+            shot_shelves.display()
+        ));
+
+        let ac1_ok = skills_gutter && shelves_gutter;
+        log.push_str(&format!(
+            "ac1_browse_gutter_ok={ac1_ok} (Skills + Shelves both show N │ gutters)\n"
+        ));
+        // Host-side highlight of the same skill file — proves gutter string independent of AppKit.
+        if skill_exists {
+            let raw = fs::read_to_string(&skill_md).unwrap_or_default();
+            let palette = paiku_host::preview_highlight::PreviewPalette::from_editor(
+                paiku_host::preview_highlight::Rgb8::new(30, 30, 30),
+                paiku_host::preview_highlight::Rgb8::new(120, 120, 120),
+                paiku_host::preview_highlight::Rgb8::new(250, 250, 245),
+                false,
+            );
+            let hl = paiku_host::preview_highlight::highlight_text(
+                skill_md
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("skill.md"),
+                &raw,
+                &palette,
+            );
+            let host_text: String = hl.runs.iter().map(|r| r.text.as_str()).collect();
+            let host_prefix: String = host_text.chars().take(160).collect();
+            let host_ok = host_text.contains("1 │ ") && host_text.contains("2 │ ");
+            log.push_str(&format!(
+                "host_highlight_gutter_ok={host_ok} host_prefix={:?}\n",
+                host_prefix
+            ));
+            let _ = fs::write(evidence.join("host-highlight-prefix.txt"), &host_prefix);
+        }
+
+        let _ = fs::write(evidence.join("SUMMARY.txt"), &log);
+        let _ = fs::write(
+            evidence.join("READY.txt"),
+            if ac1_ok {
+                "ready_for_paiku_qa ac1_browse_gutter_ok=true\n"
+            } else {
+                "ready_for_paiku_qa ac1_browse_gutter_ok=false\n"
+            },
+        );
     }
 
     fn apply_theme_prefs(&self, prefs: &terminal_prefs::TerminalPrefs) {

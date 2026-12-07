@@ -14,6 +14,8 @@ pub struct MenuActions {
     pub check_updates: Sel,
     pub preferences: Sel,
     pub restore_session: Sel,
+    pub new_terminal_tab: Sel,
+    pub close_tab: Sel,
 }
 
 impl MenuActions {
@@ -26,6 +28,8 @@ impl MenuActions {
             check_updates: sel!(checkForUpdates:),
             preferences: sel!(showPreferences:),
             restore_session: sel!(restorePreviousSession:),
+            new_terminal_tab: sel!(termAddTab:),
+            close_tab: sel!(termCloseTabOrPreview:),
         }
     }
 }
@@ -110,6 +114,24 @@ pub fn install_menus(
         );
         go_to_file.setTarget(Some(target));
         file_menu.addItem(&go_to_file);
+        file_menu.addItem(&NSMenuItem::separatorItem(mtm));
+        // FR3: ⌘T new Terminal tab; ⌘W closes preview first else Terminal tab (not Quit).
+        let new_tab = NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str("New Terminal Tab"),
+            Some(actions.new_terminal_tab),
+            &NSString::from_str("t"),
+        );
+        new_tab.setTarget(Some(target));
+        file_menu.addItem(&new_tab);
+        let close_tab = NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str("Close Tab"),
+            Some(actions.close_tab),
+            &NSString::from_str("w"),
+        );
+        close_tab.setTarget(Some(target));
+        file_menu.addItem(&close_tab);
         file_menu.addItem(&NSMenuItem::separatorItem(mtm));
         restore_previous = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),

@@ -7,6 +7,7 @@ use objc2::runtime::AnyObject;
 use objc2::{sel, MainThreadMarker};
 use objc2_app_kit::NSView;
 use objc2_foundation::NSRect;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub struct SkillsController {
@@ -71,5 +72,18 @@ impl SkillsController {
             return;
         };
         self.browse.open_selection(&path, is_dir);
+    }
+
+    /// Non-HID: open an absolute pack skill path into the shared code-preview path.
+    pub fn open_file(&mut self, abs_path: &Path) {
+        self.browse.open_file(abs_path);
+    }
+
+    pub fn preview_text_dump(&self) -> String {
+        self.browse.preview_text_dump()
+    }
+
+    pub fn preview_abs_path(&self) -> Option<PathBuf> {
+        self.browse.preview_abs_path()
     }
 }

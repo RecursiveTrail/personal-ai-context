@@ -51,6 +51,9 @@ pub struct AppState {
     pub focused_tab_id: Mutex<Option<String>>,
     pub tree_open: Mutex<bool>,
     pub auto_resume: Mutex<bool>,
+    /// Terminal preview tabs (workspace-relative); mirrored from TerminalController (FR5).
+    pub open_previews: Mutex<Vec<String>>,
+    pub active_preview: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -61,75 +64,103 @@ impl AppState {
             .and_then(|p| paiku_host::restart_state::take_restart_state_at(&p).ok().flatten());
         let session = paiku_host::session::load_session();
 
-        let (route, workspace, focused, tabs, auto_resume) = if let Some(restart) = restart {
-            let route = Route::from_str(&restart.route);
-            let tabs: Vec<TabState> = restart
-                .terminals
-                .into_iter()
-                .map(|t| TabState {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    title: t.title,
-                    cwd: t.cwd.map(PathBuf::from).unwrap_or_else(home_cwd),
-                    agent_kind: None,
-                    agent_session_id: None,
-                })
-                .collect();
-            let focused = tabs
-                .get(restart.active_index)
-                .map(|t| t.id.clone())
-                .or_else(|| tabs.first().map(|t| t.id.clone()));
-            let workspace = tabs.first().map(|t| t.cwd.clone());
-            let auto_resume = session
-                .as_ref()
-                .map(|s| s.auto_resume_agent_sessions)
-                .unwrap_or(true);
-            (route, workspace, focused, tabs, auto_resume)
-        } else {
-            let auto_resume = session
-                .as_ref()
-                .map(|s| s.auto_resume_agent_sessions)
-                .unwrap_or(true);
-            let route = session
-                .as_ref()
-                .map(|s| Route::from_str(&s.route))
-                .unwrap_or(Route::Terminal);
-            let mut workspace = session
-                .as_ref()
-                .and_then(|s| s.workspace_cwd.as_ref().map(PathBuf::from));
-            // Fall back to terminal prefs when session snapshot lost the workspace
-            // (e.g. another Paiku build overwrote session.json).
-            if workspace.is_none() {
-                let prefs = paiku_host::terminal_prefs::load_prefs();
-                workspace = prefs.workspace_cwd.as_ref().map(PathBuf::from);
-            }
-            let focused = session.as_ref().and_then(|s| s.focused_tab_id.clone());
-            let tabs = session
-                .as_ref()
-                .map(|s| {
-                    s.tabs
-                        .iter()
-                        .map(|t| TabState {
-                            id: t.id.clone(),
-                            title: t.title.clone(),
-                            cwd: t
-                                .cwd
-                                .as_ref()
-                                .map(PathBuf::from)
-                                .unwrap_or_else(|| workspace.clone().unwrap_or_else(home_cwd)),
-                            agent_kind: t.agent_kind.clone(),
-                            agent_session_id: t.agent_session_id.clone(),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            // Merge hook session IDs onto tabs when missing.
-            let tabs = merge_hooks_into_tabs(tabs);
-            (route, workspace, focused, tabs, auto_resume)
-        };
+        let (route, workspace, focused, tabs, auto_resume, open_previews, active_preview) =
+            if let Some(restart) = restart {
+                let route = Route::from_str(&restart.route);
+                let tabs: Vec<TabState> = restart
+                    .terminals
+                    .into_iter()
+                    .map(|t| TabState {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        title: t.title,
+                        cwd: t.cwd.map(PathBuf::from).unwrap_or_else(home_cwd),
+                        agent_kind: None,
+                        agent_session_id: None,
+                    })
+                    .collect();
+                let focused = tabs
+                    .get(restart.active_index)
+                    .map(|t| t.id.clone())
+                    .or_else(|| tabs.first().map(|t| t.id.clone()));
+                let workspace = tabs.first().map(|t| t.cwd.clone());
+                let auto_resume = session
+                    .as_ref()
+                    .map(|s| s.auto_resume_agent_sessions)
+                    .unwrap_or(true);
+                let open_previews = session
+                    .as_ref()
+                    .map(|s| s.open_previews.clone())
+                    .unwrap_or_default();
+                let active_preview = session.as_ref().and_then(|s| s.active_preview.clone());
+                (
+                    route,
+                    workspace,
+                    focused,
+                    tabs,
+                    auto_resume,
+                    open_previews,
+                    active_preview,
+                )
+            } else {
+                let auto_resume = session
+                    .as_ref()
+                    .map(|s| s.auto_resume_agent_sessions)
+                    .unwrap_or(true);
+                let route = session
+                    .as_ref()
+                    .map(|s| Route::from_str(&s.route))
+                    .unwrap_or(Route::Terminal);
+                let mut workspace = session
+                    .as_ref()
+                    .and_then(|s| s.workspace_cwd.as_ref().map(PathBuf::from));
+                // Fall back to terminal prefs when session snapshot lost the workspace
+                // (e.g. another Paiku build overwrote session.json).
+                if workspace.is_none() {
+                    let prefs = paiku_host::terminal_prefs::load_prefs();
+                    workspace = prefs.workspace_cwd.as_ref().map(PathBuf::from);
+                }
+                let focused = session.as_ref().and_then(|s| s.focused_tab_id.clone());
+                let open_previews = session
+                    .as_ref()
+                    .map(|s| s.open_previews.clone())
+                    .unwrap_or_default();
+                let active_preview = session.as_ref().and_then(|s| s.active_preview.clone());
+                let tabs = session
+                    .as_ref()
+                    .map(|s| {
+                        s.tabs
+                            .iter()
+                            .map(|t| TabState {
+                                id: t.id.clone(),
+                                title: t.title.clone(),
+                                cwd: t
+                                    .cwd
+                                    .as_ref()
+                                    .map(PathBuf::from)
+                                    .unwrap_or_else(|| workspace.clone().unwrap_or_else(home_cwd)),
+                                agent_kind: t.agent_kind.clone(),
+                                agent_session_id: t.agent_session_id.clone(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                // Merge hook session IDs onto tabs when missing.
+                let tabs = merge_hooks_into_tabs(tabs);
+                (
+                    route,
+                    workspace,
+                    focused,
+                    tabs,
+                    auto_resume,
+                    open_previews,
+                    active_preview,
+                )
+            };
 
         let prefs = paiku_host::terminal_prefs::load_prefs();
         // Explorer always present; Collapse/Expand changes width (Tree nav removed).
         let tree_open = true;
+        let _ = prefs;
 
         Arc::new(Self {
             host,
@@ -139,6 +170,8 @@ impl AppState {
             focused_tab_id: Mutex::new(focused),
             tree_open: Mutex::new(tree_open),
             auto_resume: Mutex::new(auto_resume),
+            open_previews: Mutex::new(open_previews),
+            active_preview: Mutex::new(active_preview),
         })
     }
 
@@ -198,6 +231,8 @@ impl AppState {
             tabs,
             route: self.route.lock().as_str().to_string(),
             auto_resume_agent_sessions: *self.auto_resume.lock(),
+            open_previews: self.open_previews.lock().clone(),
+            active_preview: self.active_preview.lock().clone(),
         }
     }
 
@@ -236,6 +271,8 @@ impl AppState {
         prefs.workspace_cwd = prev.workspace_cwd.clone();
         let _ = paiku_host::terminal_prefs::save_prefs(&prefs);
         *self.tree_open.lock() = true;
+        *self.open_previews.lock() = prev.open_previews.clone();
+        *self.active_preview.lock() = prev.active_preview.clone();
     }
 }
 
