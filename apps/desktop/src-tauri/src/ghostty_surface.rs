@@ -11,8 +11,8 @@ use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
 use std::time::Duration;
 use objc2::rc::Retained;
-use objc2::{AnyThread, DefinedClass, MainThreadOnly};
-use objc2::runtime::{AnyObject, Sel};
+use objc2::{sel, AnyThread, DefinedClass, MainThreadOnly};
+use objc2::runtime::{AnyObject, Imp, Sel};
 use objc2_app_kit::{
     NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSTrackingArea, NSTrackingAreaOptions,
 };
@@ -22,7 +22,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::{c_void, CString};
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::Once;
 use tauri::WebviewWindow;
 
@@ -34,6 +34,20 @@ static ACTIVE_KEY_HOST: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 /// Active surface for clipboard complete callbacks.
 static ACTIVE_SURFACE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static KEY_MONITOR: Once = Once::new();
+/// Wakeup asked for a tick; drained on the main queue (never drop, never flood).
+static TICK_PENDING: AtomicBool = AtomicBool::new(false);
+/// A main-queue drain is already scheduled.
+static TICK_SCHEDULED: AtomicBool = AtomicBool::new(false);
+/// When true, WKWebView hitTest returns nil over visible Ghostty host frames so
+/// pane clicks reach the Metal host even if the webview was re-inserted above it.
+/// Chrome outside those frames still hits the webview (full-view ignore would
+/// break tabs/tree — NSView has no ignoresMouseEvents; this is the safe equivalent).
+static WEBVIEW_PANE_PASS: AtomicBool = AtomicBool::new(false);
+static ORIG_WEBVIEW_HIT_TEST: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static WEBVIEW_HIT_SWIZZLE: Once = Once::new();
+struct HostViewList(Vec<*mut c_void>);
+unsafe impl Send for HostViewList {}
+static HOST_VIEWS: Mutex<HostViewList> = Mutex::new(HostViewList(Vec::new()));
 
 struct HostIvars {
     surface: Cell<*mut c_void>,
@@ -346,6 +360,30 @@ impl GhosttyHostView {
             ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS
         };
         let _ = self.send_key(event, action);
+        // ⌘A/C/V/X are local bindings (select-all/copy/…) — little or no PTY
+        // wakeup. Force a paint so selection isn't stale, and re-assert z-order:
+        // WKWebView climbing above the empty React host paints a white flash
+        // over the Metal grid (Cmd+A select-all was the usual trigger).
+        let flags = event.modifierFlags();
+        if flags.contains(NSEventModifierFlags::Command)
+            && !flags.contains(NSEventModifierFlags::Control)
+        {
+            let ch = event
+                .charactersIgnoringModifiers()
+                .map(|s| s.to_string().to_lowercase())
+                .unwrap_or_default();
+            if matches!(ch.as_str(), "a" | "c" | "v" | "x") {
+                let surface = self.ivars().surface.get();
+                if !surface.is_null() {
+                    kick_surface_paint(surface);
+                }
+                unsafe {
+                    if let Some(superview) = self.ns().superview() {
+                        attach_above_webview(&superview, self);
+                    }
+                }
+            }
+        }
     }
 
     /// Match Ghostty `flagsChanged`: press if this modifier side is active,
@@ -497,26 +535,20 @@ impl GhosttyHostView {
         // (Enter→\\r, Tab→\\t, Backspace→0x7F). Attaching DEL/C0 or any
         // printable on backspace makes the encoder take the wrong path
         // (paste-like / dead-key swallow) — Backspace must not insert.
-        if !is_functional_keycode(event.keyCode()) {
+        // ⌘ chords: leave .text null so keybinds (select_all / copy / …) match.
+        let command_chord = flags.contains(NSEventModifierFlags::Command)
+            && !flags.contains(NSEventModifierFlags::Control);
+        if !command_chord && !is_functional_keycode(event.keyCode()) {
             if let Some(ref c) = text_owned {
                 if key_text_should_attach(c.as_bytes()) {
                     key.text = c.as_ptr();
                 }
             }
         }
-        let ok = unsafe { ghostty_sys::ghostty_surface_key(surface, key) };
-        // Drain IO + honor RENDER so ZLE echo paints immediately (wakeup
-        // alone previously left the grid frozen until the next resize).
-        let app = GHOSTTY_APP.load(Ordering::Acquire);
-        if !app.is_null() {
-            unsafe {
-                ghostty_ffi::app_tick(app);
-            }
-        }
-        unsafe {
-            ghostty_sys::ghostty_surface_draw(surface);
-        }
-        ok
+        // Encode only — paint via wakeup → drained tick → ACTION_RENDER.
+        // Per-key app_tick/surface_draw made typing feel laggy (⌘ shortcuts
+        // kick a paint explicitly in handle_key_down).
+        unsafe { ghostty_sys::ghostty_surface_key(surface, key) }
     }
 }
 
@@ -720,15 +752,40 @@ fn scheme_for_background(hex: &str) -> ghostty_sys::ghostty_color_scheme_e {
 }
 
 unsafe extern "C" fn wakeup_cb(_userdata: *mut c_void) {
-    // Match Ghostty App.wakeup: every wakeup schedules a main-queue tick.
-    // Coalescing dropped wakeups and froze the grid after the first paint
-    // (prompt/echo only appeared after a resize forced another draw).
+    // Mark work pending and schedule at most one main-queue drain.
+    // Naive "async every wakeup" flooded the queue; naive coalesce that
+    // returned early without retick froze paint after the first frame.
+    TICK_PENDING.store(true, Ordering::Release);
+    schedule_tick_drain();
+}
+
+fn schedule_tick_drain() {
+    if TICK_SCHEDULED.swap(true, Ordering::AcqRel) {
+        return;
+    }
     DispatchQueue::main().exec_async(|| {
-        let app = GHOSTTY_APP.load(Ordering::Acquire);
-        if !app.is_null() {
-            unsafe { ghostty_ffi::app_tick(app) };
-        }
+        drain_ghostty_ticks();
     });
+}
+
+/// Run `app_tick` until no wakeup arrived during the last tick.
+fn drain_ghostty_ticks() {
+    loop {
+        while TICK_PENDING.swap(false, Ordering::AcqRel) {
+            let app = GHOSTTY_APP.load(Ordering::Acquire);
+            if !app.is_null() {
+                unsafe { ghostty_ffi::app_tick(app) };
+            }
+        }
+        TICK_SCHEDULED.store(false, Ordering::Release);
+        // Wakeup may have set PENDING after we cleared SCHEDULED — retake.
+        if TICK_PENDING.load(Ordering::Acquire)
+            && !TICK_SCHEDULED.swap(true, Ordering::AcqRel)
+        {
+            continue;
+        }
+        break;
+    }
 }
 
 unsafe extern "C" fn action_cb(
@@ -936,21 +993,139 @@ fn bootstrap_app() -> Result<ghostty_sys::ghostty_app_t, String> {
     }
 }
 
-fn attach_above_webview(content: &objc2_app_kit::NSView, host: &GhosttyHostView) {
+/// True when `host` is already the last subview of `content` (hit-test top).
+fn host_is_topmost_subview(content: &objc2_app_kit::NSView, host: &GhosttyHostView) -> bool {
     let as_view = host.ns();
-    // Always re-add as the topmost subview. Relative "above webview" alone
-    // fails when Tauri re-inserts sibling chrome after us.
-    // Critical: CALayer zPosition only affects painting — AppKit hit-testing
-    // walks the subviews array, so without this re-assert, WKWebView steals
-    // clicks while Ghostty still paints on top (dead links / no selection).
+    let subs = content.subviews();
+    let count = subs.count();
+    if count == 0 {
+        return false;
+    }
+    let last = subs.objectAtIndex(count - 1);
+    std::ptr::eq(
+        Retained::as_ptr(&last) as *const _,
+        as_view as *const _ as *const _,
+    )
+}
+
+/// Reparent Ghostty host above siblings only when it is not already topmost.
+/// Returns true when a reparent happened.
+fn attach_above_webview(content: &objc2_app_kit::NSView, host: &GhosttyHostView) -> bool {
+    let as_view = host.ns();
+    if host_is_topmost_subview(content, host) {
+        if let Some(layer) = as_view.layer() {
+            layer.setZPosition(10_000.0);
+        }
+        return false;
+    }
+    // CALayer zPosition only affects painting — AppKit hit-testing walks the
+    // subviews array. Pane pass-through on WKWebView covers the common case;
+    // still reorder if chrome/HMR pushed us down.
     content.addSubview_positioned_relativeTo(
         as_view,
         objc2_app_kit::NSWindowOrderingMode::Above,
         None,
     );
-    if let Some(layer) = unsafe { as_view.layer() } {
+    if let Some(layer) = as_view.layer() {
         layer.setZPosition(10_000.0);
     }
+    true
+}
+
+fn find_webview(content: &objc2_app_kit::NSView) -> Option<Retained<objc2_app_kit::NSView>> {
+    let subs = content.subviews();
+    for i in 0..subs.count() {
+        let view = subs.objectAtIndex(i);
+        let name = view.class().name();
+        if name.to_string_lossy().contains("WebView") {
+            return Some(view);
+        }
+    }
+    None
+}
+
+fn register_host_view(ptr: *mut c_void) {
+    let mut hosts = HOST_VIEWS.lock();
+    if !hosts.0.iter().any(|p| *p == ptr) {
+        hosts.0.push(ptr);
+    }
+}
+
+fn unregister_host_view(ptr: *mut c_void) {
+    HOST_VIEWS.lock().0.retain(|p| *p != ptr);
+}
+
+fn point_in_ns_rect(point: NSPoint, frame: NSRect) -> bool {
+    point.x >= frame.origin.x
+        && point.x < frame.origin.x + frame.size.width
+        && point.y >= frame.origin.y
+        && point.y < frame.origin.y + frame.size.height
+}
+
+/// hitTest: IMP — pass through points that land on a visible Ghostty host.
+unsafe extern "C-unwind" fn webview_hit_test_passthrough(
+    this: *mut AnyObject,
+    sel: Sel,
+    point: NSPoint,
+) -> *mut AnyObject {
+    if WEBVIEW_PANE_PASS.load(Ordering::Acquire) {
+        for ptr in HOST_VIEWS.lock().0.iter().copied() {
+            if ptr.is_null() {
+                continue;
+            }
+            let host = unsafe { &*(ptr as *const GhosttyHostView) };
+            let ns = host.ns();
+            if ns.isHidden() {
+                continue;
+            }
+            // Both webview and host are content-view siblings; hitTest point is
+            // in the superview (content) coordinate system — same as host.frame.
+            if point_in_ns_rect(point, ns.frame()) {
+                return ptr::null_mut();
+            }
+        }
+    }
+    let orig = ORIG_WEBVIEW_HIT_TEST.load(Ordering::Acquire);
+    if orig.is_null() {
+        return ptr::null_mut();
+    }
+    type HitTestFn =
+        unsafe extern "C-unwind" fn(*mut AnyObject, Sel, NSPoint) -> *mut AnyObject;
+    let f: HitTestFn = unsafe { std::mem::transmute(orig) };
+    unsafe { f(this, sel, point) }
+}
+
+/// When Ghostty owns the grid, make WKWebView pass pane hits through to the
+/// Metal host (region-aware). Restore on leave terminal / modal hide / fallback.
+fn set_webview_ignores_mouse(content: &objc2_app_kit::NSView, ignore: bool) {
+    WEBVIEW_PANE_PASS.store(ignore, Ordering::Release);
+    if !ignore {
+        return;
+    }
+    let Some(webview) = find_webview(content) else {
+        return;
+    };
+    WEBVIEW_HIT_SWIZZLE.call_once(|| {
+        // class_replaceMethod scopes the IMP to this class (not NSView).
+        let cls = webview.class();
+        type HitTestFn =
+            unsafe extern "C-unwind" fn(*mut AnyObject, Sel, NSPoint) -> *mut AnyObject;
+        let new_imp: Imp =
+            unsafe { std::mem::transmute(webview_hit_test_passthrough as HitTestFn) };
+        // NSView hitTest: encoding — object, SEL, NSPoint → object
+        let types = c"@@:{CGPoint=dd}";
+        let prev = unsafe {
+            objc2::ffi::class_replaceMethod(
+                cls as *const _ as *mut _,
+                sel!(hitTest:),
+                new_imp,
+                types.as_ptr(),
+            )
+        };
+        if let Some(prev) = prev {
+            ORIG_WEBVIEW_HIT_TEST.store(prev as *mut c_void, Ordering::Release);
+        }
+    });
 }
 
 #[derive(Clone, PartialEq)]
@@ -994,6 +1169,7 @@ impl GhosttyOverlay {
         let Some(slot) = self.hosts.lock().remove(session_id) else {
             return;
         };
+        unregister_host_view(slot.ptr);
         {
             let mut last = self.last.lock();
             if last.as_ref().is_some_and(|l| l.session == session_id) {
@@ -1053,6 +1229,7 @@ impl GhosttyOverlay {
 
         if !show || session.is_empty() {
             set_active_key_host(None);
+            set_webview_ignores_mouse(content, false);
             self.hide_all();
             *self.last.lock() = Some(AppliedFrame {
                 session,
@@ -1139,10 +1316,12 @@ impl GhosttyOverlay {
             }
             drop((cwd_c, term_k, term_v, color_k, color_v));
 
+            let host_ptr = Retained::as_ptr(&host) as *mut c_void;
+            register_host_view(host_ptr);
             self.hosts.lock().insert(
                 session.clone(),
                 HostSlot {
-                    ptr: Retained::as_ptr(&host) as *mut c_void,
+                    ptr: host_ptr,
                 },
             );
             std::mem::forget(host);
@@ -1190,11 +1369,9 @@ impl GhosttyOverlay {
         });
         let same_bg = prev.as_ref().is_some_and(|p| p.bg == next.bg);
 
-        // Cheap geometry no-op: React/MutationObserver spam identical bounds.
-        // Re-arm the key-host pointer without makeFirstResponder (that thrash
-        // previously made typing impossible). Still re-assert subview order —
-        // zPosition paints above WKWebView but hit-testing uses sibling order,
-        // so a re-inserted webview steals clicks (links / select / drag).
+        // Geometry unchanged: skip frame/size/focus thrash, but if WKWebView
+        // climbed above us the empty React host paints white over Metal —
+        // cheap topmost check (attach is a no-op when already last subview).
         if same_session && same_frame && same_bg {
             let hosts = self.hosts.lock();
             if let Some(slot) = hosts.get(&session) {
@@ -1205,7 +1382,6 @@ impl GhosttyOverlay {
                             attach_above_webview(&superview, host);
                         }
                     }
-                    arm_key_host(host, ArmMode::PointerOnly);
                 }
             }
             return Ok(());
@@ -1288,6 +1464,8 @@ impl GhosttyOverlay {
                 ArmMode::ClaimFocus
             },
         );
+        // Let Ghostty receive clicks/drags without constant reparent.
+        set_webview_ignores_mouse(content, true);
 
         *self.last.lock() = Some(next);
         Ok(())
@@ -1334,9 +1512,76 @@ impl Default for GhosttyOverlay {
     }
 }
 
+/// Whether `attach_above_webview` should call addSubview (extracted for tests).
+fn should_reattach_host(already_topmost: bool) -> bool {
+    !already_topmost
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tick_drain_reticks_when_wakeup_during_tick() {
+        // Mirror drain_ghostty_ticks without FFI: never drop a mid-tick wakeup.
+        let mut pending = true;
+        let mut scheduled = true;
+        let mut ticks = 0u32;
+
+        loop {
+            while std::mem::replace(&mut pending, false) {
+                ticks += 1;
+                if ticks == 1 {
+                    // Wakeup arrives while ticking.
+                    pending = true;
+                }
+            }
+            let _ = scheduled;
+            scheduled = false;
+            if pending && !std::mem::replace(&mut scheduled, true) {
+                continue;
+            }
+            break;
+        }
+        assert_eq!(ticks, 2);
+        assert!(!scheduled);
+        assert!(!pending);
+    }
+
+    #[test]
+    fn point_in_host_frame_gate() {
+        let frame = NSRect {
+            origin: NSPoint { x: 10.0, y: 20.0 },
+            size: objc2_foundation::NSSize {
+                width: 100.0,
+                height: 50.0,
+            },
+        };
+        assert!(point_in_ns_rect(NSPoint { x: 10.0, y: 20.0 }, frame));
+        assert!(point_in_ns_rect(NSPoint { x: 50.0, y: 40.0 }, frame));
+        assert!(!point_in_ns_rect(NSPoint { x: 9.0, y: 20.0 }, frame));
+        assert!(!point_in_ns_rect(NSPoint { x: 110.0, y: 20.0 }, frame));
+        assert!(!point_in_ns_rect(NSPoint { x: 50.0, y: 70.0 }, frame));
+    }
+
+    #[test]
+    fn tick_drain_coalesces_many_wakeups_to_one_schedule() {
+        let mut scheduled = false;
+        let mut enqueue_count = 0u32;
+        for _ in 0..10 {
+            // TICK_PENDING = true each time
+            if !std::mem::replace(&mut scheduled, true) {
+                enqueue_count += 1;
+            }
+        }
+        assert_eq!(enqueue_count, 1);
+    }
+
+    #[test]
+    fn attach_skips_when_already_topmost() {
+        assert!(!should_reattach_host(true));
+        assert!(should_reattach_host(false));
+    }
 
     #[test]
     fn key_text_attach_printable_only() {

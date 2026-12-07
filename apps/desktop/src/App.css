@@ -491,7 +491,10 @@ button:disabled { cursor: default; opacity: 0.55; }
 .xtermPane { position: absolute; inset: 0; padding: 2px; }
 /* Empty measure host while the macOS native grid owns painting (no web xterm). */
 .xtermPane.isNativeHost {
+  /* Ghostty Metal is a sibling above WKWebView — this div only measures. */
   pointer-events: none;
+  user-select: none;
+  background: transparent;
   padding: 0;
   inset: 0;
   width: 100%;

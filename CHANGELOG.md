@@ -4,6 +4,14 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-07
+
+### Fixed
+
+- Ghostty hot path: wakeup drain loop (`TICK_PENDING` + single main-queue retick) instead of flooding `async` per wakeup or dropping mid-tick work; key path encodes via `surface_key` only and paints through `ACTION_RENDER` (no per-key sync `app_tick`/`surface_draw`).
+- Ghostty hit-testing without reparent spam: `attach_above_webview` only reorders when the host is not already topmost; identical-bounds IPC still runs that cheap check (webview above Metal painted the empty React host white); when the native grid owns the pane, WKWebView hit-tests pass through host frames so chrome outside the pane still works.
+- Ghostty Cmd+A: ⌘ chords leave `.text` null so `select_all` binds; after ⌘A/C/V/X force paint and re-assert Metal above WKWebView so select-all does not flash a white empty pane.
+
 ## [0.3.7] - 2026-12-07
 
 ### Fixed
