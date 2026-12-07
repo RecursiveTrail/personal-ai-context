@@ -4,6 +4,7 @@ use crate::state::{AppState, Route};
 use crate::ui::connect::ConnectController;
 use crate::ui::menus::{self, MenuActions};
 use crate::ui::prefs::PrefsController;
+use crate::ui::quick_open::QuickOpenController;
 use crate::ui::shelves::ShelvesController;
 use crate::ui::skills::SkillsController;
 use crate::ui::splitter::{SPLIT_BROWSE, SPLIT_PREVIEW, SPLIT_TREE};
@@ -18,7 +19,7 @@ use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{
-    define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly,
+    define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSButton, NSFont,
@@ -43,6 +44,7 @@ struct AppIvars {
     skills: RefCell<Option<SkillsController>>,
     connect: RefCell<Option<ConnectController>>,
     prefs: RefCell<Option<PrefsController>>,
+    quick_open: RefCell<Option<QuickOpenController>>,
     restore_menu: RefCell<Option<Retained<NSMenuItem>>>,
     runtime: RefCell<Option<tokio::runtime::Runtime>>,
     /// Prevents RefCell panic when setFrame → windowDidResize re-enters layout.
@@ -260,6 +262,75 @@ Opened release page.",
             if let Some(panel) = self.ivars().prefs.borrow().as_ref() {
                 panel.show(&prefs, auto);
             }
+        }
+
+        #[unsafe(method(goToFile:))]
+        fn go_to_file(&self, _sender: Option<&AnyObject>) {
+            let cwd = self
+                .ivars()
+                .state
+                .borrow()
+                .as_ref()
+                .and_then(|s| s.workspace_cwd.lock().clone());
+            let window = self.ivars().window.borrow().clone();
+            let Some(window) = window else {
+                return;
+            };
+            if let Some(qo) = self.ivars().quick_open.borrow().as_ref() {
+                qo.show(&window, cwd.as_deref());
+            }
+        }
+
+        #[unsafe(method(quickOpenConfirm:))]
+        fn quick_open_confirm(&self, _sender: Option<&AnyObject>) {
+            let path = self
+                .ivars()
+                .quick_open
+                .borrow()
+                .as_ref()
+                .and_then(|qo| qo.confirm_and_take());
+            let Some(path) = path else {
+                return;
+            };
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(t) = slot.as_mut() {
+                    t.open_or_focus_preview(&path);
+                }
+            }
+            // Prefer Terminal surface after open.
+            self.show_route(Route::Terminal);
+        }
+
+        #[unsafe(method(quickOpenCancel:))]
+        fn quick_open_cancel(&self, _sender: Option<&AnyObject>) {
+            if let Some(qo) = self.ivars().quick_open.borrow().as_ref() {
+                qo.hide();
+            }
+        }
+
+        #[unsafe(method(quickOpenPickRow:))]
+        fn quick_open_pick_row(&self, sender: Option<&AnyObject>) {
+            let tag = sender
+                .map(|s| unsafe { objc2::msg_send![s, tag] })
+                .unwrap_or(0isize);
+            if let Some(qo) = self.ivars().quick_open.borrow().as_ref() {
+                qo.pick_row(tag);
+            }
+            let path = self
+                .ivars()
+                .quick_open
+                .borrow()
+                .as_ref()
+                .and_then(|qo| qo.confirm_and_take());
+            let Some(path) = path else {
+                return;
+            };
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(t) = slot.as_mut() {
+                    t.open_or_focus_preview(&path);
+                }
+            }
+            self.show_route(Route::Terminal);
         }
 
         #[unsafe(method(restorePreviousSession:))]
@@ -497,6 +568,17 @@ Opened release page.",
             if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
                 if let Some(t) = slot.as_mut() {
                     t.focus_tab_at(idx as usize);
+                }
+            }
+        }
+        #[unsafe(method(termSelectPreviewTab:))]
+        fn term_select_preview_tab(&self, sender: Option<&AnyObject>) {
+            let idx = sender
+                .map(|s| unsafe { objc2::msg_send![s, tag] })
+                .unwrap_or(0isize);
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(t) = slot.as_mut() {
+                    t.focus_preview_tab_at(idx as usize);
                 }
             }
         }
@@ -818,6 +900,7 @@ impl AppDelegate {
         }
 
         let prefs = PrefsController::new(mtm);
+        let quick_open = QuickOpenController::new(mtm);
 
         *self.ivars().runtime.borrow_mut() = Some(runtime);
         *self.ivars().state.borrow_mut() = Some(state.clone());
@@ -829,6 +912,7 @@ impl AppDelegate {
         *self.ivars().skills.borrow_mut() = Some(skills);
         *self.ivars().connect.borrow_mut() = Some(connect);
         *self.ivars().prefs.borrow_mut() = Some(prefs);
+        *self.ivars().quick_open.borrow_mut() = Some(quick_open);
 
         // Wire button targets to this delegate
         let this = self as *const AppDelegate as *const AnyObject;
@@ -848,6 +932,9 @@ impl AppDelegate {
             }
             if let Some(p) = self.ivars().prefs.borrow().as_ref() {
                 p.wire_actions(target);
+            }
+            if let Some(qo) = self.ivars().quick_open.borrow().as_ref() {
+                qo.wire_actions(target);
             }
         }
 
@@ -885,6 +972,300 @@ impl AppDelegate {
         if let Some(warning) = bind_warning {
             show_alert("Capture sync", &warning);
         }
+
+        // Non-HID evidence path for Quick Open confirm/cancel + multi-tab (paiku-dev / paiku-qa).
+        if std::env::var_os("PAIKU_DEV_SMOKE_QUICK_OPEN").is_some() {
+            let this = self as *const AppDelegate as usize;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(900));
+                DispatchQueue::main().exec_async(move || {
+                    let app = this as *const AppDelegate;
+                    unsafe {
+                        (*app).run_dev_quick_open_smoke();
+                    }
+                });
+            });
+        }
+    }
+
+    /// Exercises `quickOpenConfirm:` / `quickOpenCancel:` + preview tabs without synthetic HID.
+    /// Writes `/tmp/paiku-dev-evidence/cmd-p-keys/` breadcrumbs for paiku-qa.
+    fn run_dev_quick_open_smoke(&self) {
+        use std::fs;
+        use std::io::Write;
+        let evidence = PathBuf::from("/tmp/paiku-dev-evidence/cmd-p-keys");
+        let _ = fs::create_dir_all(&evidence);
+        let root = PathBuf::from(
+            std::env::var("PAIKU_DEV_SMOKE_WORKSPACE")
+                .unwrap_or_else(|_| "/tmp/paiku-qa-openfolder".into()),
+        );
+        let mut log = String::new();
+        log.push_str(&format!(
+            "smoke_start ts={}\nworkspace={}\n",
+            chrono::Utc::now().to_rfc3339(),
+            root.display()
+        ));
+
+        if !root.is_dir() {
+            log.push_str("FAIL workspace missing\n");
+            let _ = fs::write(evidence.join("SUMMARY.txt"), &log);
+            return;
+        }
+
+        self.show_route(Route::Terminal);
+        if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+            if let Some(t) = slot.as_mut() {
+                t.set_workspace(root.clone());
+            }
+        }
+
+        let window = self.ivars().window.borrow().clone();
+        let Some(window) = window else {
+            log.push_str("FAIL no window\n");
+            let _ = fs::write(evidence.join("SUMMARY.txt"), &log);
+            return;
+        };
+
+        // AC2 Enter path: stage + quickOpenConfirm: (same selector as field-editor insertNewline / Open).
+        for (i, rel) in ["src/util.rs", "src/main.rs"].iter().enumerate() {
+            if let Some(qo) = self.ivars().quick_open.borrow().as_ref() {
+                qo.show(&window, Some(root.as_path()));
+                let staged = qo.stage_path_for_confirm(rel);
+                log.push_str(&format!("confirm_{i}_staged={staged} path={rel}\n"));
+            }
+            let _: () = unsafe {
+                msg_send![self, quickOpenConfirm: Option::<&AnyObject>::None]
+            };
+            let paths = self
+                .ivars()
+                .terminal
+                .borrow()
+                .as_ref()
+                .map(|t| t.open_preview_paths())
+                .unwrap_or_default();
+            let active = self
+                .ivars()
+                .terminal
+                .borrow()
+                .as_ref()
+                .and_then(|t| t.active_preview_path());
+            let layout = self
+                .ivars()
+                .terminal
+                .borrow()
+                .as_ref()
+                .map(|t| t.preview_layout_debug())
+                .unwrap_or_else(|| "no-terminal".into());
+            log.push_str(&format!(
+                "after_confirm_{i} tabs={:?} active={:?} panel_visible={} layout={}\n",
+                paths,
+                active,
+                self.ivars()
+                    .quick_open
+                    .borrow()
+                    .as_ref()
+                    .map(|q| q.is_visible())
+                    .unwrap_or(false),
+                layout
+            ));
+        }
+
+        let tabs_two = self
+            .ivars()
+            .terminal
+            .borrow()
+            .as_ref()
+            .map(|t| t.open_preview_paths())
+            .unwrap_or_default();
+        let multi_ok = tabs_two.len() >= 2
+            && tabs_two.iter().any(|p| p == "src/util.rs")
+            && tabs_two.iter().any(|p| p == "src/main.rs");
+        log.push_str(&format!("tabs_after_two_confirms={:?} multi_tab_ok={multi_ok}\n", tabs_two));
+        log.push_str("enter_path=quickOpenConfirm:_via_stage (field-editor insertNewline / Open / key monitor → same selector)\n");
+        log.push_str("esc_path=quickOpenCancel: (cancelOperation / Cancel / key monitor → same selector)\n");
+        let _ = fs::write(evidence.join("SUMMARY.txt"), &log);
+        let _ = fs::write(
+            evidence.join("tabs.json"),
+            serde_json::to_string_pretty(&tabs_two).unwrap_or_else(|_| "[]".into()),
+        );
+
+        // Flush AppKit drawing before screencapture (otherwise -l can grab a stale buffer).
+        unsafe {
+            window.displayIfNeeded();
+            let _: () = msg_send![&*window, display];
+            // Brief run-loop turn so window server composites un-hidden preview views.
+            let date = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.2);
+            objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(&date);
+        }
+        let layout2 = self
+            .ivars()
+            .terminal
+            .borrow()
+            .as_ref()
+            .map(|t| t.preview_layout_debug())
+            .unwrap_or_default();
+        let _ = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(evidence.join("SUMMARY.txt"))
+            .and_then(|mut f| writeln!(f, "pre_shot_layout={layout2}"));
+
+        let wid = window.windowNumber();
+        let shot_tabs = evidence.join("02-two-preview-tabs.png");
+        let status_tabs = std::process::Command::new("screencapture")
+            .args(["-x", "-l", &wid.to_string(), shot_tabs.to_str().unwrap_or("")])
+            .status();
+        let shot_full = evidence.join("02b-full-display.png");
+        let _ = std::process::Command::new("screencapture")
+            .args(["-x", shot_full.to_str().unwrap_or("")])
+            .status();
+        let _ = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(evidence.join("SUMMARY.txt"))
+            .and_then(|mut f| {
+                writeln!(
+                    f,
+                    "screencapture_tabs window={wid} status={status_tabs:?} file={} full={}",
+                    shot_tabs.display(),
+                    shot_full.display()
+                )
+            });
+
+        // AC5 Esc / cancel: show panel then quickOpenCancel: (same as Esc / Cancel).
+        if let Some(qo) = self.ivars().quick_open.borrow().as_ref() {
+            qo.show(&window, Some(root.as_path()));
+            let _ = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(evidence.join("SUMMARY.txt"))
+                .and_then(|mut f| writeln!(f, "panel_before_cancel visible={}", qo.is_visible()));
+        }
+        unsafe {
+            window.displayIfNeeded();
+            let _: () = msg_send![&*window, display];
+            let date = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.15);
+            objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(&date);
+        }
+        // Capture Go to File panel by CG window id (child window; not in parent -l bitmap).
+        let panel_shot = evidence.join("01-goto-panel.png");
+        let panel_cap = std::process::Command::new("/usr/bin/swift")
+            .args([
+                "-e",
+                &format!(
+                    r#"import Cocoa
+let out = "{}"
+let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+for w in info {{
+  let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+  let name = w[kCGWindowName as String] as? String ?? ""
+  if (owner == "Paiku" || owner == "paiku-native") && name == "Go to File",
+     let id = w[kCGWindowNumber as String] as? Int {{
+    let task = Process(); task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    task.arguments = ["-x", "-l", String(id), out]; try? task.run(); task.waitUntilExit(); break
+  }}
+}}
+"#,
+                    panel_shot.display()
+                ),
+            ])
+            .status();
+        let _ = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(evidence.join("SUMMARY.txt"))
+            .and_then(|mut f| {
+                writeln!(
+                    f,
+                    "panel_capture status={panel_cap:?} file={}",
+                    panel_shot.display()
+                )
+            });
+
+        let _: () = unsafe { msg_send![self, quickOpenCancel: Option::<&AnyObject>::None] };
+        let panel_after = self
+            .ivars()
+            .quick_open
+            .borrow()
+            .as_ref()
+            .map(|q| q.is_visible())
+            .unwrap_or(false);
+        let esc_ok = !panel_after;
+        let _ = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(evidence.join("SUMMARY.txt"))
+            .and_then(|mut f| {
+                writeln!(
+                    f,
+                    "panel_after_cancel visible={panel_after} esc_dismiss_ok={esc_ok}"
+                )
+            });
+
+        // AC5 close tabs → last close restores no-preview.
+        let _: () = unsafe { msg_send![self, termClosePreview: Option::<&AnyObject>::None] };
+        let after_one = self
+            .ivars()
+            .terminal
+            .borrow()
+            .as_ref()
+            .map(|t| t.open_preview_paths())
+            .unwrap_or_default();
+        loop {
+            let n = self
+                .ivars()
+                .terminal
+                .borrow()
+                .as_ref()
+                .map(|t| t.open_preview_paths().len())
+                .unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            let _: () = unsafe { msg_send![self, termClosePreview: Option::<&AnyObject>::None] };
+        }
+        let empty = self
+            .ivars()
+            .terminal
+            .borrow()
+            .as_ref()
+            .map(|t| t.open_preview_paths())
+            .unwrap_or_default();
+        let layout_empty = self
+            .ivars()
+            .terminal
+            .borrow()
+            .as_ref()
+            .map(|t| t.preview_layout_debug())
+            .unwrap_or_default();
+        let _ = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(evidence.join("SUMMARY.txt"))
+            .and_then(|mut f| {
+                writeln!(
+                    f,
+                    "after_close_one tabs={after_one:?}\nafter_close_all tabs={empty:?} ac5_ok={} layout={layout_empty}",
+                    empty.is_empty()
+                )
+            });
+
+        // Nudge frame so screencapture -l cannot reuse a stale window bitmap.
+        unsafe {
+            let mut f = window.frame();
+            f.size.width += 1.0;
+            window.setFrame_display(f, true);
+            f.size.width -= 1.0;
+            window.setFrame_display(f, true);
+            window.displayIfNeeded();
+            let date = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.2);
+            objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(&date);
+        }
+        let shot2 = evidence.join("04-after-close-all.png");
+        let _ = std::process::Command::new("screencapture")
+            .args(["-x", "-l", &wid.to_string(), shot2.to_str().unwrap_or("")])
+            .status();
+        let _ = fs::write(evidence.join("READY.txt"), "ready_for_paiku_qa\n");
     }
 
     fn apply_theme_prefs(&self, prefs: &terminal_prefs::TerminalPrefs) {
@@ -1321,6 +1702,7 @@ pub fn run() {
         skills: RefCell::new(None),
         connect: RefCell::new(None),
         prefs: RefCell::new(None),
+        quick_open: RefCell::new(None),
         restore_menu: RefCell::new(None),
         runtime: RefCell::new(None),
         layouting: Cell::new(false),

@@ -6,7 +6,41 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB
-const SKIP_DIR_NAMES: &[&str] = &["node_modules", ".git", "target", "dist", ".next"];
+const SKIP_DIR_NAMES: &[&str] = &[
+    "node_modules",
+    ".git",
+    "target",
+    "dist",
+    ".next",
+    ".turbo",
+    ".cache",
+    "build",
+    "out",
+    "coverage",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".idea",
+    ".vscode",
+    "Pods",
+    "DerivedData",
+];
+const SKIP_FILE_NAMES: &[&str] = &[".DS_Store", "Thumbs.db"];
+
+/// Cap for Quick Open file index (FR2).
+pub const QUICK_OPEN_INDEX_CAP: usize = 2000;
+/// Cap for Quick Open visible matches (FR2).
+pub const QUICK_OPEN_SHOW_CAP: usize = 50;
+
+/// Whether a directory name should be skipped while walking a workspace.
+pub fn should_skip_dir_name(name: &str) -> bool {
+    SKIP_DIR_NAMES.contains(&name) || name.starts_with("._")
+}
+
+/// Whether a file name should be omitted from Quick Open indexing.
+pub fn should_skip_file_name(name: &str) -> bool {
+    SKIP_FILE_NAMES.contains(&name) || name.starts_with("._")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,16 +120,16 @@ pub fn list_dir(root: &Path, relative: &str) -> Result<Vec<DirEntry>, String> {
     for entry in fs::read_dir(&dir).map_err(|e| format!("read {}: {e}", dir.display()))? {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("._") {
-            continue;
-        }
         let meta = entry.metadata().map_err(|e| e.to_string())?;
         let kind = if meta.is_dir() {
-            if SKIP_DIR_NAMES.contains(&name.as_str()) {
+            if should_skip_dir_name(&name) {
                 continue;
             }
             EntryKind::Dir
         } else if meta.is_file() {
+            if should_skip_file_name(&name) {
+                continue;
+            }
             EntryKind::File
         } else {
             continue;
@@ -149,6 +183,122 @@ pub fn reveal_command(path: &Path) -> Result<(String, Vec<String>), String> {
     }
     #[allow(unreachable_code)]
     Err("reveal not supported on this OS".into())
+}
+
+/// Recursively index file paths under `root` for Quick Open.
+///
+/// Skips ignored dirs/files, unreadable directories, and caps at `max`
+/// (`QUICK_OPEN_INDEX_CAP` by default). Relative paths use `/` separators.
+/// Callers typically re-index when the Quick Open panel opens (FR2).
+pub fn index_workspace_files(root: &Path, max: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    if max == 0 {
+        return out;
+    }
+    let Ok(root_canon) = root.canonicalize() else {
+        return out;
+    };
+    let mut stack = vec![root_canon.clone()];
+    while let Some(dir) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(_) => continue, // skip unreadable dirs — no panic/expect
+        };
+        let mut dirs = Vec::new();
+        for entry in entries.flatten() {
+            if out.len() >= max {
+                return out;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                if should_skip_dir_name(&name) {
+                    continue;
+                }
+                dirs.push(entry.path());
+            } else if meta.is_file() {
+                if should_skip_file_name(&name) {
+                    continue;
+                }
+                let Ok(canon) = entry.path().canonicalize() else {
+                    continue;
+                };
+                if !canon.starts_with(&root_canon) {
+                    continue;
+                }
+                let rel = match canon.strip_prefix(&root_canon) {
+                    Ok(r) => r,
+                    Err(_) => continue,
+                };
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+        // Depth-first but stable-ish: push dirs in reverse name order so pop is A→Z.
+        dirs.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+        stack.extend(dirs);
+    }
+    out.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    out
+}
+
+/// Case-insensitive substring match, falling back to simple fuzzy (chars in order).
+/// Empty query returns the first `limit` paths.
+pub fn filter_quick_open_paths<'a>(
+    paths: &'a [String],
+    query: &str,
+    limit: usize,
+) -> Vec<&'a str> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let q = query.trim();
+    if q.is_empty() {
+        return paths.iter().take(limit).map(|s| s.as_str()).collect();
+    }
+    let q_lower = q.to_lowercase();
+    let mut scored: Vec<(i32, &str)> = Vec::new();
+    for path in paths {
+        let lower = path.to_lowercase();
+        if let Some(score) = match_score(&lower, &q_lower) {
+            scored.push((score, path.as_str()));
+        }
+    }
+    // Lower score = better (0 = exact basename, 1 = substring, 2 = fuzzy).
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.len().cmp(&b.1.len())));
+    scored.into_iter().take(limit).map(|(_, p)| p).collect()
+}
+
+fn match_score(path_lower: &str, query_lower: &str) -> Option<i32> {
+    let basename = path_lower.rsplit('/').next().unwrap_or(path_lower);
+    if basename == query_lower {
+        return Some(0);
+    }
+    if basename.contains(query_lower) {
+        return Some(1);
+    }
+    if path_lower.contains(query_lower) {
+        return Some(2);
+    }
+    if fuzzy_subsequence(path_lower, query_lower) {
+        return Some(3);
+    }
+    None
+}
+
+fn fuzzy_subsequence(hay: &str, needle: &str) -> bool {
+    let mut it = hay.chars();
+    for ch in needle.chars() {
+        loop {
+            match it.next() {
+                Some(c) if c == ch => break,
+                Some(_) => continue,
+                None => return false,
+            }
+        }
+    }
+    true
 }
 
 pub fn read_file(root: &Path, relative: &str) -> Result<FileContent, String> {
@@ -252,5 +402,55 @@ mod tests {
             assert_eq!(prog, "xdg-open");
             assert_eq!(args.len(), 1);
         }
+    }
+
+    #[test]
+    fn index_skips_junk_dirs_and_caps() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("src").join("main.rs"), "fn main() {}\n").unwrap();
+        fs::write(dir.path().join("README.md"), "# hi\n").unwrap();
+        fs::write(dir.path().join(".DS_Store"), "x").unwrap();
+        fs::create_dir(dir.path().join(".git")).unwrap();
+        fs::write(dir.path().join(".git").join("config"), "x").unwrap();
+        fs::create_dir(dir.path().join("node_modules")).unwrap();
+        fs::write(dir.path().join("node_modules").join("pkg.js"), "x").unwrap();
+        fs::create_dir(dir.path().join("target")).unwrap();
+        fs::write(dir.path().join("target").join("debug"), "x").unwrap();
+
+        let indexed = index_workspace_files(dir.path(), QUICK_OPEN_INDEX_CAP);
+        assert!(indexed.iter().any(|p| p == "README.md"));
+        assert!(indexed.iter().any(|p| p == "src/main.rs"));
+        assert!(!indexed.iter().any(|p| p.contains(".git")));
+        assert!(!indexed.iter().any(|p| p.contains("node_modules")));
+        assert!(!indexed.iter().any(|p| p.contains("target")));
+        assert!(!indexed.iter().any(|p| p.contains(".DS_Store")));
+
+        let capped = index_workspace_files(dir.path(), 1);
+        assert_eq!(capped.len(), 1);
+    }
+
+    #[test]
+    fn filter_substring_and_fuzzy() {
+        let paths = vec![
+            "src/app.rs".into(),
+            "src/ui/terminal.rs".into(),
+            "docs/readme.md".into(),
+            "apps/paiku-native/src/main.rs".into(),
+        ];
+        let empty = filter_quick_open_paths(&paths, "", 2);
+        assert_eq!(empty.len(), 2);
+
+        let sub = filter_quick_open_paths(&paths, "TERM", QUICK_OPEN_SHOW_CAP);
+        assert_eq!(sub.first().copied(), Some("src/ui/terminal.rs"));
+
+        let fuzzy = filter_quick_open_paths(&paths, "apkntv", QUICK_OPEN_SHOW_CAP);
+        assert!(
+            fuzzy.iter().any(|p| p.contains("paiku-native")),
+            "expected fuzzy hit, got {fuzzy:?}"
+        );
+
+        let none = filter_quick_open_paths(&paths, "zzzz-nope", QUICK_OPEN_SHOW_CAP);
+        assert!(none.is_empty());
     }
 }

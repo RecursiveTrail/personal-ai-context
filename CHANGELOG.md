@@ -4,6 +4,16 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-08
+
+### Added
+
+- **File → Go to File…** (**⌘P**) Quick Open over the Terminal workspace: filter paths, Enter/Open to preview, Esc/Cancel to dismiss.
+- Multi-file Terminal preview via a tab strip (open several files, switch, close; closing the last restores the no-preview layout).
+- Host workspace file index with ignores (`.git`, `node_modules`, `target`, …) and result caps.
+
+Pack format: **unchanged**.
+
 ## [0.4.6] - 2026-12-07
 
 ### Changed

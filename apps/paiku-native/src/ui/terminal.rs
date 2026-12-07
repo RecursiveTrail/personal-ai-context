@@ -59,6 +59,7 @@ pub struct TerminalController {
     btn_preview_copy: Retained<NSButton>,
     btn_close_preview: Retained<NSButton>,
     preview_menu: Retained<NSMenu>,
+    preview_tab_bar: Retained<NSView>,
     split_tree: Retained<PaneSplitter>,
     split_preview: Retained<PaneSplitter>,
     state: Arc<AppState>,
@@ -71,7 +72,10 @@ pub struct TerminalController {
     preview_frac_of_rest: f64,
     /// Narrow rail vs normal explorer width (replaces Tree nav toggle).
     explorer_collapsed: bool,
+    /// Active preview path (also in `open_previews` when Some).
     selected_rel: Option<String>,
+    /// Ordered set of open preview files (multi-tab; FR4). Not persisted this slice.
+    open_previews: Vec<String>,
     mtm: MainThreadMarker,
     tab_target: Option<*const AnyObject>,
 }
@@ -181,6 +185,13 @@ impl TerminalController {
         let btn_preview_add = rounded_button(mtm, "Add to Terminal", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(120.0, 24.0)));
         let btn_preview_copy = rounded_button(mtm, "Copy", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(64.0, 24.0)));
         let btn_close_preview = rounded_button(mtm, "×", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 24.0)));
+        let preview_tab_bar = unsafe {
+            let v = NSView::alloc(mtm);
+            let v: Retained<NSView> =
+                msg_send![v, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(100.0, tokens::TAB_H))];
+            paint_cream(&v);
+            v
+        };
         let split_tree = PaneSplitter::new(mtm, SPLIT_TREE);
         let split_preview = PaneSplitter::new(mtm, SPLIT_PREVIEW);
         let prefs = terminal_prefs::load_prefs();
@@ -198,6 +209,7 @@ impl TerminalController {
             root.addSubview(&btn_copy_path);
             root.addSubview(&btn_copy_abs);
             root.addSubview(&btn_reveal);
+            root.addSubview(&preview_tab_bar);
             root.addSubview(&preview_scroll);
             // Add/Copy live in the preview context menu — only a tiny close overlay stays.
             root.addSubview(&btn_close_preview);
@@ -238,6 +250,7 @@ impl TerminalController {
             btn_preview_copy,
             btn_close_preview,
             preview_menu,
+            preview_tab_bar,
             split_tree,
             split_preview,
             state,
@@ -248,6 +261,7 @@ impl TerminalController {
             preview_frac_of_rest,
             explorer_collapsed: false,
             selected_rel: None,
+            open_previews: Vec::new(),
             mtm,
             tab_target: None,
         };
@@ -374,7 +388,7 @@ impl TerminalController {
         if self.explorer_collapsed && kind == SPLIT_TREE {
             return;
         }
-        let has_preview = self.selected_rel.is_some();
+        let has_preview = !self.open_previews.is_empty();
         if kind == SPLIT_TREE {
             let mut tw = (self.tree_frac * w) + delta;
             let max_tw = (w - MIN_TERM - SPLIT_W).max(MIN_TREE);
@@ -408,7 +422,7 @@ impl TerminalController {
         let body_y = 0.0;
         let body_h = (h - tab_h).max(40.0);
         *self.state.tree_open.lock() = true;
-        let has_preview = self.selected_rel.is_some();
+        let has_preview = !self.open_previews.is_empty();
         const MIN_TREE: f64 = 140.0;
         const COLLAPSED_TREE: f64 = 44.0;
         const MIN_PREVIEW: f64 = 160.0;
@@ -482,9 +496,20 @@ impl TerminalController {
 
             let preview_visible = has_preview;
             let preview_x = tw + SPLIT_W;
+            let preview_tabs_h = if preview_visible {
+                tokens::TAB_H
+            } else {
+                0.0
+            };
+            let preview_body_h = (body_h - preview_tabs_h).max(0.0);
+            self.preview_tab_bar.setFrame(NSRect::new(
+                NSPoint::new(preview_x, body_y + preview_body_h),
+                NSSize::new(pw, preview_tabs_h),
+            ));
+            self.preview_tab_bar.setHidden(!preview_visible);
             self.preview_scroll.setFrame(NSRect::new(
                 NSPoint::new(preview_x, body_y),
-                NSSize::new(pw, body_h),
+                NSSize::new(pw, preview_body_h),
             ));
             self.preview_scroll.setHidden(!preview_visible);
             self.btn_preview_add.setHidden(true);
@@ -499,7 +524,7 @@ impl TerminalController {
                     &*self.preview,
                     setFrame: NSRect::new(
                         NSPoint::new(0.0, 0.0),
-                        NSSize::new(pw, body_h.max(200.0))
+                        NSSize::new(pw, preview_body_h.max(200.0))
                     )
                 ];
                 configure_wrapping_text_view(&self.preview, pw, tokens::SPACE_4);
@@ -776,7 +801,7 @@ impl TerminalController {
             let quoted = path.display().to_string().replace('\'', "'\\''");
             self.inject_to_focused(&format!("cd '{quoted}'\n"));
         }
-        self.selected_rel = None;
+        self.clear_preview_tabs();
         self.file_tree.clear_selection();
         // Open folder → show the NSOutlineView tree immediately.
         *self.state.tree_open.lock() = true;
@@ -791,7 +816,7 @@ impl TerminalController {
         let mut prefs = paiku_host::terminal_prefs::load_prefs();
         prefs.workspace_cwd = None;
         let _ = paiku_host::terminal_prefs::save_prefs(&prefs);
-        self.selected_rel = None;
+        self.clear_preview_tabs();
         self.file_tree.reload(None);
         self.relayout();
         self.state.save_session();
@@ -810,10 +835,37 @@ impl TerminalController {
         self.relayout();
     }
 
+    /// Close the active preview tab; last close restores no-preview layout (FR4 / AC5).
     pub fn close_preview(&mut self) {
+        let Some(active) = self.selected_rel.clone() else {
+            self.clear_preview_tabs();
+            self.file_tree.clear_selection();
+            self.relayout();
+            return;
+        };
+        self.open_previews.retain(|p| p != &active);
+        if let Some(next) = self.open_previews.last().cloned() {
+            self.selected_rel = Some(next.clone());
+            self.preview_file(&next);
+            self.rebuild_preview_tabs();
+            self.relayout();
+        } else {
+            self.clear_preview_tabs();
+            self.file_tree.clear_selection();
+            self.relayout();
+        }
+    }
+
+    fn clear_preview_tabs(&mut self) {
+        self.open_previews.clear();
         self.selected_rel = None;
-        self.file_tree.clear_selection();
-        self.relayout();
+        self.preview.setString(&NSString::from_str(""));
+        unsafe {
+            let subviews = self.preview_tab_bar.subviews();
+            for v in subviews.iter() {
+                v.removeFromSuperview();
+            }
+        }
     }
 
     pub fn reload_tree(&mut self) {
@@ -825,7 +877,7 @@ impl TerminalController {
         self.selected_rel.clone()
     }
 
-    /// Outline selection → file preview (dirs expand via AppKit disclosure).
+    /// Outline selection → add/focus preview tab (FR4).
     pub fn handle_outline_selection(&mut self) {
         let Some((path, is_dir)) = self.file_tree.take_pending_selection() else {
             return;
@@ -833,16 +885,119 @@ impl TerminalController {
         if is_dir {
             return;
         }
-        self.selected_rel = Some(path.clone());
-        self.preview_file(&path);
-        self.relayout();
+        self.open_or_focus_preview(&path);
     }
 
     pub fn open_selected_file(&mut self) {
-        // Kept for legacy Open wiring — selection already drives preview.
         if let Some(rel) = self.selected_rel.clone() {
-            self.preview_file(&rel);
-            self.relayout();
+            self.open_or_focus_preview(&rel);
+        }
+    }
+
+    /// Open path in preview tabs (no duplicate); focus existing tab if already open (FR3/FR4).
+    pub fn open_or_focus_preview(&mut self, relative: &str) {
+        let rel = relative.replace('\\', "/");
+        if let Some(idx) = self.open_previews.iter().position(|p| p == &rel) {
+            self.selected_rel = Some(rel.clone());
+            let _ = idx;
+        } else {
+            self.open_previews.push(rel.clone());
+            self.selected_rel = Some(rel.clone());
+        }
+        self.preview_file(&rel);
+        self.rebuild_preview_tabs();
+        self.relayout();
+    }
+
+    /// Ordered open preview paths (dev/QA evidence).
+    pub fn open_preview_paths(&self) -> Vec<String> {
+        self.open_previews.clone()
+    }
+
+    pub fn active_preview_path(&self) -> Option<String> {
+        self.selected_rel.clone()
+    }
+
+    /// Layout breadcrumbs for smoke/QA (hidden + frames).
+    pub fn preview_layout_debug(&self) -> String {
+        unsafe {
+            let scroll_hidden = self.preview_scroll.isHidden();
+            let tabs_hidden = self.preview_tab_bar.isHidden();
+            let sf = self.preview_scroll.frame();
+            let tf = self.preview_tab_bar.frame();
+            let pf = self.panes.frame();
+            let tab_btns = self.preview_tab_bar.subviews().len();
+            format!(
+                "open={} active={:?} scroll_hidden={} tabs_hidden={} tab_btns={} scroll=({:.0},{:.0},{:.0}x{:.0}) tabs=({:.0},{:.0},{:.0}x{:.0}) panes=({:.0},{:.0},{:.0}x{:.0})",
+                self.open_previews.len(),
+                self.selected_rel,
+                scroll_hidden,
+                tabs_hidden,
+                tab_btns,
+                sf.origin.x,
+                sf.origin.y,
+                sf.size.width,
+                sf.size.height,
+                tf.origin.x,
+                tf.origin.y,
+                tf.size.width,
+                tf.size.height,
+                pf.origin.x,
+                pf.origin.y,
+                pf.size.width,
+                pf.size.height,
+            )
+        }
+    }
+
+    pub fn focus_preview_tab_at(&mut self, one_based: usize) {
+        if one_based == 0 {
+            return;
+        }
+        let Some(path) = self.open_previews.get(one_based - 1).cloned() else {
+            return;
+        };
+        self.selected_rel = Some(path.clone());
+        self.preview_file(&path);
+        self.rebuild_preview_tabs();
+        self.relayout();
+    }
+
+    fn rebuild_preview_tabs(&mut self) {
+        unsafe {
+            let subviews = self.preview_tab_bar.subviews();
+            let mut to_remove = Vec::new();
+            for v in subviews.iter() {
+                to_remove.push(v);
+            }
+            for v in to_remove {
+                v.removeFromSuperview();
+            }
+        }
+        let active = self.selected_rel.clone();
+        let mut x = 4.0;
+        for (i, path) in self.open_previews.iter().enumerate() {
+            let base = path.rsplit('/').next().unwrap_or(path);
+            let title = if Some(path) == active.as_ref() {
+                format!("● {base}")
+            } else {
+                base.to_string()
+            };
+            let w = (title.len() as f64 * 7.0 + 20.0).clamp(56.0, 140.0);
+            let btn = rounded_button(
+                self.mtm,
+                &title,
+                NSRect::new(NSPoint::new(x, 2.0), NSSize::new(w, 24.0)),
+            );
+            unsafe {
+                btn.setTag((i as isize) + 1);
+                if let Some(target) = self.tab_target {
+                    btn.setTarget(Some(&*target));
+                    btn.setAction(Some(sel!(termSelectPreviewTab:)));
+                }
+                self.preview_tab_bar.addSubview(&btn);
+            }
+            x += w + 4.0;
         }
     }
 
@@ -926,7 +1081,8 @@ impl TerminalController {
 
     /// Refresh Terminal chrome after `AppState.apply_restored_session`.
     pub fn rebuild_after_session_restore(&mut self) {
-        self.selected_rel = None;
+        // Preview tabs are not persisted this slice (owner decision).
+        self.clear_preview_tabs();
         self.file_tree.clear_selection();
         *self.state.tree_open.lock() = true;
         self.explorer_collapsed = false;

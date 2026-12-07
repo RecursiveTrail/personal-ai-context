@@ -96,6 +96,8 @@ impl PrefsController {
                 defer: false
             ];
             w.setTitle(&NSString::from_str("Preferences"));
+            // Created at launch — stay hidden until show() (avoids early CG "Preferences" window).
+            w.orderOut(None);
             w
         };
         let content = unsafe {

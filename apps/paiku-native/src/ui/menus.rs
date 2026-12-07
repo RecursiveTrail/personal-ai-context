@@ -9,6 +9,7 @@ use objc2_foundation::NSString;
 pub struct MenuActions {
     pub change_pack: Sel,
     pub open_terminal_folder: Sel,
+    pub go_to_file: Sel,
     pub open_pack_folder: Sel,
     pub check_updates: Sel,
     pub preferences: Sel,
@@ -20,6 +21,7 @@ impl MenuActions {
         Self {
             change_pack: sel!(changePackFolder:),
             open_terminal_folder: sel!(openTerminalFolder:),
+            go_to_file: sel!(goToFile:),
             open_pack_folder: sel!(openPackFolder:),
             check_updates: sel!(checkForUpdates:),
             preferences: sel!(showPreferences:),
@@ -100,6 +102,14 @@ pub fn install_menus(
         );
         open_term.setTarget(Some(target));
         file_menu.addItem(&open_term);
+        let go_to_file = NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str("Go to File…"),
+            Some(actions.go_to_file),
+            &NSString::from_str("p"),
+        );
+        go_to_file.setTarget(Some(target));
+        file_menu.addItem(&go_to_file);
         file_menu.addItem(&NSMenuItem::separatorItem(mtm));
         restore_previous = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),

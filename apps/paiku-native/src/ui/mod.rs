@@ -7,6 +7,7 @@ pub mod connect;
 pub mod file_tree;
 pub mod menus;
 pub mod prefs;
+pub mod quick_open;
 pub mod shelves;
 pub mod skills;
 pub mod splitter;
