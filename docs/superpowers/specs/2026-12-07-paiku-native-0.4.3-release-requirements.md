@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-07  
 **Owner:** paiku-owner  
-**Status:** Gate PASS — cutting 0.4.3  
+**Status:** Shipped — https://github.com/RecursiveTrail/personal-ai-context/releases/tag/v0.4.3  
 **Related:** [`2026-12-07-paiku-native-shelves-skills-usable-preview-requirements.md`](2026-12-07-paiku-native-shelves-skills-usable-preview-requirements.md); [`docs/development.md` release checklist](../../development.md#release-checklist); current native version `0.4.2`
 
 ## Problem
@@ -70,12 +70,12 @@ Include the Install block from [`docs/development.md`](../../development.md#rele
 
 ## Acceptance criteria (for paiku-qa / release cutter)
 
-- [ ] AC-R1 Shelves/skills usable-preview QA + PM PASS attached or linked.
-- [ ] AC-R2 Version **0.4.3** in Cargo.toml / bundled Info.plist.
-- [ ] AC-R3 CHANGELOG has 0.4.3 section; Unreleased cleared or only post-cut items.
-- [ ] AC-R4 `npm test` + native build DMG exist; RC launch smoke PASS.
-- [ ] AC-R5 GitHub Release published with DMG + install instructions.
-- [ ] AC-R6 Agent docs already current from the shelves/skills ship (no stale “pending” empty-state claims).
+- [x] AC-R1 Shelves/skills usable-preview QA + PM PASS attached or linked.
+- [x] AC-R2 Version **0.4.3** in Cargo.toml / bundled Info.plist.
+- [x] AC-R3 CHANGELOG has 0.4.3 section; Unreleased cleared or only post-cut items.
+- [x] AC-R4 `npm test` + native build DMG exist; RC launch smoke PASS.
+- [x] AC-R5 GitHub Release published with DMG + install instructions.
+- [x] AC-R6 Agent docs already current from the shelves/skills ship (no stale “pending” empty-state claims).
 
 ## Test plan sketch
 
