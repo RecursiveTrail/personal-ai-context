@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.3.12] - 2026-12-07
+
+### Fixed
+
+- Startup crash on macOS: workbench `layout_chrome` called `f64::clamp` with min > max when the window was still 0×0.
+
 ## [0.3.11] - 2026-12-07
 
 ### Fixed

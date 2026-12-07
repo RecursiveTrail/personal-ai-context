@@ -534,13 +534,18 @@ impl WorkbenchView {
         }
         let body_y = NAV_H + TAB_H;
         let body_h = (h - body_y).max(1.0);
+        // First layout can run with 0×0 bounds before the window is sized —
+        // f64::clamp panics when min > max (e.g. 140.clamp(140, 0)).
+        if w < 80.0 || h < 80.0 {
+            return;
+        }
         let tree_open = self.ivars().tree_open.get();
         let tw = if tree_open {
-            self.ivars().tree_width.get().clamp(140.0, w * 0.4)
+            safe_clamp(self.ivars().tree_width.get(), 140.0, w * 0.4)
         } else {
             0.0
         };
-        let pw = self.ivars().preview_width.get().clamp(120.0, w * 0.45);
+        let pw = safe_clamp(self.ivars().preview_width.get(), 120.0, w * 0.45);
         if let Some(split) = ptr_split(self.ivars().split.get()) {
             split.setFrame(NSRect {
                 origin: NSPoint { x: 0.0, y: body_y },
@@ -981,6 +986,30 @@ fn ptr_text(p: *mut NSTextView) -> Option<&'static NSTextView> {
 
 fn dirs_next_home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
+}
+
+/// Like `f64::clamp` but never panics when `max < min` (zero-sized first layout).
+fn safe_clamp(value: f64, min: f64, max: f64) -> f64 {
+    if !value.is_finite() {
+        return min.min(max).max(0.0);
+    }
+    if max < min {
+        return max.max(0.0);
+    }
+    value.clamp(min, max)
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::safe_clamp;
+
+    #[test]
+    fn safe_clamp_handles_inverted_range() {
+        assert_eq!(safe_clamp(220.0, 140.0, 0.0), 0.0);
+        assert_eq!(safe_clamp(220.0, 140.0, 200.0), 200.0);
+        assert_eq!(safe_clamp(150.0, 140.0, 200.0), 150.0);
+        assert_eq!(safe_clamp(100.0, 140.0, 200.0), 140.0);
+    }
 }
 
 fn find_webview(content: &NSView) -> Option<Retained<NSView>> {
