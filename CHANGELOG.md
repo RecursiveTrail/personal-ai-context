@@ -4,6 +4,14 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-07
+
+### Fixed
+
+- Launch `SIGABRT` when `:8787` was already taken (hung prior instance): no longer `.expect` on host bind — falls back to an ephemeral port or shows an alert.
+- Launch/layout `RefCell` re-entry: skip nested `windowDidResize` during bootstrap/layout; use `try_borrow_mut` + layouting guard.
+- Panic hook writes to `~/.paiku/paiku-crash.log` for post-mortem.
+
 ## [0.4.1] - 2026-12-07
 
 ### Fixed

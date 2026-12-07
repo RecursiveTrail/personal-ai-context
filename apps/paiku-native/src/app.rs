@@ -24,7 +24,7 @@ use objc2_foundation::{
     NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
 };
 use paiku_host::{resolve_startup_pack, Host, DEFAULT_HTTP_ADDR};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -39,6 +39,9 @@ struct AppIvars {
     connect: RefCell<Option<ConnectController>>,
     prefs: RefCell<Option<PrefsController>>,
     runtime: RefCell<Option<tokio::runtime::Runtime>>,
+    /// Prevents RefCell panic when setFrame → windowDidResize re-enters layout.
+    layouting: Cell<bool>,
+    bootstrapping: Cell<bool>,
 }
 
 define_class!(
@@ -72,6 +75,9 @@ define_class!(
     unsafe impl NSWindowDelegate for AppDelegate {
         #[unsafe(method(windowDidResize:))]
         fn window_did_resize(&self, _notification: &NSNotification) {
+            if self.ivars().bootstrapping.get() || self.ivars().layouting.get() {
+                return;
+            }
             self.layout_chrome();
         }
     }
@@ -524,19 +530,39 @@ Opened release page.",
 
 impl AppDelegate {
     fn bootstrap(&self) {
+        self.ivars().bootstrapping.set(true);
         let mtm = MainThreadMarker::from(self);
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = match tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
-            .expect("tokio runtime");
+        {
+            Ok(rt) => rt,
+            Err(err) => {
+                show_alert("Paiku", &format!("Failed to start runtime: {err}"));
+                self.ivars().bootstrapping.set(false);
+                return;
+            }
+        };
 
         let pack = resolve_startup_pack().unwrap_or_else(|_| {
             paiku_host::default_pack_dir().unwrap_or_else(|_| PathBuf::from("Paiku"))
         });
-        let bind: std::net::SocketAddr = DEFAULT_HTTP_ADDR.parse().unwrap();
-        let host = runtime
-            .block_on(Host::start(pack, bind))
-            .expect("host start");
+        let preferred: std::net::SocketAddr = DEFAULT_HTTP_ADDR
+            .parse()
+            .unwrap_or_else(|_| "127.0.0.1:8787".parse().expect("literal"));
+        let (host, bind_warning) = match runtime.block_on(Host::start_preferring(pack, preferred)) {
+            Ok(pair) => pair,
+            Err(err) => {
+                show_alert(
+                    "Paiku",
+                    &format!(
+                        "Could not start the local Capture sync server.\n\n{err}\n\nQuit any other Paiku instance and try again."
+                    ),
+                );
+                self.ivars().bootstrapping.set(false);
+                return;
+            }
+        };
         let state = AppState::new(Arc::new(host));
 
         let app = NSApplication::sharedApplication(mtm);
@@ -566,7 +592,11 @@ impl AppDelegate {
 
         let content = unsafe {
             let v = NSView::alloc(mtm);
-            let v: Retained<NSView> = msg_send![v, initWithFrame: window.contentView().unwrap().bounds()];
+            let bounds = window
+                .contentView()
+                .map(|cv| cv.bounds())
+                .unwrap_or(frame);
+            let v: Retained<NSView> = msg_send![v, initWithFrame: bounds];
             paint_cream(&v);
             window.setContentView(Some(&v));
             v
@@ -575,7 +605,6 @@ impl AppDelegate {
         let nav = build_nav(mtm, self);
         unsafe {
             content.addSubview(&nav);
-            window.setDelegate(Some(ProtocolObject::from_ref(self)));
         }
 
         let body = content_body_frame(&content);
@@ -631,41 +660,66 @@ impl AppDelegate {
         let initial_route = *state.route.lock();
         self.show_route(initial_route);
 
+        // Attach resize delegate only after first layout (avoids setFrame → DidResize re-entry).
         unsafe {
+            window.setDelegate(Some(ProtocolObject::from_ref(self)));
             window.makeKeyAndOrderFront(None);
             let _: () = msg_send![&*app, activateIgnoringOtherApps: true];
+        }
+        self.ivars().bootstrapping.set(false);
+
+        if let Some(warning) = bind_warning {
+            show_alert("Capture sync", &warning);
         }
     }
 
     fn layout_chrome(&self) {
-        let Some(content) = self.ivars().content.borrow().clone() else {
+        if self.ivars().layouting.replace(true) {
             return;
-        };
-        let bounds = unsafe { content.bounds() };
-        let nav_h = 44.0;
-        let body = NSRect::new(
-            NSPoint::new(0.0, 0.0),
-            NSSize::new(bounds.size.width, (bounds.size.height - nav_h).max(100.0)),
-        );
-        if let Some(nav) = self.ivars().nav.borrow().as_ref() {
-            unsafe {
+        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(content) = self.ivars().content.borrow().clone() else {
+                return;
+            };
+            let bounds = content.bounds();
+            let nav_h = 44.0;
+            let body = NSRect::new(
+                NSPoint::new(0.0, 0.0),
+                NSSize::new(bounds.size.width, (bounds.size.height - nav_h).max(100.0)),
+            );
+            if let Some(nav) = self.ivars().nav.borrow().as_ref() {
                 nav.setFrame(NSRect::new(
                     NSPoint::new(0.0, (bounds.size.height - nav_h).max(0.0)),
                     NSSize::new(bounds.size.width, nav_h),
                 ));
             }
-        }
-        if let Some(t) = self.ivars().terminal.borrow_mut().as_mut() {
-            t.set_frame(body);
-        }
-        if let Some(s) = self.ivars().shelves.borrow_mut().as_mut() {
-            s.set_frame(body);
-        }
-        if let Some(s) = self.ivars().skills.borrow_mut().as_mut() {
-            s.set_frame(body);
-        }
-        if let Some(c) = self.ivars().connect.borrow_mut().as_mut() {
-            c.set_frame(body);
+            // try_borrow_mut: never panic if a nested resize re-enters.
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(t) = slot.as_mut() {
+                    t.set_frame(body);
+                }
+            }
+            if let Ok(mut slot) = self.ivars().shelves.try_borrow_mut() {
+                if let Some(s) = slot.as_mut() {
+                    s.set_frame(body);
+                }
+            }
+            if let Ok(mut slot) = self.ivars().skills.try_borrow_mut() {
+                if let Some(s) = slot.as_mut() {
+                    s.set_frame(body);
+                }
+            }
+            if let Ok(mut slot) = self.ivars().connect.try_borrow_mut() {
+                if let Some(c) = slot.as_mut() {
+                    c.set_frame(body);
+                }
+            }
+        }));
+        self.ivars().layouting.set(false);
+        if let Err(err) = result {
+            let msg = panic_payload_string(err);
+            eprintln!("layout_chrome panic: {msg}");
+            log_crash(&format!("layout_chrome panic: {msg}"));
         }
     }
 
@@ -783,16 +837,77 @@ fn rebuild_nav_highlight(
 }
 
 fn show_alert(title: &str, message: &str) {
-    let mtm = MainThreadMarker::new().expect("main thread");
-    unsafe {
-        let alert = objc2_app_kit::NSAlert::new(mtm);
-        alert.setMessageText(&NSString::from_str(title));
-        alert.setInformativeText(&NSString::from_str(message));
-        alert.runModal();
+    let Some(mtm) = MainThreadMarker::new() else {
+        eprintln!("{title}: {message}");
+        return;
+    };
+    let alert = objc2_app_kit::NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(message));
+    alert.runModal();
+}
+
+fn crash_log_path() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join(".paiku")
+        .join("paiku-crash.log")
+}
+
+fn log_crash(message: &str) {
+    let path = crash_log_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let line = format!(
+        "{} {}\n",
+        chrono::Utc::now().to_rfc3339(),
+        message.replace('\n', " | ")
+    );
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(line.as_bytes())
+        });
+}
+
+fn panic_payload_string(err: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = err.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = err.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".into()
     }
 }
 
+fn install_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".into());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "panic".into()
+        };
+        let msg = format!("panic at {loc}: {payload}");
+        eprintln!("{msg}");
+        log_crash(&msg);
+        prev(info);
+    }));
+}
+
 pub fn run() {
+    install_panic_hook();
     let mtm = MainThreadMarker::new().expect("Paiku must start on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     let delegate = AppDelegate::alloc(mtm).set_ivars(AppIvars {
@@ -806,6 +921,8 @@ pub fn run() {
         connect: RefCell::new(None),
         prefs: RefCell::new(None),
         runtime: RefCell::new(None),
+        layouting: Cell::new(false),
+        bootstrapping: Cell::new(false),
     });
     let delegate: Retained<AppDelegate> = unsafe { msg_send![super(delegate), init] };
     let delegate = Box::leak(Box::new(delegate));

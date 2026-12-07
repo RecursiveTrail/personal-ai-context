@@ -93,6 +93,34 @@ impl Host {
         })
     }
 
+    /// Prefer `preferred` (usually `127.0.0.1:8787`); if busy, bind an ephemeral localhost port.
+    /// Returns `(host, warning)` when falling back.
+    pub async fn start_preferring(
+        pack: PathBuf,
+        preferred: SocketAddr,
+    ) -> Result<(Self, Option<String>), String> {
+        match Self::start(pack.clone(), preferred).await {
+            Ok(host) => Ok((host, None)),
+            Err(first) => {
+                let fallback: SocketAddr = "127.0.0.1:0"
+                    .parse()
+                    .map_err(|e| format!("bad fallback addr: {e}"))?;
+                let host = Self::start(pack, fallback).await.map_err(|e| {
+                    format!("preferred bind failed ({first}); fallback also failed ({e})")
+                })?;
+                let warning = format!(
+                    "{preferred} was unavailable ({first}). Serving Capture sync on {} instead.",
+                    host.http_addr
+                );
+                Ok((host, Some(warning)))
+            }
+        }
+    }
+
+    pub fn http_addr(&self) -> SocketAddr {
+        self.http_addr
+    }
+
     pub fn list_shelves(&self) -> Vec<String> {
         self.store.read().list_shelves()
     }
@@ -246,6 +274,21 @@ mod tests {
         let body = reqwest_get(&url).await;
         assert!(body.contains("\"ok\":true"), "{body}");
         drop(host);
+    }
+
+    #[tokio::test]
+    async fn start_preferring_falls_back_when_preferred_busy() {
+        let dir = tempdir().unwrap();
+        let pack = dir.path().join("Paiku");
+        let holder = Host::start(pack.clone(), "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let busy = holder.http_addr();
+        let (host, warning) = Host::start_preferring(pack, busy).await.unwrap();
+        assert!(warning.is_some(), "expected fallback warning");
+        assert_ne!(host.http_addr(), busy);
+        drop(host);
+        drop(holder);
     }
 
     async fn reqwest_get(url: &str) -> String {
