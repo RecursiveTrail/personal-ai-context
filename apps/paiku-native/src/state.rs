@@ -128,8 +128,8 @@ impl AppState {
         };
 
         let prefs = paiku_host::terminal_prefs::load_prefs();
-        // Start with tree closed so the terminal owns the window until user opens Tree.
-        let tree_open = false;
+        // Explorer always present; Collapse/Expand changes width (Tree nav removed).
+        let tree_open = true;
 
         Arc::new(Self {
             host,

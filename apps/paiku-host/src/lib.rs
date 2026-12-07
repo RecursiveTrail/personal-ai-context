@@ -227,6 +227,29 @@ impl Host {
         let pack = self.pack_path.lock().clone();
         Ok(skill_links::list_links_for(skill_id, &pack, &skill.path))
     }
+
+    /// Symlink pack skills into Claude / Cursor / Agents dirs (idempotent).
+    pub fn auto_link_skills_to_agents(
+        &self,
+        workspace: Option<&Path>,
+    ) -> skill_links::AutoLinkReport {
+        let pack = self.pack_path.lock().clone();
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let targets = skill_links::default_agent_skill_dirs(&home, workspace);
+        let config = match paiku_config::config_path() {
+            Ok(p) => p,
+            Err(_) => {
+                return skill_links::AutoLinkReport {
+                    errors: vec!["config path unavailable".into()],
+                    ..Default::default()
+                };
+            }
+        };
+        skill_links::auto_link_pack_skills(&pack, &self.skills_store(), &targets, &config)
+    }
 }
 
 impl Drop for Host {

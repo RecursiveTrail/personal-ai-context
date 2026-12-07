@@ -1,6 +1,7 @@
 //! AppKit UI surfaces — cream chrome parity with prior Paiku.
 
 pub mod actions;
+pub mod browse;
 pub mod colors;
 pub mod connect;
 pub mod file_tree;

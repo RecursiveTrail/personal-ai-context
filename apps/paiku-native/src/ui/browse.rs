@@ -1,0 +1,258 @@
+//! Pack browse surface: file explorer + read-only Markdown preview (Skills / Shelves).
+
+use crate::ui::actions::wire_button;
+use crate::ui::file_tree::FileTreePanel;
+use crate::ui::theme::ThemePreset;
+use crate::ui::tokens;
+use crate::ui::widgets::{
+    apply_editor_colors, apply_explorer_collapse_icon, apply_label_ink, configure_scroll_no_hscroll,
+    configure_wrapping_text_view, icon_button, label, paint_rgb,
+};
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{msg_send, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{NSButton, NSFont, NSScrollView, NSTextField, NSTextView, NSView};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use std::path::{Path, PathBuf};
+
+const COLLAPSED_W: f64 = 44.0;
+const EXPANDED_FRAC: f64 = 0.28;
+
+pub struct PackBrowseController {
+    pub root: Retained<NSView>,
+    file_tree: FileTreePanel,
+    preview_scroll: Retained<NSScrollView>,
+    preview: Retained<NSTextView>,
+    empty_hint: Retained<NSTextField>,
+    btn_collapse: Retained<NSButton>,
+    header: Retained<NSTextField>,
+    collapsed: bool,
+    root_path: PathBuf,
+    empty_copy: String,
+}
+
+impl PackBrowseController {
+    pub fn new(
+        mtm: MainThreadMarker,
+        frame: NSRect,
+        root_path: PathBuf,
+        header: &str,
+        empty_copy: &str,
+    ) -> Self {
+        let root = unsafe {
+            let v = NSView::alloc(mtm);
+            let v: Retained<NSView> = msg_send![v, initWithFrame: frame];
+            v
+        };
+        let file_tree = FileTreePanel::new(mtm);
+        let preview_scroll = unsafe {
+            let s = NSScrollView::alloc(mtm);
+            let s: Retained<NSScrollView> = msg_send![
+                s,
+                initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(400.0, 100.0))
+            ];
+            configure_scroll_no_hscroll(&s);
+            s
+        };
+        let preview = unsafe {
+            let t = NSTextView::alloc(mtm);
+            let t: Retained<NSTextView> = msg_send![t, initWithFrame: preview_scroll.bounds()];
+            t.setEditable(false);
+            t.setSelectable(true);
+            t.setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_UI + 1.0)));
+            t
+        };
+        let empty_hint = label(
+            mtm,
+            empty_copy,
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(360.0, 80.0)),
+        );
+        let header_l = label(
+            mtm,
+            header,
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, 22.0)),
+        );
+        unsafe {
+            header_l.setFont(Some(&NSFont::boldSystemFontOfSize(tokens::FONT_UI)));
+        }
+        let btn_collapse = icon_button(
+            mtm,
+            "chevron.left",
+            "Collapse explorer",
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 24.0)),
+        );
+
+        unsafe {
+            preview_scroll.setDocumentView(Some(&preview));
+            root.addSubview(&header_l);
+            root.addSubview(&btn_collapse);
+            root.addSubview(file_tree.view());
+            root.addSubview(&preview_scroll);
+            root.addSubview(&empty_hint);
+        }
+
+        let mut me = Self {
+            root,
+            file_tree,
+            preview_scroll,
+            preview,
+            empty_hint,
+            btn_collapse,
+            header: header_l,
+            collapsed: false,
+            root_path,
+            empty_copy: empty_copy.to_string(),
+        };
+        me.show_empty();
+        me.reload_tree();
+        me.relayout();
+        me
+    }
+
+    pub fn view(&self) -> &NSView {
+        &self.root
+    }
+
+    pub fn set_frame(&mut self, frame: NSRect) {
+        unsafe {
+            self.root.setFrame(frame);
+        }
+        self.relayout();
+    }
+
+    pub fn wire_actions(
+        &self,
+        target: &AnyObject,
+        collapse_sel: objc2::runtime::Sel,
+        select_sel: objc2::runtime::Sel,
+    ) {
+        wire_button(&self.btn_collapse, target, collapse_sel);
+        // Dedicated select selector per surface (Skills/Shelves/Terminal) — avoids
+        // route-dispatch misses and never uses performSelector for void actions.
+        self.file_tree.wire_target_action(target, select_sel);
+    }
+
+    pub fn set_root_path(&mut self, path: PathBuf) {
+        self.root_path = path;
+        self.reload_tree();
+    }
+
+    pub fn reload_tree(&self) {
+        let _ = std::fs::create_dir_all(&self.root_path);
+        self.file_tree.reload(Some(self.root_path.as_path()));
+    }
+
+    pub fn apply_theme(&mut self, workbench: &ThemePreset, editor: &ThemePreset) {
+        paint_rgb(&self.root, workbench.workbench.canvas);
+        apply_label_ink(&self.header, workbench.workbench.ink);
+        apply_label_ink(&self.empty_hint, workbench.workbench.ink_muted);
+        self.file_tree
+            .apply_theme(workbench.workbench.surface, workbench.workbench.ink);
+        apply_editor_colors(
+            &self.preview,
+            editor.editor.background,
+            editor.editor.foreground,
+        );
+    }
+
+    pub fn toggle_collapse(&mut self) {
+        self.collapsed = !self.collapsed;
+        apply_explorer_collapse_icon(&self.btn_collapse, self.collapsed);
+        self.relayout();
+    }
+
+    pub fn take_pending_selection(&self) -> Option<(String, bool)> {
+        self.file_tree.take_pending_selection()
+    }
+
+    /// Resolve tree-relative paths against the browse root.
+    pub fn resolve_path(&self, path: &str) -> PathBuf {
+        let p = Path::new(path);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            self.root_path.join(p)
+        }
+    }
+
+    pub fn open_selection(&mut self, path: &str, is_dir: bool) {
+        let abs = self.resolve_path(path);
+        if is_dir {
+            // Prefer SKILL.md inside skill folders; otherwise leave empty hint.
+            let skill_md = abs.join("SKILL.md");
+            if skill_md.is_file() {
+                self.open_file(&skill_md);
+            }
+            return;
+        }
+        // Preview markdown (and other text) — AC4 is `.md` click → body.
+        if abs.is_file() {
+            self.open_file(&abs);
+        }
+    }
+
+    pub fn open_file(&mut self, abs_path: &Path) {
+        if abs_path.is_dir() {
+            return;
+        }
+        let text = std::fs::read_to_string(abs_path).unwrap_or_else(|e| format!("(unreadable: {e})"));
+        self.preview.setString(&NSString::from_str(&text));
+        unsafe {
+            self.empty_hint.setHidden(true);
+            self.preview_scroll.setHidden(false);
+            // Keep preview above the empty-hint sibling in z-order.
+            self.root.addSubview(&self.preview_scroll);
+        }
+    }
+
+    pub fn show_empty(&self) {
+        self.preview.setString(&NSString::from_str(""));
+        self.empty_hint
+            .setStringValue(&NSString::from_str(&self.empty_copy));
+        unsafe {
+            self.empty_hint.setHidden(false);
+            self.preview_scroll.setHidden(true);
+        }
+    }
+
+    pub fn relayout(&mut self) {
+        let bounds = unsafe { self.root.bounds() };
+        let w = bounds.size.width;
+        let h = bounds.size.height;
+        let pad = tokens::SPACE_3;
+        let top = 36.0;
+        let body_h = (h - top - pad).max(40.0);
+        let tw = if self.collapsed {
+            COLLAPSED_W
+        } else {
+            (w * EXPANDED_FRAC).clamp(160.0, 360.0)
+        };
+        let preview_x = tw + pad;
+        let preview_w = (w - preview_x - pad).max(120.0);
+        unsafe {
+            self.header.setFrame(NSRect::new(
+                NSPoint::new(pad, h - 28.0),
+                NSSize::new((tw - pad).max(40.0), 20.0),
+            ));
+            self.header.setHidden(self.collapsed);
+            self.btn_collapse.setFrame(NSRect::new(
+                NSPoint::new(if self.collapsed { 8.0 } else { tw - 32.0 }, h - 30.0),
+                NSSize::new(28.0, 24.0),
+            ));
+            apply_explorer_collapse_icon(&self.btn_collapse, self.collapsed);
+            self.file_tree.scroll.setFrame(NSRect::new(
+                NSPoint::new(0.0, pad),
+                NSSize::new(tw, body_h),
+            ));
+            self.preview_scroll.setFrame(NSRect::new(
+                NSPoint::new(preview_x, pad),
+                NSSize::new(preview_w, body_h),
+            ));
+            self.empty_hint.setFrame(NSRect::new(
+                NSPoint::new(preview_x, h * 0.45),
+                NSSize::new(preview_w, 80.0),
+            ));
+            configure_wrapping_text_view(&self.preview, preview_w, tokens::SPACE_4);
+        }
+    }
+}

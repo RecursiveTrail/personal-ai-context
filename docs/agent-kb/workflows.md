@@ -38,12 +38,13 @@ Details: [`apps/capture/README.md`](../../apps/capture/README.md#paiku-companion
 
 ## Paiku Skills and Terminal workspace
 
-Before changing Terminal / Ghostty / chrome, read **[`paiku-terminal.md`](paiku-terminal.md)**. Prefer implementing on **`apps/paiku-native`** for macOS.
+Before changing Terminal / Ghostty / chrome, read **[`paiku-terminal.md`](paiku-terminal.md)**. Prefer implementing on **`apps/paiku-native`** for macOS. Slice requirements: [`2026-12-07-paiku-native-explorer-skills-shelves-chrome-requirements.md`](../superpowers/specs/2026-12-07-paiku-native-explorer-skills-shelves-chrome-requirements.md).
 
-1. **Skills:** Markdown under `<pack>/skills/*.md` (frontmatter + body). Not shelves; not pack-format MCP notes. Native UI: click a skill row to preview title+body; **New skill** / Save / Delete / Link to… / Unlink. **Shelves:** with nothing selected, show DeskEmptyState-style education + suggested shelf chips; empty shelves stay hidden until they have a note.
-2. **Terminal workspace:** **Open…** / **Clear** (nav or File → Open Terminal Folder…). Active tab gets `cd`; new tabs inherit workspace. On native, Open uses a **sheet** (not blocking `runModal`).
-3. **Tree / preview:** Tree starts closed on native; open via **Tree**. Preview only when a file is selected. Skip heavy dirs (`node_modules`, `.git`). Cap listing size to avoid ANR.
-4. **macOS product grid:** Ghostty in `paiku-native` (`ghostty_pane.rs`). Keyboard → `ghostty_surface_key`. Tauri `terminal_workbench` / WKWebView hide path is **reference only** — do not extend that overlay war for the rewrite.
+1. **Skills:** Markdown under `<pack>/skills/*.md` (frontmatter + body). Native UI: explorer on `skills/` + read-only MD preview (`ui/browse.rs` / `ui/skills.rs`). No New/Save/Delete/Link/Unlink chrome. Auto-symlink (`Host::auto_link_skills_to_agents`) into `~/.claude/skills`, `~/.cursor/skills`, `<workspace>/.cursor/skills`, `~/.agents/skills` on launch/pack change. Edit from Terminal.
+2. **Shelves:** Explorer on the pack root + read-only MD preview for note files (`ui/shelves.rs`). No in-app note CRUD toolbars. Edit from Terminal. Empty shelves stay hidden at the pack layer until they have notes.
+3. **Terminal workspace:** **Open…** / **Clear** via File menu. Active tab gets `cd`; new tabs inherit workspace. Open uses a **sheet** (not blocking `runModal`).
+4. **Explorer / preview:** Always available on Terminal with **Collapse/Expand** on the explorer (no Tree nav). Terminal Collapse control must stay on the Terminal **root**, not a hidden toolbar. Preview when a file is selected. Cap listing ~400; skip heavy dirs. Outline select → direct `msg_send!` (never `performSelector` for void).
+5. **macOS product grid:** Ghostty in `paiku-native` (`ghostty_pane.rs`). Keyboard → `ghostty_surface_key`. Tauri `terminal_workbench` / WKWebView hide path is **reference only** — do not extend that overlay war for the rewrite.
 
 ## Change the pack contract
 

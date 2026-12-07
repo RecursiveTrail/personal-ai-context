@@ -204,6 +204,57 @@ fn forget_link(config_file: &Path, skill_id: &str, link_path: &Path) -> Result<(
     paiku_config::save_to(config_file, &cfg)
 }
 
+/// Well-known agent skill directories (Claude / Cursor / Codex-style Agents).
+pub fn default_agent_skill_dirs(
+    home: &Path,
+    workspace: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut dirs = vec![
+        home.join(".claude/skills"),
+        home.join(".cursor/skills"),
+        home.join(".agents/skills"),
+    ];
+    if let Some(ws) = workspace {
+        if !ws.as_os_str().is_empty() {
+            dirs.push(ws.join(".cursor/skills"));
+        }
+    }
+    dirs
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AutoLinkReport {
+    pub linked: usize,
+    pub skipped: usize,
+    pub errors: Vec<String>,
+}
+
+/// Idempotently symlink every pack skill into each target agent dir.
+/// Skips non-symlink collisions; does not fail the whole pass on one error.
+pub fn auto_link_pack_skills(
+    pack: &Path,
+    skills: &SkillsStore,
+    target_dirs: &[PathBuf],
+    config_file: &Path,
+) -> AutoLinkReport {
+    let mut report = AutoLinkReport::default();
+    let Ok(list) = skills.list_skills() else {
+        report.errors.push("list_skills failed".into());
+        return report;
+    };
+    for skill in list {
+        for dir in target_dirs {
+            let dir_s = dir.to_string_lossy();
+            match link_skill_with_config(pack, skills, &skill.id, &dir_s, config_file) {
+                Ok(_) => report.linked += 1,
+                Err(err) if err.contains("refusing to overwrite") => report.skipped += 1,
+                Err(err) => report.errors.push(format!("{}: {err}", dir.display())),
+            }
+        }
+    }
+    report
+}
+
 fn create_symlink(source: &Path, link_path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
@@ -282,5 +333,49 @@ mod tests {
             link_skill_with_config(&pack, &store, &id, agent.to_str().unwrap(), &config)
                 .unwrap_err();
         assert!(err.contains("refusing"));
+    }
+
+    #[test]
+    fn auto_link_is_idempotent_and_skips_regular_collisions() {
+        let dir = tempdir().unwrap();
+        let config = dir.path().join("paiku.json");
+        let pack = dir.path().join("pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        let (id, rel) = write_skill(&pack);
+        let store = SkillsStore::new(pack.clone());
+
+        let claude = dir.path().join("home/.claude/skills");
+        let cursor = dir.path().join("home/.cursor/skills");
+        let collide = dir.path().join("home/.agents/skills");
+        std::fs::create_dir_all(&collide).unwrap();
+        let name = Path::new(&rel).file_name().unwrap();
+        std::fs::write(collide.join(name), "nope").unwrap();
+
+        let dirs = vec![claude.clone(), cursor.clone(), collide];
+        // list_skills seeds the writing guideline → 2 skills; collide only blocks the demo filename.
+        let r1 = auto_link_pack_skills(&pack, &store, &dirs, &config);
+        assert_eq!(r1.linked, 5);
+        assert_eq!(r1.skipped, 1);
+
+        let r2 = auto_link_pack_skills(&pack, &store, &dirs, &config);
+        assert_eq!(r2.linked, 5);
+        assert!(PathBuf::from(&claude)
+            .join(name)
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        let _ = id;
+    }
+
+    #[test]
+    fn default_agent_dirs_include_workspace_cursor() {
+        let home = PathBuf::from("/tmp/fake-home");
+        let ws = PathBuf::from("/tmp/proj");
+        let dirs = default_agent_skill_dirs(&home, Some(&ws));
+        assert!(dirs.iter().any(|d| d.ends_with(".claude/skills")));
+        assert!(dirs.iter().any(|d| d.ends_with(".cursor/skills")));
+        assert!(dirs.iter().any(|d| d == &ws.join(".cursor/skills")));
+        assert!(dirs.iter().any(|d| d.ends_with(".agents/skills")));
     }
 }

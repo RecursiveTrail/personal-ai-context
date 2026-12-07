@@ -4,6 +4,21 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-07
+
+### Changed
+
+- **Skills** and **Shelves** are explorer-first: pack folder tree + read-only Markdown preview; edit from Terminal. Removed in-app New/Save/Delete, Link/Unlink, and editable title chrome.
+- Header chrome: **workspace folder name first**, then `Terminal | Shelves | Skills | MCP`. **Tree** nav tab removed; explorers use Collapse/Expand (chevron) on Terminal, Skills, and Shelves.
+- Pack skills **auto-symlink** into default agent skill dirs (`~/.claude/skills`, `~/.cursor/skills`, `~/.agents/skills`, plus workspace `.cursor/skills` when set); idempotent, skips non-symlink collisions.
+
+### Fixed
+
+- Skills/Shelves `.md` selection preview: outline void actions now use direct `msg_send!` (ARM64-safe) instead of `performSelector:withObject:`.
+- Terminal Collapse control was parented under a hidden toolbar — moved onto the Terminal root so Collapse/Expand is usable.
+
+Pack format: **unchanged**.
+
 ## [0.4.3] - 2026-12-07
 
 ### Added

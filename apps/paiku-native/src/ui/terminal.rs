@@ -11,8 +11,8 @@ use crate::ui::splitter::{PaneSplitter, SPLIT_PREVIEW, SPLIT_TREE};
 use crate::ui::theme::ThemePreset;
 use crate::ui::tokens;
 use crate::ui::widgets::{
-    apply_editor_colors, apply_label_ink, configure_scroll_no_hscroll, configure_wrapping_text_view,
-    paint_cream, paint_rgb, paint_term, rounded_button,
+    apply_editor_colors, apply_explorer_collapse_icon, apply_label_ink, configure_scroll_no_hscroll,
+    configure_wrapping_text_view, icon_button, paint_cream, paint_rgb, paint_term, rounded_button,
 };
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -66,6 +66,8 @@ pub struct TerminalController {
     tree_frac: f64,
     /// Of remaining width after tree, fraction for preview when visible (default 0.5).
     preview_frac_of_rest: f64,
+    /// Narrow rail vs normal explorer width (replaces Tree nav toggle).
+    explorer_collapsed: bool,
     selected_rel: Option<String>,
     mtm: MainThreadMarker,
     tab_target: Option<*const AnyObject>,
@@ -159,7 +161,12 @@ impl TerminalController {
         };
 
         let btn_prefs = rounded_button(mtm, "Prefs", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(64.0, 28.0)));
-        let btn_tree = rounded_button(mtm, "Tree", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(56.0, 28.0)));
+        let btn_tree = icon_button(
+            mtm,
+            "chevron.left",
+            "Collapse explorer",
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 24.0)),
+        );
         let btn_open = rounded_button(mtm, "Open…", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(72.0, 28.0)));
         let btn_clear = rounded_button(mtm, "Clear", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(64.0, 28.0)));
         let btn_add_tab = rounded_button(mtm, "+", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 26.0)));
@@ -179,6 +186,8 @@ impl TerminalController {
             root.addSubview(&toolbar);
             root.addSubview(&tab_bar);
             root.addSubview(&workspace_label);
+            // Collapse/Expand must live on root (not the hidden toolbar) so it stays visible.
+            root.addSubview(&btn_tree);
             root.addSubview(file_tree.view());
             root.addSubview(&btn_open_file);
             root.addSubview(&btn_copy_path);
@@ -193,7 +202,6 @@ impl TerminalController {
             root.addSubview(&status);
 
             toolbar.addSubview(&btn_prefs);
-            toolbar.addSubview(&btn_tree);
             toolbar.addSubview(&btn_open);
             toolbar.addSubview(&btn_clear);
 
@@ -235,6 +243,7 @@ impl TerminalController {
             ghostty: Arc::new(GhosttyPanes::new()),
             tree_frac: 0.25,
             preview_frac_of_rest: 0.5,
+            explorer_collapsed: false,
             selected_rel: None,
             mtm,
             tab_target: None,
@@ -289,7 +298,7 @@ impl TerminalController {
     pub fn wire_actions(&mut self, target: &AnyObject) {
         self.tab_target = Some(target as *const AnyObject);
         // Prefs / Open… / Clear removed from chrome — menus still expose Preferences + Open folder.
-        wire_button(&self.btn_tree, target, sel!(termTree:));
+        wire_button(&self.btn_tree, target, sel!(termCollapse:));
         wire_button(&self.btn_add_ref, target, sel!(termAddRef:));
         wire_button(&self.btn_add_tab, target, sel!(termAddTab:));
         wire_button(&self.btn_close_tab, target, sel!(termCloseTab:));
@@ -358,7 +367,9 @@ impl TerminalController {
         const MIN_PREVIEW: f64 = 160.0;
         const MIN_TERM: f64 = 200.0;
         const SPLIT_W: f64 = 6.0;
-        let tree_open = *self.state.tree_open.lock();
+        // Explorer always participates; Collapse only narrows width.
+        let tree_open = true;
+        *self.state.tree_open.lock() = true;
         if !tree_open {
             return;
         }
@@ -388,34 +399,34 @@ impl TerminalController {
         let status_h = 0.0;
         let body_y = 0.0;
         let body_h = (h - tab_h).max(40.0);
-        let tree_open = *self.state.tree_open.lock();
+        *self.state.tree_open.lock() = true;
         let has_preview = self.selected_rel.is_some();
         const MIN_TREE: f64 = 140.0;
+        const COLLAPSED_TREE: f64 = 44.0;
         const MIN_PREVIEW: f64 = 160.0;
         const MIN_TERM: f64 = 200.0;
         const SPLIT_W: f64 = 6.0;
-        let (tw, pw, panes_x, panes_w) = if tree_open {
-            let tw = (w * self.tree_frac).clamp(MIN_TREE, (w - MIN_TERM - SPLIT_W).max(MIN_TREE));
-            if has_preview {
-                let rest = (w - tw - SPLIT_W * 2.0).max(MIN_TERM + MIN_PREVIEW);
-                let pw = (rest * self.preview_frac_of_rest)
-                    .clamp(MIN_PREVIEW, (rest - MIN_TERM).max(MIN_PREVIEW));
-                let panes_x = tw + SPLIT_W + pw + SPLIT_W;
-                let panes_w = (w - panes_x).max(MIN_TERM);
-                (tw, pw, panes_x, panes_w)
-            } else {
-                let panes_x = tw + SPLIT_W;
-                let panes_w = (w - panes_x).max(MIN_TERM);
-                (tw, 0.0, panes_x, panes_w)
-            }
+        let tw = if self.explorer_collapsed {
+            COLLAPSED_TREE
         } else {
-            (0.0, 0.0, 0.0, w.max(MIN_TERM))
+            (w * self.tree_frac).clamp(MIN_TREE, (w - MIN_TERM - SPLIT_W).max(MIN_TREE))
+        };
+        let (pw, panes_x, panes_w) = if has_preview {
+            let rest = (w - tw - SPLIT_W * 2.0).max(MIN_TERM + MIN_PREVIEW);
+            let pw = (rest * self.preview_frac_of_rest)
+                .clamp(MIN_PREVIEW, (rest - MIN_TERM).max(MIN_PREVIEW));
+            let panes_x = tw + SPLIT_W + pw + SPLIT_W;
+            let panes_w = (w - panes_x).max(MIN_TERM);
+            (pw, panes_x, panes_w)
+        } else {
+            let panes_x = tw + SPLIT_W;
+            let panes_w = (w - panes_x).max(MIN_TERM);
+            (0.0, panes_x, panes_w)
         };
 
         unsafe {
             self.toolbar.setHidden(true);
             self.btn_prefs.setHidden(true);
-            self.btn_tree.setHidden(true);
             self.btn_open.setHidden(true);
             self.btn_clear.setHidden(true);
             // No permanent tree/footer button strip.
@@ -434,22 +445,35 @@ impl TerminalController {
                 NSSize::new(w, tab_h),
             ));
 
-            // Folder name sits above the outline when the tree is open.
-            let tree_header_h = if tree_open { tokens::TAB_H } else { 0.0 };
+            // Folder name + Collapse/Expand above the outline.
+            let tree_header_h = tokens::TAB_H;
             let tree_list_h = (body_h - tree_header_h).max(0.0);
             self.workspace_label.setFrame(NSRect::new(
                 NSPoint::new(tokens::SPACE_2, body_y + tree_list_h),
-                NSSize::new((tw - tokens::SPACE_2).max(0.0), tree_header_h),
+                NSSize::new((tw - 80.0).max(0.0), tree_header_h),
             ));
-            self.workspace_label.setHidden(!tree_open);
+            self.workspace_label.setHidden(self.explorer_collapsed);
+            apply_explorer_collapse_icon(&self.btn_tree, self.explorer_collapsed);
+            self.btn_tree.setFrame(NSRect::new(
+                NSPoint::new(
+                    if self.explorer_collapsed {
+                        8.0
+                    } else {
+                        (tw - 32.0).max(4.0)
+                    },
+                    body_y + tree_list_h + 2.0,
+                ),
+                NSSize::new(28.0, 24.0),
+            ));
+            self.btn_tree.setHidden(false);
             self.file_tree.scroll.setFrame(NSRect::new(
                 NSPoint::new(0.0, body_y),
                 NSSize::new(tw, tree_list_h),
             ));
-            self.file_tree.scroll.setHidden(!tree_open);
+            self.file_tree.scroll.setHidden(false);
 
-            let preview_visible = tree_open && has_preview;
-            let preview_x = if tree_open { tw + SPLIT_W } else { 0.0 };
+            let preview_visible = has_preview;
+            let preview_x = tw + SPLIT_W;
             self.preview_scroll.setFrame(NSRect::new(
                 NSPoint::new(preview_x, body_y),
                 NSSize::new(pw, body_h),
@@ -478,7 +502,7 @@ impl TerminalController {
                 NSPoint::new(tw, body_y),
                 NSSize::new(SPLIT_W, body_h),
             ));
-            self.split_tree.ns().setHidden(!tree_open);
+            self.split_tree.ns().setHidden(self.explorer_collapsed);
             self.split_preview.ns().setFrame(NSRect::new(
                 NSPoint::new(preview_x + pw, body_y),
                 NSSize::new(SPLIT_W, body_h),
@@ -780,11 +804,12 @@ impl TerminalController {
     }
 
     pub fn toggle_tree(&mut self) {
-        let mut open = self.state.tree_open.lock();
-        *open = !*open;
-        let now_open = *open;
-        drop(open);
-        if now_open {
+        self.toggle_explorer_collapse();
+    }
+
+    pub fn toggle_explorer_collapse(&mut self) {
+        self.explorer_collapsed = !self.explorer_collapsed;
+        if !self.explorer_collapsed {
             self.reload_tree();
         }
         self.relayout();

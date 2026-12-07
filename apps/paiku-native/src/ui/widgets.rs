@@ -1,9 +1,9 @@
 use objc2::encode::{Encoding, RefEncode};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{msg_send, MainThreadMarker, MainThreadOnly};
+use objc2::{class, msg_send, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSBezelStyle, NSButton, NSColor, NSFont, NSScrollView, NSTextField, NSTextView, NSView,
+    NSBezelStyle, NSButton, NSColor, NSFont, NSImage, NSScrollView, NSTextField, NSTextView, NSView,
 };
 use objc2_foundation::{NSRect, NSSize, NSString};
 
@@ -73,6 +73,42 @@ pub fn chrome_button(mtm: MainThreadMarker, title: &str, frame: NSRect) -> Retai
 
 pub fn rounded_button(mtm: MainThreadMarker, title: &str, frame: NSRect) -> Retained<NSButton> {
     chrome_button(mtm, title, frame)
+}
+
+/// Icon-only chrome button (SF Symbol). Falls back to a short title if the symbol is missing.
+pub fn icon_button(
+    mtm: MainThreadMarker,
+    symbol: &str,
+    accessibility: &str,
+    frame: NSRect,
+) -> Retained<NSButton> {
+    let btn = chrome_button(mtm, "", frame);
+    apply_symbol_icon(&btn, symbol, accessibility);
+    btn
+}
+
+pub fn apply_symbol_icon(btn: &NSButton, symbol: &str, accessibility: &str) {
+    unsafe {
+        let img: Option<Retained<NSImage>> = msg_send![
+            class!(NSImage),
+            imageWithSystemSymbolName: &*NSString::from_str(symbol),
+            accessibilityDescription: &*NSString::from_str(accessibility)
+        ];
+        btn.setTitle(&NSString::from_str(""));
+        btn.setImage(img.as_deref());
+        // NSImageOnly = 2
+        let _: () = msg_send![btn, setImagePosition: 2u64];
+        let _: () = msg_send![btn, setToolTip: &*NSString::from_str(accessibility)];
+    }
+}
+
+/// Explorer Collapse (◀) vs Expand (▶) icons.
+pub fn apply_explorer_collapse_icon(btn: &NSButton, collapsed: bool) {
+    if collapsed {
+        apply_symbol_icon(btn, "chevron.right", "Expand explorer");
+    } else {
+        apply_symbol_icon(btn, "chevron.left", "Collapse explorer");
+    }
 }
 
 /// Primary action control — clearer bezel for Copy / Save / Create.

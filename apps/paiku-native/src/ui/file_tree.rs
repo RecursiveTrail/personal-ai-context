@@ -65,6 +65,8 @@ struct TreeSourceIvars {
     children: RefCell<HashMap<String, Vec<Retained<TreeItem>>>>,
     node_count: Cell<usize>,
     target: Cell<Option<*const AnyObject>>,
+    /// ObjC selector invoked on selection (default `termOutlineSelect:`).
+    select_action: Cell<Option<objc2::runtime::Sel>>,
     pending: RefCell<Option<(String, bool)>>,
     quiet: Cell<bool>,
 }
@@ -178,8 +180,24 @@ define_class!(
             }
             *self.ivars().pending.borrow_mut() = Some((path, is_dir));
             if let Some(target) = self.ivars().target.get() {
+                // Direct msg_send only — never `performSelector:withObject:` for void
+                // actions (ARM64 UB; selection appears to no-op → empty preview hint).
+                let action = self
+                    .ivars()
+                    .select_action
+                    .get()
+                    .unwrap_or(sel!(termOutlineSelect:));
                 unsafe {
-                    let _: () = msg_send![target, termOutlineSelect: None::<&AnyObject>];
+                    if action == sel!(skillsOutlineSelect:) {
+                        let _: () =
+                            msg_send![target, skillsOutlineSelect: None::<&AnyObject>];
+                    } else if action == sel!(shelvesOutlineSelect:) {
+                        let _: () =
+                            msg_send![target, shelvesOutlineSelect: None::<&AnyObject>];
+                    } else {
+                        let _: () =
+                            msg_send![target, termOutlineSelect: None::<&AnyObject>];
+                    }
                 }
             }
         }
@@ -194,6 +212,7 @@ impl TreeSource {
             children: RefCell::new(HashMap::new()),
             node_count: Cell::new(0),
             target: Cell::new(None),
+            select_action: Cell::new(None),
             pending: RefCell::new(None),
             quiet: Cell::new(false),
         });
@@ -349,7 +368,12 @@ impl FileTreePanel {
     }
 
     pub fn wire_target(&self, target: &AnyObject) {
+        self.wire_target_action(target, sel!(termOutlineSelect:));
+    }
+
+    pub fn wire_target_action(&self, target: &AnyObject, action: objc2::runtime::Sel) {
         self.source.set_target(target as *const AnyObject);
+        self.source.ivars().select_action.set(Some(action));
     }
 
     pub fn reload(&self, root: Option<&Path>) {

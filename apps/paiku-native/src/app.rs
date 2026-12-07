@@ -8,6 +8,7 @@ use crate::ui::shelves::ShelvesController;
 use crate::ui::skills::SkillsController;
 use crate::ui::terminal::TerminalController;
 use crate::ui::theme::{get_preset, is_dark_preset};
+use crate::ui::tokens;
 use crate::ui::widgets::{paint_cream, paint_rgb, rounded_button, tint_chrome_button};
 use paiku_host::terminal_prefs;
 use crate::updater;
@@ -23,8 +24,7 @@ use objc2_app_kit::{
     NSModalResponseOK, NSOpenPanel, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{
-    NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
-    NSString, NSURL,
+    NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
 };
 use paiku_host::{resolve_startup_pack, Host, DEFAULT_HTTP_ADDR};
 use std::cell::{Cell, RefCell};
@@ -326,9 +326,50 @@ Opened release page.",
         }
         #[unsafe(method(termTree:))]
         fn term_tree(&self, _sender: Option<&AnyObject>) {
+            // Legacy selector kept for menus; collapses/expands explorer width.
             if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
                 if let Some(term) = slot.as_mut() {
-                    term.toggle_tree();
+                    term.toggle_explorer_collapse();
+                }
+            }
+        }
+        #[unsafe(method(termCollapse:))]
+        fn term_collapse(&self, _sender: Option<&AnyObject>) {
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(term) = slot.as_mut() {
+                    term.toggle_explorer_collapse();
+                }
+            }
+        }
+        #[unsafe(method(shelvesCollapse:))]
+        fn shelves_collapse(&self, _sender: Option<&AnyObject>) {
+            if let Ok(mut slot) = self.ivars().shelves.try_borrow_mut() {
+                if let Some(s) = slot.as_mut() {
+                    s.toggle_collapse();
+                }
+            }
+        }
+        #[unsafe(method(skillsCollapse:))]
+        fn skills_collapse(&self, _sender: Option<&AnyObject>) {
+            if let Ok(mut slot) = self.ivars().skills.try_borrow_mut() {
+                if let Some(s) = slot.as_mut() {
+                    s.toggle_collapse();
+                }
+            }
+        }
+        #[unsafe(method(shelvesOutlineSelect:))]
+        fn shelves_outline_select(&self, _sender: Option<&AnyObject>) {
+            if let Ok(mut slot) = self.ivars().shelves.try_borrow_mut() {
+                if let Some(s) = slot.as_mut() {
+                    s.handle_outline_selection();
+                }
+            }
+        }
+        #[unsafe(method(skillsOutlineSelect:))]
+        fn skills_outline_select(&self, _sender: Option<&AnyObject>) {
+            if let Ok(mut slot) = self.ivars().skills.try_borrow_mut() {
+                if let Some(s) = slot.as_mut() {
+                    s.handle_outline_selection();
                 }
             }
         }
@@ -338,30 +379,6 @@ Opened release page.",
                 if let Some(term) = slot.as_mut() {
                     term.add_tab();
                 }
-            }
-        }
-        #[unsafe(method(shelvesCreate:))]
-        fn shelves_create(&self, _sender: Option<&AnyObject>) {
-            if let Some(s) = self.ivars().shelves.borrow_mut().as_mut() {
-                s.create_note("personal");
-            }
-        }
-        #[unsafe(method(shelvesSave:))]
-        fn shelves_save(&self, _sender: Option<&AnyObject>) {
-            if let Some(s) = self.ivars().shelves.borrow_mut().as_mut() {
-                s.save_current();
-            }
-        }
-        #[unsafe(method(skillsCreate:))]
-        fn skills_create(&self, _sender: Option<&AnyObject>) {
-            if let Some(s) = self.ivars().skills.borrow_mut().as_mut() {
-                s.create_skill();
-            }
-        }
-        #[unsafe(method(skillsSave:))]
-        fn skills_save(&self, _sender: Option<&AnyObject>) {
-            if let Some(s) = self.ivars().skills.borrow_mut().as_mut() {
-                s.save_current();
             }
         }
         #[unsafe(method(connectCopyPrompt:))]
@@ -374,66 +391,6 @@ Opened release page.",
         fn connect_copy_json(&self, _sender: Option<&AnyObject>) {
             if let Some(c) = self.ivars().connect.borrow().as_ref() {
                 c.copy_json();
-            }
-        }
-        #[unsafe(method(shelvesNewShelf:))]
-        fn shelves_new_shelf(&self, _sender: Option<&AnyObject>) {
-            if let Some(s) = self.ivars().shelves.borrow_mut().as_mut() {
-                s.create_in_new_shelf();
-            }
-        }
-        #[unsafe(method(shelvesOpenSelected:))]
-        fn shelves_open_selected(&self, _sender: Option<&AnyObject>) {
-            if let Some(s) = self.ivars().shelves.borrow_mut().as_mut() {
-                s.open_selected_line();
-            }
-        }
-        #[unsafe(method(shelvesOpenShelf:))]
-        fn shelves_open_shelf(&self, _sender: Option<&AnyObject>) {
-            if let Some(s) = self.ivars().shelves.borrow_mut().as_mut() {
-                s.open_selected_shelf();
-            }
-        }
-        #[unsafe(method(shelvesDelete:))]
-        fn shelves_delete(&self, _sender: Option<&AnyObject>) {
-            if let Some(s) = self.ivars().shelves.borrow_mut().as_mut() {
-                s.delete_current();
-            }
-        }
-        #[unsafe(method(skillsDelete:))]
-        fn skills_delete(&self, _sender: Option<&AnyObject>) {
-            if let Some(s) = self.ivars().skills.borrow_mut().as_mut() {
-                s.delete_current();
-            }
-        }
-        #[unsafe(method(skillsPick:))]
-        fn skills_pick(&self, sender: Option<&AnyObject>) {
-            let idx = sender
-                .map(|s| unsafe { objc2::msg_send![s, tag] })
-                .unwrap_or(0isize) as usize;
-            if let Some(s) = self.ivars().skills.borrow_mut().as_mut() {
-                s.pick_index(idx);
-            }
-        }
-        #[unsafe(method(skillsLink:))]
-        fn skills_link(&self, _sender: Option<&AnyObject>) {
-            self.pick_directory(|this, path| {
-                if let Some(s) = this.ivars().skills.borrow_mut().as_mut() {
-                    match s.link_to(&path.display().to_string()) {
-                        Ok(link) => show_alert("Link to…", &format!("Linked:\n{link}")),
-                        Err(err) => show_alert("Link to…", &err),
-                    }
-                }
-            });
-        }
-        #[unsafe(method(skillsUnlink:))]
-        fn skills_unlink(&self, _sender: Option<&AnyObject>) {
-            if let Some(s) = self.ivars().skills.borrow_mut().as_mut() {
-                match s.unlink_last() {
-                    Ok(true) => show_alert("Unlink", "Removed skill link."),
-                    Ok(false) => show_alert("Unlink", "Nothing to unlink."),
-                    Err(err) => show_alert("Unlink", &err),
-                }
             }
         }
         #[unsafe(method(termAddRef:))]
@@ -503,9 +460,34 @@ Opened release page.",
         }
         #[unsafe(method(termOutlineSelect:))]
         fn term_outline_select(&self, _sender: Option<&AnyObject>) {
-            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
-                if let Some(t) = slot.as_mut() {
-                    t.handle_outline_selection();
+            let route = self
+                .ivars()
+                .state
+                .borrow()
+                .as_ref()
+                .map(|s| *s.route.lock())
+                .unwrap_or(Route::Terminal);
+            match route {
+                Route::Shelves => {
+                    if let Ok(mut slot) = self.ivars().shelves.try_borrow_mut() {
+                        if let Some(s) = slot.as_mut() {
+                            s.handle_outline_selection();
+                        }
+                    }
+                }
+                Route::Skills => {
+                    if let Ok(mut slot) = self.ivars().skills.try_borrow_mut() {
+                        if let Some(s) = slot.as_mut() {
+                            s.handle_outline_selection();
+                        }
+                    }
+                }
+                _ => {
+                    if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                        if let Some(t) = slot.as_mut() {
+                            t.handle_outline_selection();
+                        }
+                    }
                 }
             }
         }
@@ -534,24 +516,6 @@ Opened release page.",
                         panel.hide();
                     }
                     Err(err) => show_alert("Preferences", &err),
-                }
-            }
-        }
-        #[unsafe(method(shelvesSuggested:))]
-        fn shelves_suggested(&self, sender: Option<&AnyObject>) {
-            let idx = sender
-                .map(|s| unsafe { objc2::msg_send![s, tag] })
-                .unwrap_or(0isize) as usize;
-            if let Some(s) = self.ivars().shelves.borrow_mut().as_mut() {
-                s.create_suggested(idx);
-            }
-        }
-        #[unsafe(method(shelvesNoteSelectionChanged:))]
-        fn shelves_note_selection_changed(&self, _notification: Option<&NSNotification>) {
-            // May re-enter while shelvesCreate/reload still holds the RefCell.
-            if let Ok(mut slot) = self.ivars().shelves.try_borrow_mut() {
-                if let Some(s) = slot.as_mut() {
-                    s.note_selection_changed();
                 }
             }
         }
@@ -727,9 +691,8 @@ impl AppDelegate {
             if let Some(s) = self.ivars().shelves.borrow().as_ref() {
                 s.wire_actions(target);
             }
-            if let Some(s) = self.ivars().skills.borrow_mut().as_mut() {
+            if let Some(s) = self.ivars().skills.borrow().as_ref() {
                 s.wire_actions(target);
-                s.set_list_target(target);
             }
             if let Some(c) = self.ivars().connect.borrow().as_ref() {
                 c.wire_actions(target);
@@ -737,19 +700,14 @@ impl AppDelegate {
             if let Some(p) = self.ivars().prefs.borrow().as_ref() {
                 p.wire_actions(target);
             }
-            // Shelves note list: selection notification still helps Open note / click preview.
-            let center = NSNotificationCenter::defaultCenter();
-            if let Some(s) = self.ivars().shelves.borrow().as_ref() {
-                center.addObserver_selector_name_object(
-                    target,
-                    sel!(shelvesNoteSelectionChanged:),
-                    Some(&NSString::from_str(
-                        "NSTextViewDidChangeSelectionNotification",
-                    )),
-                    Some(s.note_list_view()),
-                );
-            }
         }
+
+        // Auto-link pack skills into Claude/Cursor/Agents dirs off the UI hot path.
+        let host = state.host.clone();
+        let ws = state.workspace_cwd.lock().clone();
+        std::thread::spawn(move || {
+            let _ = host.auto_link_skills_to_agents(ws.as_deref());
+        });
 
         let theme_prefs = terminal_prefs::load_prefs();
         self.apply_theme_prefs(&theme_prefs);
@@ -883,22 +841,38 @@ impl AppDelegate {
             state.save_session();
         }
         self.layout_chrome();
-        let term = self.ivars().terminal.borrow();
-        let shelves = self.ivars().shelves.borrow();
-        let skills = self.ivars().skills.borrow();
-        let connect = self.ivars().connect.borrow();
-        unsafe {
-            if let Some(t) = term.as_ref() {
-                t.view().setHidden(route != Route::Terminal);
+        {
+            let term = self.ivars().terminal.borrow();
+            let shelves = self.ivars().shelves.borrow();
+            let skills = self.ivars().skills.borrow();
+            let connect = self.ivars().connect.borrow();
+            unsafe {
+                if let Some(t) = term.as_ref() {
+                    t.view().setHidden(route != Route::Terminal);
+                }
+                if let Some(s) = shelves.as_ref() {
+                    s.view().setHidden(route != Route::Shelves);
+                }
+                if let Some(s) = skills.as_ref() {
+                    s.view().setHidden(route != Route::Skills);
+                }
+                if let Some(c) = connect.as_ref() {
+                    c.view().setHidden(route != Route::Connect);
+                }
             }
-            if let Some(s) = shelves.as_ref() {
-                s.view().setHidden(route != Route::Shelves);
+        }
+        if route == Route::Shelves {
+            if let Ok(mut slot) = self.ivars().shelves.try_borrow_mut() {
+                if let Some(s) = slot.as_mut() {
+                    s.on_shown();
+                }
             }
-            if let Some(s) = skills.as_ref() {
-                s.view().setHidden(route != Route::Skills);
-            }
-            if let Some(c) = connect.as_ref() {
-                c.view().setHidden(route != Route::Connect);
+        }
+        if route == Route::Skills {
+            if let Ok(mut slot) = self.ivars().skills.try_borrow_mut() {
+                if let Some(s) = slot.as_mut() {
+                    s.on_shown();
+                }
             }
         }
         if let Some(nav) = self.ivars().nav.borrow().as_ref() {
@@ -984,18 +958,44 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate) -> Retained<NSView> 
         paint_cream(&v);
         v
     };
-    // Routes + Tree only. Prefs / Open… / Clear live in menus (user-approved chrome trim).
+    // Folder name first, then route tabs. Prefs / Open… / Clear live in menus.
+    // Tree nav removed — explorer Collapse/Expand lives on the file tree.
     let prefs = terminal_prefs::load_prefs();
     let wb = get_preset(&prefs.workbench_theme_id);
     paint_rgb(&nav, wb.workbench.surface);
-    let items: [(&str, objc2::runtime::Sel); 5] = [
+    let ws = delegate
+        .ivars()
+        .state
+        .borrow()
+        .as_ref()
+        .and_then(|s| {
+            s.workspace_cwd
+                .lock()
+                .as_ref()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        })
+        .unwrap_or_else(|| "No folder".into());
+    let folder = crate::ui::widgets::label(
+        mtm,
+        &ws,
+        NSRect::new(NSPoint::new(12.0, 6.0), NSSize::new(160.0, 22.0)),
+    );
+    unsafe {
+        folder.setFont(Some(&objc2_app_kit::NSFont::boldSystemFontOfSize(
+            tokens::FONT_UI,
+        )));
+    }
+    crate::ui::widgets::apply_label_ink(&folder, wb.workbench.ink);
+    unsafe {
+        nav.addSubview(&folder);
+    }
+    let items: [(&str, objc2::runtime::Sel); 4] = [
         ("Terminal", sel!(navTerminal:)),
         ("Shelves", sel!(navShelves:)),
         ("Skills", sel!(navSkills:)),
         ("MCP", sel!(navConnect:)),
-        ("Tree", sel!(termTree:)),
     ];
-    let mut x = 12.0;
+    let mut x = 180.0;
     for (label, action) in items {
         let w = if label.chars().count() <= 4 { 52.0 } else { 72.0 };
         let btn = rounded_button(
@@ -1010,27 +1010,6 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate) -> Retained<NSView> 
             nav.addSubview(&btn);
         }
         x += w + 6.0;
-    }
-    let ws = delegate
-        .ivars()
-        .state
-        .borrow()
-        .as_ref()
-        .and_then(|s| {
-            s.workspace_cwd
-                .lock()
-                .as_ref()
-                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        })
-        .unwrap_or_else(|| "Home".into());
-    let label = crate::ui::widgets::label(
-        mtm,
-        &ws,
-        NSRect::new(NSPoint::new(x + 8.0, 6.0), NSSize::new(280.0, 22.0)),
-    );
-    crate::ui::widgets::apply_label_ink(&label, wb.workbench.ink);
-    unsafe {
-        nav.addSubview(&label);
     }
     nav
 }

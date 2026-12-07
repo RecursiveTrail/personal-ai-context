@@ -32,11 +32,13 @@ Do not add unless the user explicitly expands scope:
 
 See architecture non-goals and the design spec decision log for the full list.
 
-## Native UX polish (P0)
+## Native UX (current product chrome)
 
-Requirements + PM delivery lock: [`docs/superpowers/specs/2026-12-07-paiku-native-ux-polish-quit-themes-requirements.md`](../superpowers/specs/2026-12-07-paiku-native-ux-polish-quit-themes-requirements.md).
+Prior polish delivery lock: [`docs/superpowers/specs/2026-12-07-paiku-native-ux-polish-quit-themes-requirements.md`](../superpowers/specs/2026-12-07-paiku-native-ux-polish-quit-themes-requirements.md).
 
-Native UX: Quit ⌘Q; **Shelves** empty-state education (what/how + Create note / New shelf / suggested chips) when no note is selected; **Skills** clickable rows → title+body preview (no Open required); MCP copy feedback; preview padding; **Prefs themes apply** to nav/pages/preview/tree + Ghostty via `~/.paiku/ghostty-theme.conf`; header is `Terminal | Shelves | Skills | MCP | Tree` (Prefs/Open/Clear are menus); **draggable** tree/preview/terminal splitters (default explorer 25%, rest split when preview open).
+Explorer-first Shelves/Skills + header chrome (ship next as **0.4.4** after PM PASS): [`docs/superpowers/specs/2026-12-07-paiku-native-explorer-skills-shelves-chrome-requirements.md`](../superpowers/specs/2026-12-07-paiku-native-explorer-skills-shelves-chrome-requirements.md).
+
+Native UX: Quit ⌘Q; header shows **folder name then** `Terminal | Shelves | Skills | MCP` (no Tree tab — explorer Collapse/Expand on the explorer / Terminal root); Shelves/Skills are **pack explorers + read-only MD preview** (edit via Terminal; no in-app CRUD/Link chrome); pack skills **auto-symlink** to Claude/Cursor/Agents skill dirs; MCP copy feedback; preview padding; **Prefs themes apply** to nav/pages/preview/tree + Ghostty via `~/.paiku/ghostty-theme.conf`; Prefs/Open/Clear are menus; **draggable** splitters (default explorer ~25%). Outline void actions: direct `msg_send!` only (see [`paiku-terminal.md`](paiku-terminal.md)).
 
 ## Dig deeper
 
@@ -45,3 +47,4 @@ Native UX: Quit ⌘Q; **Shelves** empty-state education (what/how + Create note 
 - [`docs/superpowers/specs/2026-12-07-paiku-native-app-rewrite-design.md`](../superpowers/specs/2026-12-07-paiku-native-app-rewrite-design.md) — native rewrite
 - [`docs/superpowers/specs/2026-09-04-personal-context-os-design.md`](../superpowers/specs/2026-09-04-personal-context-os-design.md) — product decisions
 - [`docs/superpowers/specs/2026-12-07-paiku-native-ux-polish-quit-themes-requirements.md`](../superpowers/specs/2026-12-07-paiku-native-ux-polish-quit-themes-requirements.md) — UX polish requirements
+- [`docs/superpowers/specs/2026-12-07-paiku-native-explorer-skills-shelves-chrome-requirements.md`](../superpowers/specs/2026-12-07-paiku-native-explorer-skills-shelves-chrome-requirements.md) — explorer-first Skills/Shelves + chrome
