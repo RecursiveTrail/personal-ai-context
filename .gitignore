@@ -14,3 +14,4 @@ coverage/
 apps/capture/src/generated/
 # Built GhosttyKit (ReleaseFast ~135MB) — see apps/desktop/src-tauri/vendor/README-ghostty.md
 apps/desktop/src-tauri/vendor/GhosttyKit.xcframework/
+.paiku-native-target/
