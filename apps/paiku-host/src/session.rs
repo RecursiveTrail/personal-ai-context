@@ -95,6 +95,19 @@ pub fn load_previous_session() -> Option<AppSession> {
         .and_then(|p| load_session_from(&p))
 }
 
+/// True when `~/.paiku/previous-session.json` has a useful restore snapshot
+/// (tabs and/or workspace cwd). Used to enable File → Restore Previous Session.
+pub fn has_restorable_previous_session() -> bool {
+    load_previous_session()
+        .map(|s| !s.tabs.is_empty() || s.workspace_cwd.is_some())
+        .unwrap_or(false)
+}
+
+/// Whether `session` is worth offering as a restore target.
+pub fn session_is_restorable(session: &AppSession) -> bool {
+    !session.tabs.is_empty() || session.workspace_cwd.is_some()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HookSessionEntry {
@@ -200,5 +213,24 @@ mod tests {
             Some("cursor-agent --resume y")
         );
         assert!(resume_command("vim", "z").is_none());
+    }
+
+    #[test]
+    fn restorable_requires_tabs_or_cwd() {
+        assert!(!session_is_restorable(&AppSession::default()));
+        assert!(session_is_restorable(&AppSession {
+            workspace_cwd: Some("/tmp".into()),
+            ..Default::default()
+        }));
+        assert!(session_is_restorable(&AppSession {
+            tabs: vec![SessionTab {
+                id: "t1".into(),
+                title: "Terminal 1".into(),
+                cwd: None,
+                agent_kind: None,
+                agent_session_id: None,
+            }],
+            ..Default::default()
+        }));
     }
 }

@@ -2,6 +2,7 @@
 
 use crate::ui::actions::wire_button;
 use crate::ui::file_tree::FileTreePanel;
+use crate::ui::splitter::{PaneSplitter, SPLIT_BROWSE};
 use crate::ui::theme::ThemePreset;
 use crate::ui::tokens;
 use crate::ui::widgets::{
@@ -13,10 +14,11 @@ use objc2::runtime::AnyObject;
 use objc2::{msg_send, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSButton, NSFont, NSScrollView, NSTextField, NSTextView, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use paiku_host::terminal_prefs::{self, clamp_browse_explorer_frac};
 use std::path::{Path, PathBuf};
 
 const COLLAPSED_W: f64 = 44.0;
-const EXPANDED_FRAC: f64 = 0.28;
+const SPLIT_W: f64 = 6.0;
 
 pub struct PackBrowseController {
     pub root: Retained<NSView>,
@@ -26,7 +28,10 @@ pub struct PackBrowseController {
     empty_hint: Retained<NSTextField>,
     btn_collapse: Retained<NSButton>,
     header: Retained<NSTextField>,
+    split: Retained<PaneSplitter>,
     collapsed: bool,
+    /// Explorer width fraction of the browse surface (persisted in terminal prefs).
+    explorer_frac: f64,
     root_path: PathBuf,
     empty_copy: String,
 }
@@ -81,12 +86,16 @@ impl PackBrowseController {
             "Collapse explorer",
             NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 24.0)),
         );
+        let split = PaneSplitter::new(mtm, SPLIT_BROWSE);
+        let explorer_frac =
+            clamp_browse_explorer_frac(terminal_prefs::load_prefs().browse_explorer_frac);
 
         unsafe {
             preview_scroll.setDocumentView(Some(&preview));
             root.addSubview(&header_l);
             root.addSubview(&btn_collapse);
             root.addSubview(file_tree.view());
+            root.addSubview(split.ns());
             root.addSubview(&preview_scroll);
             root.addSubview(&empty_hint);
         }
@@ -99,7 +108,9 @@ impl PackBrowseController {
             empty_hint,
             btn_collapse,
             header: header_l,
+            split,
             collapsed: false,
+            explorer_frac,
             root_path,
             empty_copy: empty_copy.to_string(),
         };
@@ -130,6 +141,7 @@ impl PackBrowseController {
         // Dedicated select selector per surface (Skills/Shelves/Terminal) — avoids
         // route-dispatch misses and never uses performSelector for void actions.
         self.file_tree.wire_target_action(target, select_sel);
+        self.split.set_target(target);
     }
 
     pub fn set_root_path(&mut self, path: PathBuf) {
@@ -153,12 +165,33 @@ impl PackBrowseController {
             editor.editor.background,
             editor.editor.foreground,
         );
+        self.split.paint(workbench.workbench.outline_or_line());
     }
 
     pub fn toggle_collapse(&mut self) {
         self.collapsed = !self.collapsed;
         apply_explorer_collapse_icon(&self.btn_collapse, self.collapsed);
         self.relayout();
+    }
+
+    pub fn drag_split(&mut self, delta: f64) {
+        if self.collapsed {
+            return;
+        }
+        let w = unsafe { self.root.bounds().size.width.max(1.0) };
+        const MIN_EXPLORER: f64 = 160.0;
+        const MIN_PREVIEW: f64 = 160.0;
+        let mut tw = (self.explorer_frac * w) + delta;
+        let max_tw = (w - MIN_PREVIEW - SPLIT_W).max(MIN_EXPLORER);
+        tw = tw.clamp(MIN_EXPLORER, max_tw);
+        self.explorer_frac = clamp_browse_explorer_frac(tw / w);
+        self.relayout();
+    }
+
+    pub fn persist_split_frac(&self) {
+        let mut prefs = terminal_prefs::load_prefs();
+        prefs.browse_explorer_frac = clamp_browse_explorer_frac(self.explorer_frac);
+        let _ = terminal_prefs::save_prefs(&prefs);
     }
 
     pub fn take_pending_selection(&self) -> Option<(String, bool)> {
@@ -225,9 +258,13 @@ impl PackBrowseController {
         let tw = if self.collapsed {
             COLLAPSED_W
         } else {
-            (w * EXPANDED_FRAC).clamp(160.0, 360.0)
+            (w * self.explorer_frac).clamp(160.0, (w - 160.0 - SPLIT_W).max(160.0))
         };
-        let preview_x = tw + pad;
+        let preview_x = if self.collapsed {
+            tw + pad
+        } else {
+            tw + SPLIT_W
+        };
         let preview_w = (w - preview_x - pad).max(120.0);
         unsafe {
             self.header.setFrame(NSRect::new(
@@ -244,6 +281,11 @@ impl PackBrowseController {
                 NSPoint::new(0.0, pad),
                 NSSize::new(tw, body_h),
             ));
+            self.split.ns().setFrame(NSRect::new(
+                NSPoint::new(tw, pad),
+                NSSize::new(SPLIT_W, body_h),
+            ));
+            self.split.ns().setHidden(self.collapsed);
             self.preview_scroll.setFrame(NSRect::new(
                 NSPoint::new(preview_x, pad),
                 NSSize::new(preview_w, body_h),

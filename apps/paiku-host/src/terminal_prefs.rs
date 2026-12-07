@@ -21,7 +21,7 @@ pub struct TerminalTheme {
     pub cursor: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalPrefs {
     #[serde(default)]
@@ -39,6 +39,15 @@ pub struct TerminalPrefs {
     /// `ask`, `allow`, or `deny`. Ask prompts on paste and on program clipboard requests.
     #[serde(default = "default_clipboard_access")]
     pub clipboard_access: String,
+    /// Terminal explorer width as a fraction of the Terminal surface (persisted).
+    #[serde(default = "default_terminal_tree_frac")]
+    pub terminal_tree_frac: f64,
+    /// Of remaining width after the tree, preview fraction when a file is open.
+    #[serde(default = "default_terminal_preview_frac")]
+    pub terminal_preview_frac: f64,
+    /// Skills/Shelves explorer width as a fraction of the browse surface.
+    #[serde(default = "default_browse_explorer_frac")]
+    pub browse_explorer_frac: f64,
 }
 
 fn default_true() -> bool {
@@ -47,6 +56,43 @@ fn default_true() -> bool {
 
 fn default_theme_id() -> String {
     "paiku-soft".into()
+}
+
+pub fn default_terminal_tree_frac() -> f64 {
+    0.25
+}
+
+pub fn default_terminal_preview_frac() -> f64 {
+    0.5
+}
+
+pub fn default_browse_explorer_frac() -> f64 {
+    0.28
+}
+
+/// Clamp persisted split fractions to safe layout ranges.
+pub fn clamp_terminal_tree_frac(v: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(0.12, 0.55)
+    } else {
+        default_terminal_tree_frac()
+    }
+}
+
+pub fn clamp_terminal_preview_frac(v: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(0.2, 0.75)
+    } else {
+        default_terminal_preview_frac()
+    }
+}
+
+pub fn clamp_browse_explorer_frac(v: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(0.15, 0.55)
+    } else {
+        default_browse_explorer_frac()
+    }
 }
 
 pub fn default_clipboard_access() -> String {
@@ -92,6 +138,9 @@ pub fn default_prefs() -> TerminalPrefs {
         workbench_theme_id: default_theme_id(),
         editor_theme_id: default_theme_id(),
         clipboard_access: default_clipboard_access(),
+        terminal_tree_frac: default_terminal_tree_frac(),
+        terminal_preview_frac: default_terminal_preview_frac(),
+        browse_explorer_frac: default_browse_explorer_frac(),
     }
 }
 
@@ -200,6 +249,24 @@ mod tests {
         assert_eq!(prefs.workbench_theme_id, "paiku-soft");
         assert_eq!(prefs.editor_theme_id, "paiku-soft");
         assert_eq!(prefs.clipboard_access, "ask");
+        assert_eq!(prefs.terminal_tree_frac, 0.25);
+        assert_eq!(prefs.terminal_preview_frac, 0.5);
+        assert_eq!(prefs.browse_explorer_frac, 0.28);
+    }
+
+    #[test]
+    fn missing_split_fracs_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        fs::write(
+            &path,
+            "{\"theme\":{\"preset\":\"paiku-soft\",\"fontFamily\":\"Menlo\",\"fontSize\":15,\"foreground\":\"#4c4f69\",\"background\":\"#eff1f5\",\"cursor\":\"#dc8a78\"}}",
+        )
+        .unwrap();
+        let prefs = load_prefs_from(&path);
+        assert_eq!(prefs.terminal_tree_frac, 0.25);
+        assert_eq!(clamp_terminal_tree_frac(9.0), 0.55);
+        assert_eq!(clamp_browse_explorer_frac(f64::NAN), 0.28);
     }
 
     #[test]

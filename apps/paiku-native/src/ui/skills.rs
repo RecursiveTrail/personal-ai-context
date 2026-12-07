@@ -58,6 +58,14 @@ impl SkillsController {
         self.browse.toggle_collapse();
     }
 
+    pub fn drag_split(&mut self, delta: f64) {
+        self.browse.drag_split(delta);
+    }
+
+    pub fn persist_split_frac(&self) {
+        self.browse.persist_split_frac();
+    }
+
     pub fn handle_outline_selection(&mut self) {
         let Some((path, is_dir)) = self.browse.take_pending_selection() else {
             return;

@@ -204,6 +204,39 @@ impl AppState {
     pub fn save_session(&self) {
         let _ = paiku_host::session::save_session(&self.snapshot_session());
     }
+
+    /// Replace in-memory workspace/tabs from a previous-session snapshot (⌘⇧O).
+    pub fn apply_restored_session(&self, prev: &AppSession) {
+        *self.workspace_cwd.lock() = prev.workspace_cwd.as_ref().map(PathBuf::from);
+        *self.focused_tab_id.lock() = prev.focused_tab_id.clone();
+        *self.auto_resume.lock() = prev.auto_resume_agent_sessions;
+        if !prev.route.is_empty() {
+            *self.route.lock() = Route::from_str(&prev.route);
+        }
+        let mut tabs = self.tabs.lock();
+        tabs.clear();
+        for t in &prev.tabs {
+            tabs.push(TabState {
+                id: t.id.clone(),
+                title: t.title.clone(),
+                cwd: t
+                    .cwd
+                    .as_ref()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(home_cwd),
+                agent_kind: t.agent_kind.clone(),
+                agent_session_id: t.agent_session_id.clone(),
+            });
+        }
+        if self.focused_tab_id.lock().is_none() {
+            *self.focused_tab_id.lock() = tabs.first().map(|t| t.id.clone());
+        }
+        // Keep terminal prefs workspace in sync so relaunch / other surfaces match.
+        let mut prefs = paiku_host::terminal_prefs::load_prefs();
+        prefs.workspace_cwd = prev.workspace_cwd.clone();
+        let _ = paiku_host::terminal_prefs::save_prefs(&prefs);
+        *self.tree_open.lock() = true;
+    }
 }
 
 pub fn home_cwd() -> PathBuf {

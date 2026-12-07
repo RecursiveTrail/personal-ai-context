@@ -1,5 +1,6 @@
 //! Terminal surface: parity chrome (toolbar + tabs), tree/preview, Ghostty panes.
-//! Layout matches prior workbench: Prefs|Tree|Open…|Clear + workspace; tabs +/×/Add ref.
+//! Layout matches prior workbench: Prefs|Tree|Open…|Clear + workspace; tabs +/×.
+//! Path refs come from preview Add to Terminal / Copy location (no tab-bar Add ref).
 //! Preview column is hidden until a file is selected. No invented footer button strip.
 //! File tree is HIG `NSOutlineView` source-list (see `file_tree`).
 
@@ -23,6 +24,9 @@ use objc2_app_kit::{
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use paiku_host::clipboard;
 use paiku_host::session::resume_command;
+use paiku_host::terminal_prefs::{
+    self, clamp_terminal_preview_frac, clamp_terminal_tree_frac,
+};
 use paiku_host::workspace_fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -45,7 +49,6 @@ pub struct TerminalController {
     btn_tree: Retained<NSButton>,
     btn_open: Retained<NSButton>,
     btn_clear: Retained<NSButton>,
-    btn_add_ref: Retained<NSButton>,
     btn_add_tab: Retained<NSButton>,
     btn_close_tab: Retained<NSButton>,
     btn_open_file: Retained<NSButton>,
@@ -171,7 +174,6 @@ impl TerminalController {
         let btn_clear = rounded_button(mtm, "Clear", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(64.0, 28.0)));
         let btn_add_tab = rounded_button(mtm, "+", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 26.0)));
         let btn_close_tab = rounded_button(mtm, "×", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 26.0)));
-        let btn_add_ref = rounded_button(mtm, "Add ref", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(72.0, 26.0)));
         let btn_open_file = rounded_button(mtm, "Open", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(56.0, 24.0)));
         let btn_copy_path = rounded_button(mtm, "Copy Path", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(88.0, 24.0)));
         let btn_copy_abs = rounded_button(mtm, "Copy Abs", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(80.0, 24.0)));
@@ -181,6 +183,9 @@ impl TerminalController {
         let btn_close_preview = rounded_button(mtm, "×", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 24.0)));
         let split_tree = PaneSplitter::new(mtm, SPLIT_TREE);
         let split_preview = PaneSplitter::new(mtm, SPLIT_PREVIEW);
+        let prefs = terminal_prefs::load_prefs();
+        let tree_frac = clamp_terminal_tree_frac(prefs.terminal_tree_frac);
+        let preview_frac_of_rest = clamp_terminal_preview_frac(prefs.terminal_preview_frac);
 
         unsafe {
             root.addSubview(&toolbar);
@@ -207,7 +212,6 @@ impl TerminalController {
 
             tab_bar.addSubview(&btn_add_tab);
             tab_bar.addSubview(&btn_close_tab);
-            tab_bar.addSubview(&btn_add_ref);
         }
 
         let mut me = Self {
@@ -224,7 +228,6 @@ impl TerminalController {
             btn_tree,
             btn_open,
             btn_clear,
-            btn_add_ref,
             btn_add_tab,
             btn_close_tab,
             btn_open_file,
@@ -241,8 +244,8 @@ impl TerminalController {
             pty: PtyHub::new(),
             #[cfg(ghostty_kit)]
             ghostty: Arc::new(GhosttyPanes::new()),
-            tree_frac: 0.25,
-            preview_frac_of_rest: 0.5,
+            tree_frac,
+            preview_frac_of_rest,
             explorer_collapsed: false,
             selected_rel: None,
             mtm,
@@ -299,7 +302,6 @@ impl TerminalController {
         self.tab_target = Some(target as *const AnyObject);
         // Prefs / Open… / Clear removed from chrome — menus still expose Preferences + Open folder.
         wire_button(&self.btn_tree, target, sel!(termCollapse:));
-        wire_button(&self.btn_add_ref, target, sel!(termAddRef:));
         wire_button(&self.btn_add_tab, target, sel!(termAddTab:));
         wire_button(&self.btn_close_tab, target, sel!(termCloseTab:));
         wire_button(&self.btn_open_file, target, sel!(termOpenFile:));
@@ -368,9 +370,8 @@ impl TerminalController {
         const MIN_TERM: f64 = 200.0;
         const SPLIT_W: f64 = 6.0;
         // Explorer always participates; Collapse only narrows width.
-        let tree_open = true;
         *self.state.tree_open.lock() = true;
-        if !tree_open {
+        if self.explorer_collapsed && kind == SPLIT_TREE {
             return;
         }
         let has_preview = self.selected_rel.is_some();
@@ -378,15 +379,22 @@ impl TerminalController {
             let mut tw = (self.tree_frac * w) + delta;
             let max_tw = (w - MIN_TERM - SPLIT_W).max(MIN_TREE);
             tw = tw.clamp(MIN_TREE, max_tw);
-            self.tree_frac = (tw / w).clamp(0.12, 0.55);
+            self.tree_frac = clamp_terminal_tree_frac(tw / w);
         } else if kind == SPLIT_PREVIEW && has_preview {
             let tw = (self.tree_frac * w).clamp(MIN_TREE, w - MIN_TERM);
             let rest = (w - tw - SPLIT_W * 2.0).max(1.0);
             let mut pw = (self.preview_frac_of_rest * rest) + delta;
             pw = pw.clamp(MIN_PREVIEW, (rest - MIN_TERM).max(MIN_PREVIEW));
-            self.preview_frac_of_rest = (pw / rest).clamp(0.2, 0.75);
+            self.preview_frac_of_rest = clamp_terminal_preview_frac(pw / rest);
         }
         self.relayout();
+    }
+
+    pub fn persist_split_fracs(&self) {
+        let mut prefs = terminal_prefs::load_prefs();
+        prefs.terminal_tree_frac = clamp_terminal_tree_frac(self.tree_frac);
+        prefs.terminal_preview_frac = clamp_terminal_preview_frac(self.preview_frac_of_rest);
+        let _ = terminal_prefs::save_prefs(&prefs);
     }
 
     pub fn relayout(&mut self) {
@@ -641,11 +649,10 @@ impl TerminalController {
 
     fn rebuild_tabs(&mut self) {
         unsafe {
-            // Remove prior tab pills only (keep + / × / Add ref which are fields on tab_bar).
-            let keep: [*const NSView; 3] = [
+            // Remove prior tab pills only (keep + / × which are fields on tab_bar).
+            let keep: [*const NSView; 2] = [
                 Retained::as_ptr(&self.btn_add_tab) as *const NSView,
                 Retained::as_ptr(&self.btn_close_tab) as *const NSView,
-                Retained::as_ptr(&self.btn_add_ref) as *const NSView,
             ];
             let subviews = self.tab_bar.subviews();
             let mut to_remove = Vec::new();
@@ -694,10 +701,6 @@ impl TerminalController {
             self.btn_close_tab.setFrame(NSRect::new(
                 NSPoint::new(after_pills_x + 4.0, 2.0),
                 NSSize::new(28.0, 26.0),
-            ));
-            self.btn_add_ref.setFrame(NSRect::new(
-                NSPoint::new(after_pills_x + 40.0, 2.0),
-                NSSize::new(72.0, 26.0),
             ));
         }
     }
@@ -755,14 +758,6 @@ impl TerminalController {
             }
         }
         let _ = self.pty.inject_text(&id, text);
-    }
-
-    pub fn add_ref_selected(&self) {
-        let Some(path) = self.selected_rel.clone() else {
-            self.set_status("Select a file in the tree first.");
-            return;
-        };
-        self.inject_to_focused(&format!(" {path} "));
     }
 
     pub fn set_workspace(&mut self, path: PathBuf) {
@@ -929,32 +924,33 @@ impl TerminalController {
         }
     }
 
-    pub fn restore_previous_session(&mut self) {
-        let Some(prev) = paiku_host::session::load_session() else {
-            self.set_status("No previous session.");
+    /// Refresh Terminal chrome after `AppState.apply_restored_session`.
+    pub fn rebuild_after_session_restore(&mut self) {
+        self.selected_rel = None;
+        self.file_tree.clear_selection();
+        *self.state.tree_open.lock() = true;
+        self.explorer_collapsed = false;
+        if self.state.tabs.lock().is_empty() {
+            self.ensure_initial_tab();
             return;
-        };
-        *self.state.workspace_cwd.lock() = prev.workspace_cwd.map(PathBuf::from);
-        *self.state.focused_tab_id.lock() = prev.focused_tab_id;
-        {
-            let mut tabs = self.state.tabs.lock();
-            tabs.clear();
-            for t in prev.tabs {
-                tabs.push(TabState {
-                    id: t.id,
-                    title: t.title,
-                    cwd: t
-                        .cwd
-                        .map(PathBuf::from)
-                        .unwrap_or_else(home_cwd),
-                    agent_kind: t.agent_kind,
-                    agent_session_id: t.agent_session_id,
-                });
-            }
         }
         self.rebuild_tabs();
         self.reload_tree();
         self.activate_focused();
         self.relayout();
+        self.set_status("");
+    }
+
+    pub fn restore_previous_session(&mut self) {
+        let Some(prev) = paiku_host::session::load_previous_session() else {
+            self.set_status("No previous session.");
+            return;
+        };
+        if !paiku_host::session::session_is_restorable(&prev) {
+            self.set_status("No previous session.");
+            return;
+        }
+        self.state.apply_restored_session(&prev);
+        self.rebuild_after_session_restore();
     }
 }

@@ -36,9 +36,11 @@ See architecture non-goals and the design spec decision log for the full list.
 
 Prior polish delivery lock: [`docs/superpowers/specs/2026-12-07-paiku-native-ux-polish-quit-themes-requirements.md`](../superpowers/specs/2026-12-07-paiku-native-ux-polish-quit-themes-requirements.md).
 
-Explorer-first Shelves/Skills + header chrome (ship next as **0.4.4** after PM PASS): [`docs/superpowers/specs/2026-12-07-paiku-native-explorer-skills-shelves-chrome-requirements.md`](../superpowers/specs/2026-12-07-paiku-native-explorer-skills-shelves-chrome-requirements.md).
+Explorer-first Shelves/Skills + header chrome: [`docs/superpowers/specs/2026-12-07-paiku-native-explorer-skills-shelves-chrome-requirements.md`](../superpowers/specs/2026-12-07-paiku-native-explorer-skills-shelves-chrome-requirements.md).
 
-Native UX: Quit ⌘Q; header shows **folder name then** `Terminal | Shelves | Skills | MCP` (no Tree tab — explorer Collapse/Expand on the explorer / Terminal root); Shelves/Skills are **pack explorers + read-only MD preview** (edit via Terminal; no in-app CRUD/Link chrome); pack skills **auto-symlink** to Claude/Cursor/Agents skill dirs; MCP copy feedback; preview padding; **Prefs themes apply** to nav/pages/preview/tree + Ghostty via `~/.paiku/ghostty-theme.conf`; Prefs/Open/Clear are menus; **draggable** splitters (default explorer ~25%). Outline void actions: direct `msg_send!` only (see [`paiku-terminal.md`](paiku-terminal.md)).
+Chrome tabs / splitters / open-folder / Restore (PM PASS → owner ships **0.4.6**): [`docs/superpowers/specs/2026-12-07-paiku-native-chrome-tabs-splitters-ux-requirements.md`](../superpowers/specs/2026-12-07-paiku-native-chrome-tabs-splitters-ux-requirements.md).
+
+Native UX: Quit ⌘Q; header **folder basename (hug width) then flush** `Terminal | Shelves | Skills | MCP` with selected-route highlight (no Tree tab; no tab-strip **Add ref**); Open Terminal Folder → Terminal + tree/header refresh; Shelves/Skills are **pack explorers + read-only MD preview** (edit via Terminal; no in-app CRUD/Link chrome); pack skills **auto-symlink** to Claude/Cursor/Agents skill dirs; MCP copy feedback; preview padding; **Prefs themes apply** to nav/pages/preview/tree + Ghostty via `~/.paiku/ghostty-theme.conf`; Prefs/Open/Clear are menus; **persisted** draggable splitters (Terminal + browse; `paiku-terminal.json`); **Restore Previous Session** only when `previous-session.json` is restorable (apply rebuilds Terminal). Outline void actions: direct `msg_send!` only (see [`paiku-terminal.md`](paiku-terminal.md)).
 
 ## Dig deeper
 

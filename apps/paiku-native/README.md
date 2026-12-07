@@ -8,7 +8,7 @@ GhosttyKit Metal when `vendor/GhosttyKit.xcframework` is present (symlink to the
 
 | Nav | Role |
 |-----|------|
-| Terminal | Ghostty tabs, Open/Clear, tree/preview, Add ref, session restore |
+| Terminal | Ghostty tabs, Open/Clear, tree/preview, preview path refs, session restore |
 | Shelves | Notes CRUD → pack |
 | Skills | Skills CRUD + Link/Unlink |
 | MCP | Setup prompt + Cursor JSON |

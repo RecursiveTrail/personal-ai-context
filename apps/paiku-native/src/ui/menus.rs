@@ -1,9 +1,9 @@
 //! Application menus — File / View / Paiku.
 
 use objc2::rc::Retained;
-use objc2::runtime::Sel;
+use objc2::runtime::{AnyObject, Sel};
 use objc2::{sel, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
 use objc2_foundation::NSString;
 
 pub struct MenuActions {
@@ -28,7 +28,16 @@ impl MenuActions {
     }
 }
 
-pub fn install_menus(app: &NSApplication, mtm: MainThreadMarker, actions: &MenuActions) {
+pub struct InstalledMenus {
+    pub restore_previous: Retained<NSMenuItem>,
+}
+
+pub fn install_menus(
+    app: &NSApplication,
+    mtm: MainThreadMarker,
+    actions: &MenuActions,
+    target: &AnyObject,
+) -> InstalledMenus {
     let menubar = NSMenu::new(mtm);
 
     let app_menu_item = NSMenuItem::new(mtm);
@@ -42,18 +51,22 @@ pub fn install_menus(app: &NSApplication, mtm: MainThreadMarker, actions: &MenuA
             &NSString::from_str(""),
         ));
         app_menu.addItem(&NSMenuItem::separatorItem(mtm));
-        app_menu.addItem(&NSMenuItem::initWithTitle_action_keyEquivalent(
+        let check = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
             &NSString::from_str("Check for Updates…"),
             Some(actions.check_updates),
             &NSString::from_str(""),
-        ));
-        app_menu.addItem(&NSMenuItem::initWithTitle_action_keyEquivalent(
+        );
+        check.setTarget(Some(target));
+        app_menu.addItem(&check);
+        let prefs = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
             &NSString::from_str("Preferences…"),
             Some(actions.preferences),
             &NSString::from_str(","),
-        ));
+        );
+        prefs.setTarget(Some(target));
+        app_menu.addItem(&prefs);
         app_menu.addItem(&NSMenuItem::separatorItem(mtm));
         // Standard quit — `terminate:` hits applicationWillTerminate (session save).
         app_menu.addItem(&NSMenuItem::initWithTitle_action_keyEquivalent(
@@ -68,27 +81,37 @@ pub fn install_menus(app: &NSApplication, mtm: MainThreadMarker, actions: &MenuA
 
     let file_item = NSMenuItem::new(mtm);
     let file_menu = NSMenu::new(mtm);
+    let restore_previous;
     unsafe {
         file_item.setTitle(&NSString::from_str("File"));
-        file_menu.addItem(&NSMenuItem::initWithTitle_action_keyEquivalent(
+        let change = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
             &NSString::from_str("Change Pack Folder…"),
             Some(actions.change_pack),
             &NSString::from_str(""),
-        ));
-        file_menu.addItem(&NSMenuItem::initWithTitle_action_keyEquivalent(
+        );
+        change.setTarget(Some(target));
+        file_menu.addItem(&change);
+        let open_term = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
             &NSString::from_str("Open Terminal Folder…"),
             Some(actions.open_terminal_folder),
             &NSString::from_str("o"),
-        ));
+        );
+        open_term.setTarget(Some(target));
+        file_menu.addItem(&open_term);
         file_menu.addItem(&NSMenuItem::separatorItem(mtm));
-        file_menu.addItem(&NSMenuItem::initWithTitle_action_keyEquivalent(
+        restore_previous = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
             &NSString::from_str("Restore Previous Session"),
             Some(actions.restore_session),
             &NSString::from_str("O"),
-        ));
+        );
+        // Explicit ⌘⇧O (uppercase "O" alone is ambiguous next to Open's ⌘O).
+        restore_previous
+            .setKeyEquivalentModifierMask(NSEventModifierFlags::Command | NSEventModifierFlags::Shift);
+        restore_previous.setTarget(Some(target));
+        file_menu.addItem(&restore_previous);
         file_item.setSubmenu(Some(&file_menu));
         menubar.addItem(&file_item);
     }
@@ -97,12 +120,14 @@ pub fn install_menus(app: &NSApplication, mtm: MainThreadMarker, actions: &MenuA
     let view_menu = NSMenu::new(mtm);
     unsafe {
         view_item.setTitle(&NSString::from_str("View"));
-        view_menu.addItem(&NSMenuItem::initWithTitle_action_keyEquivalent(
+        let open_pack = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
             &NSString::from_str("Open Pack Folder"),
             Some(actions.open_pack_folder),
             &NSString::from_str(""),
-        ));
+        );
+        open_pack.setTarget(Some(target));
+        view_menu.addItem(&open_pack);
         view_item.setSubmenu(Some(&view_menu));
         menubar.addItem(&view_item);
     }
@@ -111,4 +136,11 @@ pub fn install_menus(app: &NSApplication, mtm: MainThreadMarker, actions: &MenuA
         app.setMainMenu(Some(&menubar));
     }
     let _: Retained<NSMenu> = menubar;
+    InstalledMenus { restore_previous }
+}
+
+pub fn set_restore_previous_enabled(item: &NSMenuItem, enabled: bool) {
+    unsafe {
+        item.setEnabled(enabled);
+    }
 }

@@ -4,6 +4,18 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-07
+
+### Changed
+
+- Header: folder name and route tabs are flush; active **Terminal | Shelves | Skills | MCP** tab uses a browser-style selected highlight.
+- Splitter widths persist in `~/.paiku/paiku-terminal.json`; Skills/Shelves explorers gain explorer|preview drag resize (Terminal tree|preview|term unchanged).
+- **File → Open Terminal Folder…** switches to Terminal and refreshes header/tree immediately.
+- Tab-strip **Add ref** removed; use preview **Add to Terminal** / **Copy location**.
+- **Restore Previous Session** enabled only when `previous-session.json` is restorable; restore applies workspace/tabs.
+
+Pack format: **unchanged**.
+
 ## [0.4.5] - 2026-12-07
 
 ### Fixed

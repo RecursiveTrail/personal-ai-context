@@ -6,8 +6,9 @@ use crate::ui::menus::{self, MenuActions};
 use crate::ui::prefs::PrefsController;
 use crate::ui::shelves::ShelvesController;
 use crate::ui::skills::SkillsController;
+use crate::ui::splitter::{SPLIT_BROWSE, SPLIT_PREVIEW, SPLIT_TREE};
 use crate::ui::terminal::TerminalController;
-use crate::ui::theme::{get_preset, is_dark_preset};
+use crate::ui::theme::{get_preset, is_dark_preset, Rgb};
 use crate::ui::tokens;
 use crate::ui::widgets::{paint_cream, paint_rgb, rounded_button, tint_chrome_button};
 use paiku_host::terminal_prefs;
@@ -20,8 +21,9 @@ use objc2::{
     define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSModalResponse,
-    NSModalResponseOK, NSOpenPanel, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSButton, NSFont,
+    NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSView, NSWindow,
+    NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
@@ -41,6 +43,7 @@ struct AppIvars {
     skills: RefCell<Option<SkillsController>>,
     connect: RefCell<Option<ConnectController>>,
     prefs: RefCell<Option<PrefsController>>,
+    restore_menu: RefCell<Option<Retained<NSMenuItem>>>,
     runtime: RefCell<Option<tokio::runtime::Runtime>>,
     /// Prevents RefCell panic when setFrame → windowDidResize re-enters layout.
     layouting: Cell<bool>,
@@ -67,6 +70,7 @@ define_class!(
             if let Some(state) = self.ivars().state.borrow().clone() {
                 state.save_session();
             }
+            self.refresh_restore_menu_enabled();
         }
 
         #[unsafe(method(applicationSupportsSecureRestorableState:))]
@@ -102,19 +106,23 @@ define_class!(
         #[unsafe(method(openTerminalFolder:))]
         fn open_terminal_folder(&self, _sender: Option<&AnyObject>) {
             self.pick_directory(|this, path| {
-                if let Ok(mut slot) = this.ivars().terminal.try_borrow_mut() {
+                // Drop terminal borrow before show_route (layout + nav rebuild).
+                let applied = if let Ok(mut slot) = this.ivars().terminal.try_borrow_mut() {
                     if let Some(term) = slot.as_mut() {
                         term.set_workspace(path);
+                        true
+                    } else {
+                        false
                     }
+                } else {
+                    false
+                };
+                if !applied {
+                    show_alert("Workspace", "Could not apply folder (UI busy). Try again.");
+                    return;
                 }
-                if let Some(nav) = this.ivars().nav.borrow().as_ref() {
-                    rebuild_nav_highlight(
-                        nav,
-                        Route::Terminal,
-                        MainThreadMarker::from(this),
-                        this,
-                    );
-                }
+                // Land on Terminal so header + tree reflect immediately (no extra Terminal click).
+                this.show_route(Route::Terminal);
             });
         }
 
@@ -256,10 +264,90 @@ Opened release page.",
 
         #[unsafe(method(restorePreviousSession:))]
         fn restore_previous_session(&self, _sender: Option<&AnyObject>) {
-            if let Some(term) = self.ivars().terminal.borrow_mut().as_mut() {
-                term.restore_previous_session();
+            // Evidence breadcrumb for QA/dev — proves the menu action dispatched.
+            let _ = std::fs::create_dir_all("/tmp/paiku-dev-evidence");
+            let _ = std::fs::write(
+                "/tmp/paiku-dev-evidence/restore-fired.txt",
+                format!(
+                    "enter {}\n",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0)
+                ),
+            );
+            let Some(prev) = paiku_host::session::load_previous_session() else {
+                let _ = std::fs::write(
+                    "/tmp/paiku-dev-evidence/restore-fired.txt",
+                    "abort: no previous-session.json\n",
+                );
+                return;
+            };
+            if !paiku_host::session::session_is_restorable(&prev) {
+                let _ = std::fs::write(
+                    "/tmp/paiku-dev-evidence/restore-fired.txt",
+                    "abort: previous session not restorable\n",
+                );
+                return;
             }
+            let Some(state) = self.ivars().state.borrow().clone() else {
+                let _ = std::fs::write(
+                    "/tmp/paiku-dev-evidence/restore-fired.txt",
+                    "abort: no AppState\n",
+                );
+                return;
+            };
+            // Apply shared state first (no terminal RefCell required).
+            state.apply_restored_session(&prev);
+            let ws = state
+                .workspace_cwd
+                .lock()
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            // Refresh Terminal UI without holding borrow across show_route.
+            let ui_ok = if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(term) = slot.as_mut() {
+                    term.rebuild_after_session_restore();
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            // show_route → save_session copies on-disk session.json → previous-session,
+            // then writes the restored in-memory snapshot as the new current.
             self.show_route(Route::Terminal);
+            if !ui_ok {
+                if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                    if let Some(term) = slot.as_mut() {
+                        term.rebuild_after_session_restore();
+                    }
+                }
+            }
+            self.refresh_restore_menu_enabled();
+            let _ = std::fs::write(
+                "/tmp/paiku-dev-evidence/restore-fired.txt",
+                format!("done ui_ok={ui_ok} workspace={ws}\n"),
+            );
+        }
+
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> objc2::runtime::Bool {
+            let action: Option<objc2::runtime::Sel> = unsafe { msg_send![item, action] };
+            if action == Some(sel!(restorePreviousSession:)) {
+                // Keep action/target wired — AX/menu automation can leave items enabled
+                // while a stale target would make invoke a silent no-op.
+                unsafe {
+                    item.setAction(Some(sel!(restorePreviousSession:)));
+                    item.setTarget(Some(self));
+                }
+                let enabled = paiku_host::session::has_restorable_previous_session();
+                item.setEnabled(enabled);
+                return enabled.into();
+            }
+            true.into()
         }
 
         #[unsafe(method(navTerminal:))]
@@ -393,12 +481,6 @@ Opened release page.",
                 c.copy_json();
             }
         }
-        #[unsafe(method(termAddRef:))]
-        fn term_add_ref(&self, _sender: Option<&AnyObject>) {
-            if let Some(t) = self.ivars().terminal.borrow().as_ref() {
-                t.add_ref_selected();
-            }
-        }
         #[unsafe(method(termCloseTab:))]
         fn term_close_tab(&self, _sender: Option<&AnyObject>) {
             if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
@@ -428,9 +510,70 @@ Opened release page.",
         }
         #[unsafe(method(termSplitDragKind:delta:))]
         fn term_split_drag(&self, kind: i64, delta: f64) {
-            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
-                if let Some(t) = slot.as_mut() {
-                    t.drag_split(kind, delta);
+            if kind == SPLIT_BROWSE {
+                let route = self
+                    .ivars()
+                    .state
+                    .borrow()
+                    .as_ref()
+                    .map(|s| *s.route.lock())
+                    .unwrap_or(Route::Terminal);
+                match route {
+                    Route::Skills => {
+                        if let Ok(mut slot) = self.ivars().skills.try_borrow_mut() {
+                            if let Some(s) = slot.as_mut() {
+                                s.drag_split(delta);
+                            }
+                        }
+                    }
+                    Route::Shelves => {
+                        if let Ok(mut slot) = self.ivars().shelves.try_borrow_mut() {
+                            if let Some(s) = slot.as_mut() {
+                                s.drag_split(delta);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            if kind == SPLIT_TREE || kind == SPLIT_PREVIEW {
+                if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                    if let Some(t) = slot.as_mut() {
+                        t.drag_split(kind, delta);
+                    }
+                }
+            }
+        }
+
+        #[unsafe(method(paneSplitDragEndedKind:))]
+        fn pane_split_drag_ended(&self, kind: i64) {
+            if kind == SPLIT_BROWSE {
+                let route = self
+                    .ivars()
+                    .state
+                    .borrow()
+                    .as_ref()
+                    .map(|s| *s.route.lock())
+                    .unwrap_or(Route::Terminal);
+                match route {
+                    Route::Skills => {
+                        if let Some(s) = self.ivars().skills.borrow().as_ref() {
+                            s.persist_split_frac();
+                        }
+                    }
+                    Route::Shelves => {
+                        if let Some(s) = self.ivars().shelves.borrow().as_ref() {
+                            s.persist_split_frac();
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            if kind == SPLIT_TREE || kind == SPLIT_PREVIEW {
+                if let Some(t) = self.ivars().terminal.borrow().as_ref() {
+                    t.persist_split_fracs();
                 }
             }
         }
@@ -617,7 +760,12 @@ impl AppDelegate {
         unsafe {
             app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
         }
-        menus::install_menus(&app, mtm, &MenuActions::standard());
+        let this = self as *const AppDelegate as *const AnyObject;
+        let installed = unsafe {
+            menus::install_menus(&app, mtm, &MenuActions::standard(), &*this)
+        };
+        *self.ivars().restore_menu.borrow_mut() = Some(installed.restore_previous);
+        self.refresh_restore_menu_enabled();
 
         let style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
@@ -650,7 +798,8 @@ impl AppDelegate {
             v
         };
 
-        let nav = build_nav(mtm, self);
+        let initial_nav_route = *state.route.lock();
+        let nav = build_nav(mtm, self, initial_nav_route);
         unsafe {
             content.addSubview(&nav);
         }
@@ -878,6 +1027,14 @@ impl AppDelegate {
         if let Some(nav) = self.ivars().nav.borrow().as_ref() {
             rebuild_nav_highlight(nav, route, MainThreadMarker::from(self), self);
         }
+        self.refresh_restore_menu_enabled();
+    }
+
+    fn refresh_restore_menu_enabled(&self) {
+        let enabled = paiku_host::session::has_restorable_previous_session();
+        if let Some(item) = self.ivars().restore_menu.borrow().as_ref() {
+            menus::set_restore_previous_enabled(item, enabled);
+        }
     }
 
     fn pick_directory(&self, then: impl FnOnce(&AppDelegate, PathBuf) + 'static) {
@@ -950,7 +1107,7 @@ fn content_body_frame(content: &NSView) -> NSRect {
     )
 }
 
-fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate) -> Retained<NSView> {
+fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate, route: Route) -> Retained<NSView> {
     let nav = unsafe {
         let v = NSView::alloc(mtm);
         let v: Retained<NSView> =
@@ -958,8 +1115,8 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate) -> Retained<NSView> 
         paint_cream(&v);
         v
     };
-    // Folder name first, then route tabs. Prefs / Open… / Clear live in menus.
-    // Tree nav removed — explorer Collapse/Expand lives on the file tree.
+    // Folder name first, then route tabs flush beside it (no fixed x=180 gap).
+    // Prefs / Open… / Clear live in menus. Explorer Collapse/Expand lives on the file tree.
     let prefs = terminal_prefs::load_prefs();
     let wb = get_preset(&prefs.workbench_theme_id);
     paint_rgb(&nav, wb.workbench.surface);
@@ -981,29 +1138,38 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate) -> Retained<NSView> 
         NSRect::new(NSPoint::new(12.0, 6.0), NSSize::new(160.0, 22.0)),
     );
     unsafe {
-        folder.setFont(Some(&objc2_app_kit::NSFont::boldSystemFontOfSize(
-            tokens::FONT_UI,
-        )));
+        folder.setFont(Some(&NSFont::boldSystemFontOfSize(tokens::FONT_UI)));
+        folder.sizeToFit();
+    }
+    let fitted = unsafe { folder.frame().size.width };
+    let folder_w = fitted.clamp(48.0, 220.0);
+    unsafe {
+        folder.setFrame(NSRect::new(
+            NSPoint::new(12.0, 6.0),
+            NSSize::new(folder_w, 22.0),
+        ));
     }
     crate::ui::widgets::apply_label_ink(&folder, wb.workbench.ink);
     unsafe {
         nav.addSubview(&folder);
     }
-    let items: [(&str, objc2::runtime::Sel); 4] = [
-        ("Terminal", sel!(navTerminal:)),
-        ("Shelves", sel!(navShelves:)),
-        ("Skills", sel!(navSkills:)),
-        ("MCP", sel!(navConnect:)),
+    let items: [(&str, objc2::runtime::Sel, Route); 4] = [
+        ("Terminal", sel!(navTerminal:), Route::Terminal),
+        ("Shelves", sel!(navShelves:), Route::Shelves),
+        ("Skills", sel!(navSkills:), Route::Skills),
+        ("MCP", sel!(navConnect:), Route::Connect),
     ];
-    let mut x = 180.0;
-    for (label, action) in items {
+    // Small pad (~10pt) after folder label — tabs hug the name.
+    let mut x = 12.0 + folder_w + 10.0;
+    for (label, action, item_route) in items {
+        let selected = item_route == route;
         let w = if label.chars().count() <= 4 { 52.0 } else { 72.0 };
         let btn = rounded_button(
             mtm,
             label,
             NSRect::new(NSPoint::new(x, 4.0), NSSize::new(w, 28.0)),
         );
-        tint_chrome_button(&btn, wb.workbench.ink);
+        style_nav_tab(&btn, selected, wb.workbench.ink, wb.workbench.ink_muted, wb.workbench.surface);
         unsafe {
             btn.setTarget(Some(delegate));
             btn.setAction(Some(action));
@@ -1014,23 +1180,46 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate) -> Retained<NSView> 
     nav
 }
 
+/// Browser-style selected tab: bold + stronger ink + subtle filled surface.
+fn style_nav_tab(btn: &NSButton, selected: bool, ink: Rgb, muted: Rgb, surface: Rgb) {
+    let view: &NSView = btn;
+    if selected {
+        unsafe {
+            btn.setFont(Some(&NSFont::boldSystemFontOfSize(tokens::FONT_UI)));
+        }
+        tint_chrome_button(btn, ink);
+        // Slightly contrasted fill so the active route reads clearly on cream.
+        let fill = Rgb {
+            r: (surface.r * 0.72 + ink.r * 0.28).clamp(0.0, 1.0),
+            g: (surface.g * 0.72 + ink.g * 0.28).clamp(0.0, 1.0),
+            b: (surface.b * 0.72 + ink.b * 0.28).clamp(0.0, 1.0),
+        };
+        paint_rgb(view, fill);
+    } else {
+        unsafe {
+            btn.setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_UI)));
+        }
+        tint_chrome_button(btn, muted);
+        paint_rgb(view, surface);
+    }
+}
+
 fn rebuild_nav_highlight(
     nav: &NSView,
     route: Route,
     mtm: MainThreadMarker,
     delegate: &AppDelegate,
 ) {
-    // Rebuild nav to refresh labels (simple parity approach).
+    // Rebuild nav to refresh folder label + selected route highlight.
     unsafe {
         for v in nav.subviews().iter() {
             v.removeFromSuperview();
         }
     }
-    let rebuilt = build_nav(mtm, delegate);
+    let rebuilt = build_nav(mtm, delegate, route);
     let prefs = terminal_prefs::load_prefs();
     let wb = get_preset(&prefs.workbench_theme_id);
     paint_rgb(nav, wb.workbench.surface);
-    let _ = route;
     unsafe {
         for v in rebuilt.subviews().iter() {
             nav.addSubview(&v);
@@ -1132,6 +1321,7 @@ pub fn run() {
         skills: RefCell::new(None),
         connect: RefCell::new(None),
         prefs: RefCell::new(None),
+        restore_menu: RefCell::new(None),
         runtime: RefCell::new(None),
         layouting: Cell::new(false),
         bootstrapping: Cell::new(false),

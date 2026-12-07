@@ -1,11 +1,11 @@
-//! Thin vertical drag handles between Terminal panes (tree | preview | Ghostty).
+//! Thin vertical drag handles between panes (tree | preview | Ghostty / browse).
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol};
 use objc2::{
-    define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
+    define_class, msg_send, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
-use objc2_app_kit::{NSEvent, NSView};
+use objc2_app_kit::{NSCursor, NSEvent, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use std::cell::Cell;
 
@@ -31,6 +31,10 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             self.ivars().last_x.set(event.locationInWindow().x);
+            unsafe {
+                let cursor = NSCursor::columnResizeCursor();
+                cursor.set();
+            }
         }
 
         #[unsafe(method(mouseDragged:))]
@@ -45,10 +49,38 @@ define_class!(
                 unsafe {
                     let _: () = msg_send![
                         &*t,
-                        termSplitDragKind: self.ivars().kind.get()
+                        termSplitDragKind: self.ivars().kind.get(),
                         delta: dx
                     ];
                 }
+            }
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, _event: &NSEvent) {
+            if let Some(t) = self.ivars().target.get() {
+                unsafe {
+                    let _: () = msg_send![
+                        &*t,
+                        paneSplitDragEndedKind: self.ivars().kind.get()
+                    ];
+                }
+            }
+            unsafe {
+                let cursor = NSCursor::arrowCursor();
+                cursor.set();
+            }
+        }
+
+        #[unsafe(method(resetCursorRects))]
+        fn reset_cursor_rects(&self) {
+            unsafe {
+                let cursor = NSCursor::columnResizeCursor();
+                let _: () = msg_send![
+                    self,
+                    addCursorRect: self.bounds(),
+                    cursor: &*cursor
+                ];
             }
         }
     }
@@ -88,3 +120,5 @@ impl PaneSplitter {
 
 pub const SPLIT_TREE: i64 = 1;
 pub const SPLIT_PREVIEW: i64 = 2;
+/// Skills/Shelves explorer | preview handle.
+pub const SPLIT_BROWSE: i64 = 3;
