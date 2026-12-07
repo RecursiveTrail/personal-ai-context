@@ -637,6 +637,8 @@ fn terminal_surface_set_bounds(
 
 /// Show/hide the native macOS Terminal workbench (hides WKWebView while active).
 /// Returns true when the native workbench handled the route.
+/// `chromeObscured` is accepted for API compat but ignored on macOS — Update uses a
+/// native screen over Ghostty instead of swapping WKWebView back in.
 #[tauri::command]
 fn terminal_route_set_active(
     app: AppHandle,
@@ -666,6 +668,16 @@ fn terminal_route_set_active(
         let _ = (app, window, sessions, surface, prefs, active, chrome_obscured);
         false
     }
+}
+
+/// Open Update UI: native screen when Terminal workbench is active, else React dialog.
+#[tauri::command]
+fn open_update_ui(app: AppHandle) {
+    #[cfg(target_os = "macos")]
+    if terminal_workbench::try_open_update_screen() {
+        return;
+    }
+    let _ = app.emit(UPDATER_OPEN_EVENT, ());
 }
 
 #[tauri::command]
@@ -969,6 +981,10 @@ pub fn run() {
                     }
                 }
                 MENU_CHECK_UPDATES => {
+                    #[cfg(target_os = "macos")]
+                    if terminal_workbench::try_open_update_screen() {
+                        return;
+                    }
                     let _ = app.emit(UPDATER_OPEN_EVENT, ());
                 }
                 _ => {}
@@ -1038,6 +1054,7 @@ pub fn run() {
             terminal_surface_set_bounds,
             terminal_surface_paste,
             terminal_route_set_active,
+            open_update_ui,
             list_workspace_dir,
             read_workspace_file,
             resolve_workspace_path,

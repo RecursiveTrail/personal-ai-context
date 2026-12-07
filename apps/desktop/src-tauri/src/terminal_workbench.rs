@@ -5,17 +5,20 @@
 
 #![cfg(target_os = "macos")]
 
+use crate::restart_state::RestartState;
 use crate::terminal::TerminalSessions;
 use crate::terminal_prefs::{self, TerminalPrefs};
 use crate::terminal_surface::{SurfaceBounds, SurfaceHub, DEFAULT_ANSI};
+use crate::updater::{self, DownloadCancelState, UpdateCheckResult};
 use crate::workspace_fs::{self, EntryKind, FileContent};
+use tauri::Manager;
 use objc2::rc::Retained;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle,
-    NSAlertThirdButtonReturn, NSBezelStyle, NSButton, NSControlSize, NSScrollView, NSSplitView,
-    NSSplitViewDividerStyle, NSTextField, NSTextView, NSView,
+    NSAlertThirdButtonReturn, NSBezelStyle, NSButton, NSColor, NSControlSize, NSScrollView,
+    NSTextField, NSTextView, NSView,
 };
 use dispatch2::DispatchQueue;
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
@@ -40,6 +43,32 @@ static WORKBENCH: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(ptr::null_mut());
 static ROUTE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static TREE_REL_ENTRIES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static TREE_REL_CWD: Mutex<String> = Mutex::new(String::new());
+static UPDATE_SESSION: AtomicBool = AtomicBool::new(false);
+static UPDATE_PHASE: Mutex<UpdatePhase> = Mutex::new(UpdatePhase::Hidden);
+
+#[derive(Clone)]
+enum UpdatePhase {
+    Hidden,
+    Checking,
+    Result(UpdateCheckResult),
+    Downloading {
+        result: UpdateCheckResult,
+        progress: String,
+    },
+    Ready {
+        result: UpdateCheckResult,
+        dmg_path: String,
+        install_error: Option<String>,
+    },
+    Installing {
+        result: UpdateCheckResult,
+        dmg_path: String,
+    },
+    ActionError {
+        message: String,
+        result: Option<UpdateCheckResult>,
+    },
+}
 
 struct WorkbenchIvars {
     app: Cell<*mut std::ffi::c_void>,
@@ -48,12 +77,19 @@ struct WorkbenchIvars {
     prefs: Cell<*mut std::ffi::c_void>,
     nav_bar: Cell<*mut NSView>,
     tab_bar: Cell<*mut NSView>,
-    split: Cell<*mut NSSplitView>,
+    /// Plain body host (not NSSplitView — AppKit split overwrites manual frames).
+    body: Cell<*mut NSView>,
     tree_scroll: Cell<*mut NSScrollView>,
     tree_stack: Cell<*mut NSView>,
     term_pane: Cell<*mut NSView>,
     preview_scroll: Cell<*mut NSScrollView>,
     preview: Cell<*mut NSTextView>,
+    update_dim: Cell<*mut NSView>,
+    update_card: Cell<*mut NSView>,
+    update_title: Cell<*mut NSTextField>,
+    update_body: Cell<*mut NSTextField>,
+    update_primary: Cell<*mut NSButton>,
+    update_secondary: Cell<*mut NSButton>,
     active_id: Cell<*mut std::ffi::c_void>,
     preview_rel: Cell<*mut std::ffi::c_void>,
     tree_width: Cell<f64>,
@@ -77,6 +113,16 @@ define_class!(
         fn layout_m(&self) {
             let _: () = unsafe { msg_send![super(self), layout] };
             self.layout_chrome();
+        }
+
+        #[unsafe(method(updatePrimary:))]
+        fn update_primary_m(&self, _: Option<&AnyObject>) {
+            self.update_primary_action();
+        }
+
+        #[unsafe(method(updateSecondary:))]
+        fn update_secondary_m(&self, _: Option<&AnyObject>) {
+            self.update_secondary_action();
         }
 
         #[unsafe(method(navShelves:))]
@@ -159,12 +205,18 @@ impl WorkbenchView {
             prefs: Cell::new(ptr::null_mut()),
             nav_bar: Cell::new(ptr::null_mut()),
             tab_bar: Cell::new(ptr::null_mut()),
-            split: Cell::new(ptr::null_mut()),
+            body: Cell::new(ptr::null_mut()),
             tree_scroll: Cell::new(ptr::null_mut()),
             tree_stack: Cell::new(ptr::null_mut()),
             term_pane: Cell::new(ptr::null_mut()),
             preview_scroll: Cell::new(ptr::null_mut()),
             preview: Cell::new(ptr::null_mut()),
+            update_dim: Cell::new(ptr::null_mut()),
+            update_card: Cell::new(ptr::null_mut()),
+            update_title: Cell::new(ptr::null_mut()),
+            update_body: Cell::new(ptr::null_mut()),
+            update_primary: Cell::new(ptr::null_mut()),
+            update_secondary: Cell::new(ptr::null_mut()),
             active_id: Cell::new(ptr::null_mut()),
             preview_rel: Cell::new(ptr::null_mut()),
             tree_width: Cell::new(TREE_DEFAULT),
@@ -269,33 +321,39 @@ impl WorkbenchView {
 
     fn build_chrome(&self, mtm: objc2::MainThreadMarker) {
         let root = self.ns();
+        paint_opaque(root, 0.96, 0.94, 0.90);
+
         let nav = NSView::new(mtm);
+        paint_opaque(&nav, 0.96, 0.94, 0.90);
         root.addSubview(&nav);
         self.ivars()
             .nav_bar
             .set(Retained::as_ptr(&nav) as *mut NSView);
 
         let tab = NSView::new(mtm);
+        paint_opaque(&tab, 0.94, 0.92, 0.88);
         root.addSubview(&tab);
         self.ivars()
             .tab_bar
             .set(Retained::as_ptr(&tab) as *mut NSView);
 
-        let split = unsafe { NSSplitView::new(mtm) };
-        split.setVertical(true);
-        split.setDividerStyle(NSSplitViewDividerStyle::Thin);
-        root.addSubview(&split);
-        self.ivars()
-            .split
-            .set(Retained::as_ptr(&split) as *mut NSSplitView);
+        // Plain body — NSSplitView was resetting pane frames after layout_chrome.
+        let body = NSView::new(mtm);
+        paint_opaque(&body, 0.96, 0.94, 0.90);
+        root.addSubview(&body);
+        self.ivars().body.set(Retained::as_ptr(&body) as *mut NSView);
 
         let tree_scroll = unsafe { NSScrollView::new(mtm) };
         tree_scroll.setHasVerticalScroller(true);
+        tree_scroll.setDrawsBackground(true);
+        tree_scroll.setBackgroundColor(&NSColor::colorWithSRGBRed_green_blue_alpha(
+            0.98, 0.97, 0.94, 1.0,
+        ));
         let tree_stack = NSView::new(mtm);
         unsafe {
             tree_scroll.setDocumentView(Some(&tree_stack));
         }
-        split.addSubview(&tree_scroll);
+        body.addSubview(&tree_scroll);
         self.ivars()
             .tree_scroll
             .set(Retained::as_ptr(&tree_scroll) as *mut NSScrollView);
@@ -304,19 +362,24 @@ impl WorkbenchView {
             .set(Retained::as_ptr(&tree_stack) as *mut NSView);
 
         let term = NSView::new(mtm);
-        split.addSubview(&term);
+        paint_opaque(&term, 0.12, 0.14, 0.18);
+        body.addSubview(&term);
         self.ivars()
             .term_pane
             .set(Retained::as_ptr(&term) as *mut NSView);
 
         let preview_scroll = unsafe { NSScrollView::new(mtm) };
         preview_scroll.setHasVerticalScroller(true);
+        preview_scroll.setDrawsBackground(true);
+        preview_scroll.setBackgroundColor(&NSColor::colorWithSRGBRed_green_blue_alpha(
+            0.98, 0.97, 0.94, 1.0,
+        ));
         let preview = unsafe { NSTextView::new(mtm) };
         preview.setEditable(false);
         unsafe {
             preview_scroll.setDocumentView(Some(&preview));
         }
-        split.addSubview(&preview_scroll);
+        body.addSubview(&preview_scroll);
         self.ivars()
             .preview_scroll
             .set(Retained::as_ptr(&preview_scroll) as *mut NSScrollView);
@@ -324,9 +387,11 @@ impl WorkbenchView {
             .preview
             .set(Retained::as_ptr(&preview) as *mut NSTextView);
 
+        self.build_update_screen(mtm, root);
+
         std::mem::forget(nav);
         std::mem::forget(tab);
-        std::mem::forget(split);
+        std::mem::forget(body);
         std::mem::forget(tree_scroll);
         std::mem::forget(tree_stack);
         std::mem::forget(term);
@@ -545,9 +610,14 @@ impl WorkbenchView {
         } else {
             0.0
         };
-        let pw = safe_clamp(self.ivars().preview_width.get(), 120.0, w * 0.45);
-        if let Some(split) = ptr_split(self.ivars().split.get()) {
-            split.setFrame(NSRect {
+        let preview_open = self.preview_rel().is_some();
+        let pw = if preview_open {
+            safe_clamp(self.ivars().preview_width.get(), 120.0, w * 0.45)
+        } else {
+            0.0
+        };
+        if let Some(body) = ptr_view(self.ivars().body.get()) {
+            body.setFrame(NSRect {
                 origin: NSPoint { x: 0.0, y: body_y },
                 size: NSSize {
                     width: w,
@@ -565,7 +635,7 @@ impl WorkbenchView {
                 },
             });
         }
-        let term_w = (w - tw - pw).max(120.0);
+        let term_w = (w - tw - pw).max(80.0);
         if let Some(term) = ptr_view(self.ivars().term_pane.get()) {
             term.setFrame(NSRect {
                 origin: NSPoint { x: tw, y: 0.0 },
@@ -576,17 +646,19 @@ impl WorkbenchView {
             });
         }
         if let Some(prev) = ptr_scroll(self.ivars().preview_scroll.get()) {
+            prev.setHidden(!preview_open);
             prev.setFrame(NSRect {
                 origin: NSPoint {
                     x: tw + term_w,
                     y: 0.0,
                 },
                 size: NSSize {
-                    width: pw,
+                    width: pw.max(1.0),
                     height: body_h,
                 },
             });
         }
+        self.layout_update_screen(w, h);
         self.apply_terminal_surface();
     }
 
@@ -950,17 +1022,440 @@ impl WorkbenchView {
         self.reload_tree();
         self.layout_chrome();
     }
-}
 
-fn ptr_view(p: *mut NSView) -> Option<&'static NSView> {
-    if p.is_null() {
-        None
-    } else {
-        Some(unsafe { &*p })
+    fn build_update_screen(&self, mtm: objc2::MainThreadMarker, root: &NSView) {
+        let dim = NSView::new(mtm);
+        paint_rgba(&dim, 0.08, 0.09, 0.11, 0.55);
+        dim.setHidden(true);
+        root.addSubview(&dim);
+        self.ivars()
+            .update_dim
+            .set(Retained::as_ptr(&dim) as *mut NSView);
+
+        let card = NSView::new(mtm);
+        paint_opaque(&card, 0.98, 0.97, 0.94);
+        dim.addSubview(&card);
+        self.ivars()
+            .update_card
+            .set(Retained::as_ptr(&card) as *mut NSView);
+
+        let title = unsafe { NSTextField::new(mtm) };
+        title.setEditable(false);
+        title.setBezeled(false);
+        title.setDrawsBackground(false);
+        title.setStringValue(&NSString::from_str("Check for Updates"));
+        card.addSubview(&title);
+        self.ivars()
+            .update_title
+            .set(Retained::as_ptr(&title) as *mut NSTextField);
+
+        let body = unsafe { NSTextField::new(mtm) };
+        body.setEditable(false);
+        body.setBezeled(false);
+        body.setDrawsBackground(false);
+        body.setStringValue(&NSString::from_str(""));
+        card.addSubview(&body);
+        self.ivars()
+            .update_body
+            .set(Retained::as_ptr(&body) as *mut NSTextField);
+
+        let primary = Self::make_button(mtm, "Download");
+        self.wire(&primary, sel!(updatePrimary:));
+        card.addSubview(&primary);
+        self.ivars()
+            .update_primary
+            .set(Retained::as_ptr(&primary) as *mut NSButton);
+
+        let secondary = Self::make_button(mtm, "Close");
+        self.wire(&secondary, sel!(updateSecondary:));
+        card.addSubview(&secondary);
+        self.ivars()
+            .update_secondary
+            .set(Retained::as_ptr(&secondary) as *mut NSButton);
+
+        std::mem::forget(dim);
+        std::mem::forget(card);
+        std::mem::forget(title);
+        std::mem::forget(body);
+        std::mem::forget(primary);
+        std::mem::forget(secondary);
+    }
+
+    fn layout_update_screen(&self, w: f64, h: f64) {
+        let Some(dim) = ptr_view(self.ivars().update_dim.get()) else {
+            return;
+        };
+        dim.setFrame(NSRect {
+            origin: NSPoint { x: 0.0, y: 0.0 },
+            size: NSSize {
+                width: w,
+                height: h,
+            },
+        });
+        let card_w = 420.0_f64.min(w - 40.0).max(280.0);
+        let card_h = 220.0_f64.min(h - 40.0).max(160.0);
+        if let Some(card) = ptr_view(self.ivars().update_card.get()) {
+            card.setFrame(NSRect {
+                origin: NSPoint {
+                    x: ((w - card_w) * 0.5).max(12.0),
+                    y: ((h - card_h) * 0.5).max(12.0),
+                },
+                size: NSSize {
+                    width: card_w,
+                    height: card_h,
+                },
+            });
+        }
+        if let Some(title) = ptr_field(self.ivars().update_title.get()) {
+            title.setFrame(NSRect {
+                origin: NSPoint { x: 20.0, y: 16.0 },
+                size: NSSize {
+                    width: card_w - 40.0,
+                    height: 28.0,
+                },
+            });
+        }
+        if let Some(body) = ptr_field(self.ivars().update_body.get()) {
+            body.setFrame(NSRect {
+                origin: NSPoint { x: 20.0, y: 52.0 },
+                size: NSSize {
+                    width: card_w - 40.0,
+                    height: card_h - 110.0,
+                },
+            });
+        }
+        let btn_y = card_h - 44.0;
+        if let Some(secondary) = ptr_button(self.ivars().update_secondary.get()) {
+            secondary.setFrame(NSRect {
+                origin: NSPoint { x: 20.0, y: btn_y },
+                size: NSSize {
+                    width: 100.0,
+                    height: 28.0,
+                },
+            });
+        }
+        if let Some(primary) = ptr_button(self.ivars().update_primary.get()) {
+            primary.setFrame(NSRect {
+                origin: NSPoint {
+                    x: card_w - 140.0,
+                    y: btn_y,
+                },
+                size: NSSize {
+                    width: 120.0,
+                    height: 28.0,
+                },
+            });
+        }
+    }
+
+    fn show_update_screen(&self) {
+        UPDATE_SESSION.store(true, Ordering::Release);
+        *UPDATE_PHASE.lock() = UpdatePhase::Checking;
+        if let Some(dim) = ptr_view(self.ivars().update_dim.get()) {
+            dim.setHidden(false);
+            self.ns().addSubview(dim);
+        }
+        self.render_update_phase();
+        let Some(app) = self.app_handle() else {
+            return;
+        };
+        tauri::async_runtime::spawn(async move {
+            let result = updater::check_for_updates().await;
+            DispatchQueue::main().exec_async(move || {
+                if !UPDATE_SESSION.load(Ordering::Acquire) {
+                    return;
+                }
+                *UPDATE_PHASE.lock() = UpdatePhase::Result(result);
+                if let Some(wb) = workbench_ref() {
+                    wb.render_update_phase();
+                }
+            });
+        });
+        let _ = app;
+    }
+
+    fn hide_update_screen(&self) {
+        UPDATE_SESSION.store(false, Ordering::Release);
+        *UPDATE_PHASE.lock() = UpdatePhase::Hidden;
+        if let Some(dim) = ptr_view(self.ivars().update_dim.get()) {
+            dim.setHidden(true);
+        }
+    }
+
+    fn render_update_phase(&self) {
+        let phase = UPDATE_PHASE.lock().clone();
+        let (body, primary, primary_hidden, secondary) = match &phase {
+            UpdatePhase::Hidden => return,
+            UpdatePhase::Checking => (
+                "Checking for updates…".to_string(),
+                "",
+                true,
+                "Close",
+            ),
+            UpdatePhase::Result(UpdateCheckResult::UpToDate { current, .. }) => (
+                format!("You're up to date ({current})."),
+                "",
+                true,
+                "Close",
+            ),
+            UpdatePhase::Result(UpdateCheckResult::Error { message }) => {
+                (message.clone(), "", true, "Close")
+            }
+            UpdatePhase::Result(UpdateCheckResult::Unsupported {
+                latest,
+                ..
+            }) => (
+                format!(
+                    "Version {latest} is available. In-app install is only supported on macOS — open the release page."
+                ),
+                "Open release",
+                false,
+                "Close",
+            ),
+            UpdatePhase::Result(UpdateCheckResult::Available {
+                current,
+                latest,
+                notes,
+                ..
+            }) => {
+                let mut text = format!("Update available: {latest} (you have {current}).");
+                if let Some(n) = notes {
+                    if !n.trim().is_empty() {
+                        text.push_str("\n\n");
+                        text.push_str(n.trim());
+                    }
+                }
+                (text, "Download", false, "Close")
+            }
+            UpdatePhase::Downloading { result, progress } => {
+                let latest = match result {
+                    UpdateCheckResult::Available { latest, .. } => latest.as_str(),
+                    _ => "update",
+                };
+                (
+                    format!("Downloading {latest}…\n{progress}"),
+                    "",
+                    true,
+                    "Cancel",
+                )
+            }
+            UpdatePhase::Ready {
+                result,
+                install_error,
+                ..
+            } => {
+                let latest = match result {
+                    UpdateCheckResult::Available { latest, .. } => latest.as_str(),
+                    _ => "update",
+                };
+                let mut text =
+                    format!("Version {latest} is ready to install. Paiku will restart after install.");
+                if let Some(err) = install_error {
+                    text.push_str("\n\n");
+                    text.push_str(err);
+                }
+                (text, "Install & Restart", false, "Close")
+            }
+            UpdatePhase::Installing { .. } => (
+                "Installing and restarting…".to_string(),
+                "",
+                true,
+                "Close",
+            ),
+            UpdatePhase::ActionError { message, result } => {
+                let can_retry = matches!(result, Some(UpdateCheckResult::Available { .. }));
+                (
+                    message.clone(),
+                    if can_retry { "Retry download" } else { "" },
+                    !can_retry,
+                    "Close",
+                )
+            }
+        };
+        if let Some(field) = ptr_field(self.ivars().update_body.get()) {
+            field.setStringValue(&NSString::from_str(&body));
+        }
+        if let Some(btn) = ptr_button(self.ivars().update_primary.get()) {
+            btn.setHidden(primary_hidden || primary.is_empty());
+            if !primary.is_empty() {
+                btn.setTitle(&NSString::from_str(primary));
+            }
+        }
+        if let Some(btn) = ptr_button(self.ivars().update_secondary.get()) {
+            btn.setTitle(&NSString::from_str(secondary));
+            btn.setHidden(matches!(phase, UpdatePhase::Installing { .. }));
+        }
+        let bounds = self.ns().bounds();
+        self.layout_update_screen(bounds.size.width, bounds.size.height);
+    }
+
+    fn update_primary_action(&self) {
+        let phase = UPDATE_PHASE.lock().clone();
+        match phase {
+            UpdatePhase::Result(UpdateCheckResult::Available {
+                asset_url,
+                asset_digest,
+                ..
+            })
+            | UpdatePhase::ActionError {
+                result: Some(UpdateCheckResult::Available {
+                    asset_url,
+                    asset_digest,
+                    ..
+                }),
+                ..
+            } => {
+                let result = match UPDATE_PHASE.lock().clone() {
+                    UpdatePhase::Result(r) => r,
+                    UpdatePhase::ActionError {
+                        result: Some(r), ..
+                    } => r,
+                    _ => return,
+                };
+                *UPDATE_PHASE.lock() = UpdatePhase::Downloading {
+                    result: result.clone(),
+                    progress: "Starting download…".into(),
+                };
+                self.render_update_phase();
+                let Some(app) = self.app_handle() else {
+                    return;
+                };
+                let digest = asset_digest.clone();
+                let url = asset_url.clone();
+                tauri::async_runtime::spawn(async move {
+                    let cancel = app.state::<Arc<DownloadCancelState>>();
+                    let outcome = updater::download_update(
+                        app.clone(),
+                        cancel,
+                        url,
+                        digest,
+                    )
+                    .await;
+                    DispatchQueue::main().exec_async(move || {
+                        if !UPDATE_SESSION.load(Ordering::Acquire) {
+                            return;
+                        }
+                        match outcome {
+                            Ok(done) => {
+                                *UPDATE_PHASE.lock() = UpdatePhase::Ready {
+                                    result,
+                                    dmg_path: done.path,
+                                    install_error: None,
+                                };
+                            }
+                            Err(message) => {
+                                if message.to_ascii_lowercase().contains("cancel") {
+                                    if let Some(wb) = workbench_ref() {
+                                        wb.hide_update_screen();
+                                    }
+                                    return;
+                                }
+                                *UPDATE_PHASE.lock() = UpdatePhase::ActionError {
+                                    message,
+                                    result: Some(result),
+                                };
+                            }
+                        }
+                        if let Some(wb) = workbench_ref() {
+                            wb.render_update_phase();
+                        }
+                    });
+                });
+            }
+            UpdatePhase::Result(UpdateCheckResult::Unsupported { release_url, .. }) => {
+                let url = release_url.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = updater::open_release_page(url).await;
+                });
+            }
+            UpdatePhase::Ready {
+                result,
+                dmg_path,
+                ..
+            } => {
+                *UPDATE_PHASE.lock() = UpdatePhase::Installing {
+                    result: result.clone(),
+                    dmg_path: dmg_path.clone(),
+                };
+                self.render_update_phase();
+                let Some(app) = self.app_handle() else {
+                    return;
+                };
+                let restart = self.restart_state_snapshot();
+                let dmg_for_err = dmg_path.clone();
+                tauri::async_runtime::spawn(async move {
+                    let outcome =
+                        updater::install_and_restart(app.clone(), dmg_path, restart).await;
+                    if let Err(message) = outcome {
+                        DispatchQueue::main().exec_async(move || {
+                            *UPDATE_PHASE.lock() = UpdatePhase::Ready {
+                                result,
+                                dmg_path: dmg_for_err,
+                                install_error: Some(message),
+                            };
+                            if let Some(wb) = workbench_ref() {
+                                wb.render_update_phase();
+                            }
+                        });
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn update_secondary_action(&self) {
+        let phase = UPDATE_PHASE.lock().clone();
+        match phase {
+            UpdatePhase::Downloading { .. } => {
+                if let Some(app) = self.app_handle() {
+                    let cancel = Arc::clone(&app.state::<Arc<DownloadCancelState>>());
+                    if let Some(path) = cancel.request_cancel() {
+                        tauri::async_runtime::spawn(async move {
+                            let _ = tokio::fs::remove_file(path).await;
+                        });
+                    }
+                }
+                self.hide_update_screen();
+            }
+            UpdatePhase::Installing { .. } => {}
+            _ => self.hide_update_screen(),
+        }
+    }
+
+    fn restart_state_snapshot(&self) -> RestartState {
+        let list = self.sessions().map(|s| s.list()).unwrap_or_default();
+        let active_id = self.active_session_id();
+        let active_index = active_id
+            .as_ref()
+            .and_then(|id| list.iter().position(|s| &s.id == id))
+            .unwrap_or(0);
+        RestartState {
+            version: 1,
+            route: "/terminal".into(),
+            terminals: list
+                .iter()
+                .map(|s| crate::restart_state::RestartTerminal {
+                    title: s.title.clone(),
+                    cwd: None,
+                })
+                .collect(),
+            active_index,
+            saved_at: chrono::Utc::now().to_rfc3339(),
+        }
     }
 }
 
-fn ptr_split(p: *mut NSSplitView) -> Option<&'static NSSplitView> {
+fn workbench_ref() -> Option<&'static WorkbenchView> {
+    let ptr = WORKBENCH.load(Ordering::Acquire);
+    if ptr.is_null() {
+        None
+    } else {
+        Some(unsafe { &*(ptr as *const WorkbenchView) })
+    }
+}
+
+fn ptr_view(p: *mut NSView) -> Option<&'static NSView> {
     if p.is_null() {
         None
     } else {
@@ -981,6 +1476,44 @@ fn ptr_text(p: *mut NSTextView) -> Option<&'static NSTextView> {
         None
     } else {
         Some(unsafe { &*p })
+    }
+}
+
+fn ptr_field(p: *mut NSTextField) -> Option<&'static NSTextField> {
+    if p.is_null() {
+        None
+    } else {
+        Some(unsafe { &*p })
+    }
+}
+
+fn ptr_button(p: *mut NSButton) -> Option<&'static NSButton> {
+    if p.is_null() {
+        None
+    } else {
+        Some(unsafe { &*p })
+    }
+}
+
+fn paint_opaque(view: &NSView, r: f64, g: f64, b: f64) {
+    view.setWantsLayer(true);
+    let color = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0);
+    if let Some(layer) = view.layer() {
+        unsafe {
+            let cg: *const std::ffi::c_void = msg_send![&*color, CGColor];
+            let _: () = msg_send![&*layer, setBackgroundColor: cg];
+        }
+    }
+}
+
+fn paint_rgba(view: &NSView, r: f64, g: f64, b: f64, a: f64) {
+    view.setWantsLayer(true);
+    let color = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, a);
+    if let Some(layer) = view.layer() {
+        unsafe {
+            let cg: *const std::ffi::c_void = msg_send![&*color, CGColor];
+            let _: () = msg_send![&*layer, setBackgroundColor: cg];
+        }
     }
 }
 
@@ -1025,8 +1558,8 @@ fn find_webview(content: &NSView) -> Option<Retained<NSView>> {
 
 /// Activate/deactivate the native Terminal workbench. Returns true on macOS.
 ///
-/// Must run AppKit mutations on the main thread. Tauri commands often arrive
-/// off-main; returning early left the workbench covering Update dialog buttons.
+/// Must run AppKit mutations on the main thread. `chrome_obscured` is ignored for
+/// visibility — Update uses a native screen over Ghostty instead of swapping WKWebView.
 pub fn set_route_active(
     app: &AppHandle,
     window: &WebviewWindow,
@@ -1036,16 +1569,9 @@ pub fn set_route_active(
     active: bool,
     chrome_obscured: bool,
 ) -> bool {
+    let _ = chrome_obscured;
     if objc2::MainThreadMarker::new().is_some() {
-        return set_route_active_on_main(
-            app,
-            window,
-            sessions,
-            surface,
-            prefs,
-            active,
-            chrome_obscured,
-        );
+        return set_route_active_on_main(app, window, sessions, surface, prefs, active);
     }
     let app = app.clone();
     let window = window.clone();
@@ -1062,7 +1588,6 @@ pub fn set_route_active(
             &surface,
             &prefs,
             active,
-            chrome_obscured,
         );
     });
     let ok = *out.lock();
@@ -1076,12 +1601,9 @@ fn set_route_active_on_main(
     surface: &Arc<SurfaceHub>,
     prefs: &Arc<Mutex<TerminalPrefs>>,
     active: bool,
-    chrome_obscured: bool,
 ) -> bool {
-    let show = active && !chrome_obscured;
-    // Route "active for Terminal features" even while chrome is obscured, so
-    // prefs/paste helpers still know we own Terminal — but the view is hidden.
-    ROUTE_ACTIVE.store(active && !chrome_obscured, Ordering::Release);
+    let show = active;
+    ROUTE_ACTIVE.store(active, Ordering::Release);
 
     let Ok(content_ptr) = window.ns_view() else {
         return false;
@@ -1121,9 +1643,9 @@ fn set_route_active_on_main(
     let wb = unsafe { &*(wb_ptr as *const WorkbenchView) };
 
     if show {
-        // Cover the webview with the workbench.
+        // Hide WKWebView entirely — opaque workbench owns the route.
         if let Some(wv) = find_webview(content) {
-            wv.setHidden(false);
+            wv.setHidden(true);
         }
         wb.ns().setHidden(false);
         wb.ns().setFrame(content.bounds());
@@ -1141,17 +1663,17 @@ fn set_route_active_on_main(
             wb.rebuild_tabs(mtm);
             wb.layout_chrome();
         }
+        wb.ns().setNeedsLayout(true);
+        wb.ns().layoutSubtreeIfNeeded();
     } else {
-        // Update dialog / leave Terminal: Ghostty + workbench must not eat clicks.
+        wb.hide_update_screen();
         #[cfg(ghostty_kit)]
         surface.hide_ghostty();
         wb.ns().setHidden(true);
-        // Bring WKWebView above any leftover native siblings for modal hit-testing.
         if let Some(wv) = find_webview(content) {
             wv.setHidden(false);
             content.addSubview(&wv);
         } else if content_is_webview(content) {
-            // ns_view() is the WKWebView itself — just keep workbench hidden under it.
             content.setHidden(false);
         }
     }
@@ -1187,12 +1709,58 @@ pub fn refresh_workspace(prefs: &Arc<Mutex<TerminalPrefs>>, sessions: &Arc<Termi
 
 /// Open the native preferences alert (menu Preferences… while Terminal is active).
 pub fn open_preferences() {
-    let ptr = WORKBENCH.load(Ordering::Acquire);
-    if ptr.is_null() || !ROUTE_ACTIVE.load(Ordering::Acquire) {
+    let Some(wb) = workbench_ref() else {
+        return;
+    };
+    if !ROUTE_ACTIVE.load(Ordering::Acquire) {
         return;
     }
-    let wb = unsafe { &*(ptr as *const WorkbenchView) };
     wb.show_preferences();
+}
+
+/// Native Update screen over the workbench (keeps Ghostty visible underneath).
+pub fn open_update_screen() {
+    let open = || {
+        let Some(wb) = workbench_ref() else {
+            return false;
+        };
+        if !ROUTE_ACTIVE.load(Ordering::Acquire) {
+            return false;
+        }
+        wb.show_update_screen();
+        true
+    };
+    if objc2::MainThreadMarker::new().is_some() {
+        let _ = open();
+        return;
+    }
+    DispatchQueue::main().exec_async(move || {
+        let _ = open();
+    });
+}
+
+/// True when the native Update screen handled the request.
+pub fn try_open_update_screen() -> bool {
+    if !ROUTE_ACTIVE.load(Ordering::Acquire) || WORKBENCH.load(Ordering::Acquire).is_null() {
+        return false;
+    }
+    if objc2::MainThreadMarker::new().is_some() {
+        if let Some(wb) = workbench_ref() {
+            wb.show_update_screen();
+            return true;
+        }
+        return false;
+    }
+    let opened = Arc::new(Mutex::new(false));
+    let opened_main = Arc::clone(&opened);
+    DispatchQueue::main().exec_sync(move || {
+        if let Some(wb) = workbench_ref() {
+            wb.show_update_screen();
+            *opened_main.lock() = true;
+        }
+    });
+    let ok = *opened.lock();
+    ok
 }
 
 const THEME_CYCLE: &[&str] = &[

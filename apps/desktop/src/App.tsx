@@ -9,6 +9,7 @@ import { UpdateDialog } from "./components/UpdateDialog";
 import { takeRestartStateOnce } from "./lib/restartStateLatch";
 import {
   checkForUpdates,
+  openUpdateUi,
   pickWorkspaceFolder,
   setTerminalRouteActive,
   type RestartState,
@@ -38,6 +39,7 @@ export function App() {
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    // Desk/Skills/MCP: React dialog. Terminal workbench opens native Update screen in Rust.
     void listenUpdaterOpen(() => setUpdateOpen(true)).then((fn) => {
       unlisten = fn;
     });
@@ -48,7 +50,8 @@ export function App() {
 
   useEffect(() => {
     let cancelled = false;
-    void setTerminalRouteActive(onTerminal, updateOpen)
+    // Never obscure/hide the native workbench for Update — Ghostty stays up.
+    void setTerminalRouteActive(onTerminal, false)
       .then((native) => {
         if (!cancelled) setNativeTerminal(native);
       })
@@ -58,7 +61,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [onTerminal, updateOpen]);
+  }, [onTerminal]);
 
   useEffect(() => {
     let unlistenNav: (() => void) | undefined;
@@ -153,7 +156,10 @@ export function App() {
         <UpdateBanner
           current={banner.current}
           latest={banner.latest}
-          onView={() => setUpdateOpen(true)}
+          onView={() => {
+            if (nativeTerminal) void openUpdateUi();
+            else setUpdateOpen(true);
+          }}
           onDismiss={() => setBannerDismissed(true)}
         />
       ) : null}

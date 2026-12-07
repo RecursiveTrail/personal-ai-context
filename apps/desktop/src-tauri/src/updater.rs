@@ -304,7 +304,7 @@ impl DownloadCancelState {
     }
 
     /// Mark cancelled and return the partial path (if any) for cleanup.
-    fn request_cancel(&self) -> Option<PathBuf> {
+    pub fn request_cancel(&self) -> Option<PathBuf> {
         self.cancelled.store(true, Ordering::SeqCst);
         self.path.lock().clone()
     }

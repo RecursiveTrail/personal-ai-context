@@ -4,6 +4,16 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.3.13] - 2026-12-07
+
+### Fixed
+
+- Terminal pane was a thin Ghostty strip: `NSSplitView` overwrote manual pane frames after layout, and a transparent workbench left WKWebView bleeding through. Workbench now uses a plain body host, opaque backgrounds, and hides WKWebView while Terminal is active.
+
+### Changed
+
+- Update UI on the native Terminal route is a dimmed AppKit screen over Ghostty (no WKWebView swap / Ghostty hide). Desk/Skills/MCP still use the React Update dialog.
+
 ## [0.3.12] - 2026-12-07
 
 ### Fixed

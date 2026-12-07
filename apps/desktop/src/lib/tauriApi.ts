@@ -240,6 +240,9 @@ export type DownloadProgress = {
   total: number | null;
 };
 
+/** Native Update screen on Terminal workbench; React dialog otherwise. */
+export const openUpdateUi = () => invoke<void>("open_update_ui");
+
 export const checkForUpdates = () => invoke<UpdateCheckResult>("check_for_updates");
 
 export const downloadUpdate = (assetUrl: string, assetDigest: string | null) =>
