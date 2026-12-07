@@ -34,10 +34,11 @@ pub fn install_menus(app: &NSApplication, mtm: MainThreadMarker, actions: &MenuA
     let app_menu_item = NSMenuItem::new(mtm);
     let app_menu = NSMenu::new(mtm);
     unsafe {
+        // Standard About panel (name + CFBundleShortVersionString from Info.plist).
         app_menu.addItem(&NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
             &NSString::from_str("About Paiku"),
-            None,
+            Some(sel!(orderFrontStandardAboutPanel:)),
             &NSString::from_str(""),
         ));
         app_menu.addItem(&NSMenuItem::separatorItem(mtm));

@@ -4,6 +4,14 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-07
+
+### Fixed
+
+- **About Paiku** menu item was disabled (no action). Wired to the standard AppKit About panel (`orderFrontStandardAboutPanel:`).
+
+Pack format: **unchanged**.
+
 ## [0.4.4] - 2026-12-07
 
 ### Changed
