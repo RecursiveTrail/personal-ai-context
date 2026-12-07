@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-07
+
+### Fixed
+
+- Native app hung at launch (“Application Not Responding”): `show_route(*state.route.lock())` held a non-reentrant `parking_lot` mutex across `show_route`, which locked the same mutex again. Drop the guard before the call.
+
 ## [0.4.0] - 2026-12-07
 
 ### Added

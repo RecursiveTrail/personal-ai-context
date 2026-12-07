@@ -626,7 +626,10 @@ impl AppDelegate {
         }
 
         self.layout_chrome();
-        self.show_route(*state.route.lock());
+        // Drop the route lock before show_route — parking_lot Mutex is not reentrant,
+        // and show_route locks route again (held-guard-across-call = launch deadlock / ANR).
+        let initial_route = *state.route.lock();
+        self.show_route(initial_route);
 
         unsafe {
             window.makeKeyAndOrderFront(None);
