@@ -18,6 +18,8 @@ use parking_lot::Mutex;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::{c_void, CString};
+use std::io::Write;
+use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::Once;
@@ -587,6 +589,9 @@ struct Pane {
 
 pub struct GhosttyPanes {
     app: Mutex<Option<ghostty_ffi::ghostty_app_t>>,
+    /// Ghostty app retains config pointers — keep the initial config alive for process life.
+    #[allow(dead_code)]
+    app_cfg: Mutex<Option<ghostty_ffi::ghostty_config_t>>,
     panes: Mutex<HashMap<String, Pane>>,
     active: Mutex<Option<String>>,
 }
@@ -679,6 +684,7 @@ impl GhosttyPanes {
     pub fn new() -> Self {
         Self {
             app: Mutex::new(None),
+            app_cfg: Mutex::new(None),
             panes: Mutex::new(HashMap::new()),
             active: Mutex::new(None),
         }
@@ -713,14 +719,37 @@ impl GhosttyPanes {
                 close_surface_cb: None,
             };
             let app = ghostty_ffi::app_new(&runtime, cfg);
-            ghostty_ffi::config_free(cfg);
             if app.is_null() {
+                ghostty_ffi::config_free(cfg);
                 return Err("ghostty_app_new failed".into());
             }
+            // libghostty keeps borrowing the config after app_new — do NOT free it
+            // (desktop `_leak_cfg` pattern; freeing caused surface_new → null).
+            *self.app_cfg.lock() = Some(cfg);
             GHOSTTY_APP.store(app as *mut c_void, Ordering::Release);
             *slot = Some(app);
             Ok(app)
         }
+    }
+
+    /// Convert panes-local bounds into window content-view coordinates and attach
+    /// the Metal host there. Nested workbench parents make `ghostty_surface_new`
+    /// return null on this GhosttyKit (same finding as desktop workbench).
+    fn content_frame_for_parent(parent: &NSView) -> Result<(Retained<NSView>, NSRect), String> {
+        let Some(window) = parent.window() else {
+            return Err("ghostty_deferred: parent has no NSWindow yet".into());
+        };
+        let Some(content) = window.contentView() else {
+            return Err("ghostty_deferred: window has no content view".into());
+        };
+        let frame = parent.convertRect_toView(parent.bounds(), Some(&content));
+        if frame.size.width < 2.0 || frame.size.height < 2.0 {
+            return Err(format!(
+                "ghostty_deferred: content frame too small ({:.1}x{:.1})",
+                frame.size.width, frame.size.height
+            ));
+        }
+        Ok((content, frame))
     }
 
     pub fn show_in_parent(
@@ -730,17 +759,48 @@ impl GhosttyPanes {
         parent: &NSView,
         cwd: &str,
     ) -> Result<(), String> {
-        let app = self.ensure_app()?;
-        let bounds = parent.bounds();
+        let (content, frame) = Self::content_frame_for_parent(parent)?;
+        let Some(window) = parent.window() else {
+            return Err("ghostty_deferred: parent has no NSWindow yet".into());
+        };
+        let app = self.ensure_app().map_err(|e| {
+            log_ghostty_failure("app_new", &e, cwd, frame, None);
+            e
+        })?;
+        let scale = window.backingScaleFactor().max(1.0);
         let mut panes = self.panes.lock();
 
         if !panes.contains_key(session_id) {
             let host = GhosttyHostView::create(mtm);
-            unsafe {
-                host.ns().setFrame(bounds);
-                parent.addSubview(host.ns());
-            }
-            let nsview_ptr = Retained::as_ptr(&host) as *mut c_void;
+            // Attach to window content view (content-local frame of panes). Nested
+            // workbench parents make Metal surface_new return null on this kit.
+            host.ns().setWantsLayer(true);
+            host.ns().setFrame(frame);
+            content.addSubview(host.ns());
+            host.ns().setNeedsLayout(true);
+            host.ns().layoutSubtreeIfNeeded();
+            let nsview_ptr = host.ns() as *const NSView as *mut c_void;
+            let shell = resolve_shell();
+            let shell_c = CString::new(shell.to_string_lossy().as_ref()).ok();
+            let cwd_c = if cwd.is_empty() {
+                None
+            } else {
+                CString::new(cwd).ok()
+            };
+            let term_k = CString::new("TERM").unwrap();
+            let term_v = CString::new("xterm-256color").unwrap();
+            let color_k = CString::new("COLORTERM").unwrap();
+            let color_v = CString::new("truecolor").unwrap();
+            let mut env = [
+                ghostty_sys::ghostty_env_var_s {
+                    key: term_k.as_ptr(),
+                    value: term_v.as_ptr(),
+                },
+                ghostty_sys::ghostty_env_var_s {
+                    key: color_k.as_ptr(),
+                    value: color_v.as_ptr(),
+                },
+            ];
             let surface = unsafe {
                 let mut surface_cfg = ghostty_ffi::surface_config_new();
                 surface_cfg.platform_tag = ghostty_sys::ghostty_platform_e_GHOSTTY_PLATFORM_MACOS;
@@ -750,36 +810,79 @@ impl GhosttyPanes {
                     },
                 };
                 surface_cfg.userdata = nsview_ptr;
-                let _ = cwd;
+                surface_cfg.scale_factor = scale;
+                surface_cfg.font_size = 14.0;
+                surface_cfg.working_directory = cwd_c
+                    .as_ref()
+                    .map(|c| c.as_ptr())
+                    .unwrap_or(ptr::null());
+                // Null `command` caused surface_new → null on this GhosttyKit after
+                // workbench cutover (desktop found the same); always pass $SHELL.
+                surface_cfg.command = shell_c
+                    .as_ref()
+                    .map(|c| c.as_ptr())
+                    .unwrap_or(ptr::null());
+                surface_cfg.env_vars = env.as_mut_ptr();
+                surface_cfg.env_var_count = env.len();
+                surface_cfg.initial_input = ptr::null();
+                surface_cfg.wait_after_command = false;
+                surface_cfg.context =
+                    ghostty_sys::ghostty_surface_context_e_GHOSTTY_SURFACE_CONTEXT_WINDOW;
                 ghostty_ffi::surface_new(app, &surface_cfg)
             };
+            // Keep CStrings alive through surface_new.
+            drop((cwd_c, shell_c, term_k, term_v, color_k, color_v));
             if surface.is_null() {
-                return Err("ghostty_surface_new failed".into());
+                host.ns().removeFromSuperview();
+                let detail = format!(
+                    "ghostty_surface_new failed (step=surface_new, shell={}, cwd={}, frame={:.0}x{:.0}, scale={scale:.2}, nsview={nsview_ptr:?}, attach=content_view)",
+                    resolve_shell().display(),
+                    if cwd.is_empty() { "(empty)" } else { cwd },
+                    frame.size.width,
+                    frame.size.height
+                );
+                log_ghostty_failure(
+                    "surface_new",
+                    &detail,
+                    cwd,
+                    frame,
+                    Some(nsview_ptr),
+                );
+                return Err(detail);
             }
             host.ivars().surface.set(surface as *mut c_void);
+            let w_px = (frame.size.width * scale).max(1.0) as u32;
+            let h_px = (frame.size.height * scale).max(1.0) as u32;
             unsafe {
-                let w = bounds.size.width.max(1.0) as u32;
-                let h = bounds.size.height.max(1.0) as u32;
-                ghostty_ffi::surface_set_size(surface, w, h);
+                ghostty_ffi::surface_set_content_scale(surface, scale, scale);
+                ghostty_ffi::surface_set_size(surface, w_px, h_px);
+                ghostty_ffi::surface_set_occlusion(surface, false);
                 ghostty_ffi::surface_set_focus(surface, true);
+                ghostty_ffi::app_tick(app);
             }
             kick_surface_paint(surface);
             host.claim_focus();
             panes.insert(session_id.to_string(), Pane { host, surface });
-            if !cwd.is_empty() {
-                let _ = self.inject_text_locked(
-                    &panes,
-                    session_id,
-                    &format!("cd {}\n", shell_quote(cwd)),
-                );
-            }
+            eprintln!(
+                "ghostty surface ok session={session_id} size={w_px}x{h_px} scale={scale:.2} shell={} attach=content_view",
+                resolve_shell().display()
+            );
         } else if let Some(pane) = panes.get(session_id) {
+            let w_px = (frame.size.width * scale).max(1.0) as u32;
+            let h_px = (frame.size.height * scale).max(1.0) as u32;
+            // Keep host on content view above chrome after layout rebuilds.
+            let needs_reattach = unsafe {
+                pane.host.ns().superview().as_deref() != Some(content.as_ref())
+            };
+            if needs_reattach {
+                content.addSubview(pane.host.ns());
+            }
+            pane.host.ns().setFrame(frame);
+            pane.host.ns().setHidden(false);
             unsafe {
-                pane.host.ns().setFrame(bounds);
-                pane.host.ns().setHidden(false);
-                let w = bounds.size.width.max(1.0) as u32;
-                let h = bounds.size.height.max(1.0) as u32;
-                ghostty_ffi::surface_set_size(pane.surface, w, h);
+                ghostty_ffi::surface_set_content_scale(pane.surface, scale, scale);
+                ghostty_ffi::surface_set_size(pane.surface, w_px, h_px);
+                ghostty_ffi::surface_set_occlusion(pane.surface, false);
                 ghostty_ffi::surface_set_focus(pane.surface, true);
             }
             kick_surface_paint(pane.surface);
@@ -787,9 +890,7 @@ impl GhosttyPanes {
         }
 
         for (id, pane) in panes.iter() {
-            unsafe {
-                pane.host.ns().setHidden(id != session_id);
-            }
+            pane.host.ns().setHidden(id != session_id);
         }
         *self.active.lock() = Some(session_id.to_string());
         TICK_PENDING.store(true, Ordering::Release);
@@ -797,21 +898,48 @@ impl GhosttyPanes {
         Ok(())
     }
 
+    pub fn has_surface(&self, session_id: &str) -> bool {
+        self.panes.lock().contains_key(session_id)
+    }
+
+    pub fn hide_all(&self) {
+        let panes = self.panes.lock();
+        for pane in panes.values() {
+            unsafe {
+                pane.host.ns().setHidden(true);
+            }
+        }
+    }
+
     pub fn layout_active(&self, parent: &NSView) {
         let active = self.active.lock().clone();
         let Some(id) = active else {
             return;
         };
+        let Ok((content, frame)) = Self::content_frame_for_parent(parent) else {
+            return;
+        };
+        let scale = parent
+            .window()
+            .map(|w| w.backingScaleFactor())
+            .unwrap_or(2.0)
+            .max(1.0);
         let panes = self.panes.lock();
         let Some(pane) = panes.get(&id) else {
             return;
         };
-        let bounds = parent.bounds();
+        let needs_reattach = unsafe {
+            pane.host.ns().superview().as_deref() != Some(content.as_ref())
+        };
+        if needs_reattach {
+            content.addSubview(pane.host.ns());
+        }
+        pane.host.ns().setFrame(frame);
+        let w_px = (frame.size.width * scale).max(1.0) as u32;
+        let h_px = (frame.size.height * scale).max(1.0) as u32;
         unsafe {
-            pane.host.ns().setFrame(bounds);
-            let w = bounds.size.width.max(1.0) as u32;
-            let h = bounds.size.height.max(1.0) as u32;
-            ghostty_ffi::surface_set_size(pane.surface, w, h);
+            ghostty_ffi::surface_set_content_scale(pane.surface, scale, scale);
+            ghostty_ffi::surface_set_size(pane.surface, w_px, h_px);
         }
         kick_surface_paint(pane.surface);
         TICK_PENDING.store(true, Ordering::Release);
@@ -893,6 +1021,86 @@ impl GhosttyPanes {
     }
 }
 
-fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
+/// Prefer `$SHELL` when it points at a real binary; else `/bin/zsh`.
+pub fn resolve_shell() -> PathBuf {
+    std::env::var_os("SHELL")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("/bin/zsh"))
+}
+
+pub fn is_deferred_ghostty_error(err: &str) -> bool {
+    err.starts_with("ghostty_deferred:")
+}
+
+fn log_ghostty_failure(
+    step: &str,
+    detail: &str,
+    cwd: &str,
+    bounds: NSRect,
+    nsview: Option<*mut c_void>,
+) {
+    let theme = paiku_host::paiku_config::config_dir()
+        .ok()
+        .map(|d| d.join("ghostty-theme.conf"))
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "(no config dir)".into());
+    let ue_hint = std::process::Command::new("ps")
+        .args(["-axo", "stat,command"])
+        .output()
+        .ok()
+        .and_then(|o| {
+            let text = String::from_utf8_lossy(&o.stdout);
+            let ue = text
+                .lines()
+                .filter(|l| l.contains("UE") && (l.contains("Paiku") || l.contains("paiku") || l.contains("personal-os")))
+                .count();
+            (ue > 0).then(|| format!(" ue_zombie_procs={ue} (reboot may be required to free Metal)"))
+        })
+        .unwrap_or_default();
+    let line = format!(
+        "ghostty fail step={step} detail={detail} cwd={} bounds={:.1}x{:.1} nsview={nsview:?} theme_conf={theme}{ue_hint}",
+        if cwd.is_empty() { "(empty)" } else { cwd },
+        bounds.size.width,
+        bounds.size.height,
+    );
+    eprintln!("{line}");
+    let path = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join(".paiku")
+        .join("paiku-crash.log");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let stamped = format!(
+        "{} {line}\n",
+        chrono::Utc::now().to_rfc3339().replace('\n', " ")
+    );
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut f| f.write_all(stamped.as_bytes()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_shell_points_at_existing_binary() {
+        let shell = resolve_shell();
+        assert!(shell.is_file(), "shell missing: {}", shell.display());
+    }
+
+    #[test]
+    fn deferred_errors_are_classified() {
+        assert!(is_deferred_ghostty_error(
+            "ghostty_deferred: parent has no NSWindow yet"
+        ));
+        assert!(!is_deferred_ghostty_error(
+            "ghostty_surface_new failed (step=surface_new)"
+        ));
+    }
 }

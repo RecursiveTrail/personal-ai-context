@@ -985,6 +985,13 @@ impl AppDelegate {
             window.makeKeyAndOrderFront(None);
             let _: () = msg_send![&*app, activateIgnoringOtherApps: true];
         }
+        // Ghostty surface_new needs a windowed panes view — create/activate after orderFront.
+        if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+            if let Some(t) = slot.as_mut() {
+                t.relayout();
+                t.activate_focused();
+            }
+        }
         self.ivars().bootstrapping.set(false);
 
         // Alerts only after the window is up — modal alerts during launch break open(1).
@@ -1617,6 +1624,11 @@ for w in info {{
                 if let Some(c) = connect.as_ref() {
                     c.view().setHidden(route != Route::Connect);
                 }
+            }
+        }
+        if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+            if let Some(t) = slot.as_mut() {
+                t.set_route_visible(route == Route::Terminal);
             }
         }
         if route == Route::Shelves {

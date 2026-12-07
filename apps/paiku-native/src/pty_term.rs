@@ -6,13 +6,13 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use uuid::Uuid;
 
 pub struct PtySession {
     pub id: String,
     pub title: String,
     pub cwd: PathBuf,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    output: Arc<Mutex<Vec<u8>>>,
     _master: Box<dyn MasterPty + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
 }
@@ -30,7 +30,15 @@ impl PtyHub {
         })
     }
 
-    pub fn create(&self, cwd: &Path) -> Result<String, String> {
+    pub fn has(&self, id: &str) -> bool {
+        self.inner.lock().contains_key(id)
+    }
+
+    /// Create (or no-op if already present) a PTY keyed by the Terminal tab id.
+    pub fn create(&self, id: &str, cwd: &Path) -> Result<(), String> {
+        if self.inner.lock().contains_key(id) {
+            return Ok(());
+        }
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -48,7 +56,6 @@ impl PtyHub {
         let killer = child.clone_killer();
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-        let id = Uuid::new_v4().to_string();
         let index = {
             let mut n = self.next_index.lock();
             let i = *n;
@@ -56,34 +63,48 @@ impl PtyHub {
             i
         };
         let title = format!("Terminal {index}");
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let output_bg = output.clone();
         {
             let mut map = self.inner.lock();
             map.insert(
-                id.clone(),
+                id.to_string(),
                 PtySession {
-                    id: id.clone(),
+                    id: id.to_string(),
                     title: title.clone(),
                     cwd: cwd.to_path_buf(),
                     writer: Arc::new(Mutex::new(writer)),
+                    output,
                     _master: pair.master,
                     killer,
                 },
             );
         }
-        // Drain reader on a background thread (TermView / UI can poll later).
-        let drain_id = id.clone();
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
-                    Ok(_) => {}
+                    Ok(n) => {
+                        output_bg.lock().extend_from_slice(&buf[..n]);
+                    }
                     Err(_) => break,
                 }
             }
-            let _ = drain_id;
         });
-        Ok(id)
+        Ok(())
+    }
+
+    pub fn take_output(&self, id: &str) -> Vec<u8> {
+        let map = self.inner.lock();
+        let Some(session) = map.get(id) else {
+            return Vec::new();
+        };
+        let mut out = session.output.lock();
+        if out.is_empty() {
+            return Vec::new();
+        }
+        std::mem::take(&mut *out)
     }
 
     pub fn write(&self, id: &str, data: &[u8]) -> Result<(), String> {

@@ -4,6 +4,19 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.9] - 2026-12-08
+
+### Fixed
+
+- Ghostty surface create: defer until windowed, retain app config, attach Metal host to content view, pass shell/env/scale — reduces false `ghostty_surface_new` failures.
+- Structured Ghostty failure diagnostics (step, frame size, attach target, `ue_zombie_procs` Metal-wedge hint).
+
+### Added
+
+- Usable **TermView + PTY** fallback that fills the panes box when Ghostty cannot start (`PAIKU_GHOSTTY=0` or surface miss); Preferences theme Save applies to Ghostty and TermView.
+
+Pack format: **unchanged**.
+
 ## [0.4.8] - 2026-12-08
 
 ### Added

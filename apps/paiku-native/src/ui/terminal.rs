@@ -6,6 +6,7 @@
 
 use crate::pty_term::PtyHub;
 use crate::state::{home_cwd, AppState, TabState};
+use crate::term_view::TermViewHost;
 use crate::ui::actions::wire_button;
 use crate::ui::file_tree::FileTreePanel;
 use crate::ui::preview_text::{self, enable_preview_hscroll};
@@ -34,7 +35,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 #[cfg(ghostty_kit)]
-use crate::ghostty_pane::GhosttyPanes;
+use crate::ghostty_pane::{self, GhosttyPanes};
 
 pub struct TerminalController {
     pub root: Retained<NSView>,
@@ -65,6 +66,9 @@ pub struct TerminalController {
     split_preview: Retained<PaneSplitter>,
     state: Arc<AppState>,
     pty: Arc<PtyHub>,
+    term_view: TermViewHost,
+    /// True once we permanently fell back to TermView for this process (real failure / env).
+    pty_fallback: bool,
     #[cfg(ghostty_kit)]
     ghostty: Arc<GhosttyPanes>,
     /// Fraction of total width for file explorer when open (default 0.25).
@@ -228,6 +232,8 @@ impl TerminalController {
             tab_bar.addSubview(&btn_close_tab);
         }
 
+        let pty = PtyHub::new();
+        let term_view = TermViewHost::new(mtm, pty.clone());
         let mut me = Self {
             root,
             panes,
@@ -256,7 +262,9 @@ impl TerminalController {
             split_tree,
             split_preview,
             state,
-            pty: PtyHub::new(),
+            pty,
+            term_view,
+            pty_fallback: false,
             #[cfg(ghostty_kit)]
             ghostty: Arc::new(GhosttyPanes::new()),
             tree_frac,
@@ -267,8 +275,10 @@ impl TerminalController {
             mtm,
             tab_target: None,
         };
-        me.ensure_initial_tab();
+        // Layout panes first; Ghostty create is deferred until the view is windowed
+        // (activate again after makeKeyAndOrderFront).
         me.relayout();
+        me.ensure_initial_tab();
         me
     }
 
@@ -315,6 +325,12 @@ impl TerminalController {
                 dark_term,
             );
         }
+        // FR4: TermView fallback must visibly update on Save.
+        self.term_view.apply_theme(
+            &terminal.background,
+            &terminal.foreground,
+            &terminal.cursor,
+        );
         let _ = dark_term;
     }
 
@@ -381,6 +397,20 @@ impl TerminalController {
 
     pub fn view(&self) -> &NSView {
         &self.root
+    }
+
+    /// Ghostty hosts live on the window content view (Metal nest workaround) — hide/show
+    /// them with the Terminal route so they do not cover Shelves/Skills/MCP.
+    pub fn set_route_visible(&mut self, visible: bool) {
+        if !visible {
+            #[cfg(ghostty_kit)]
+            {
+                self.ghostty.hide_all();
+            }
+            return;
+        }
+        self.relayout();
+        self.activate_focused();
     }
 
     pub fn drag_split(&mut self, kind: i64, delta: f64) {
@@ -561,9 +591,15 @@ impl TerminalController {
         }
         #[cfg(ghostty_kit)]
         {
-            self.ghostty.layout_active(&self.panes);
+            if !self.pty_fallback {
+                self.ghostty.layout_active(&self.panes);
+            }
+        }
+        if self.pty_fallback || self.term_view.is_visible() {
+            self.term_view.layout(&self.panes);
         }
         self.refresh_workspace_label();
+        self.refresh_status_visibility();
     }
 
     fn refresh_workspace_label(&self) {
@@ -580,17 +616,76 @@ impl TerminalController {
             .unwrap_or_else(|| "No folder".into());
         self.workspace_label
             .setStringValue(&NSString::from_str(&label));
+        // Do not overwrite a Terminal fallback / Ghostty diagnostic status line.
+        let current = self.status.stringValue().to_string();
+        if current.starts_with("Terminal fallback:") {
+            return;
+        }
         let sel = self.selected_rel.clone().unwrap_or_default();
         let status = if sel.is_empty() {
             String::new()
         } else {
-            format!("{sel}")
+            sel
         };
         self.status.setStringValue(&NSString::from_str(&status));
     }
 
     pub fn set_status(&self, text: &str) {
         self.status.setStringValue(&NSString::from_str(text));
+        self.refresh_status_visibility();
+    }
+
+    fn refresh_status_visibility(&self) {
+        let text = self.status.stringValue().to_string();
+        let show = !text.is_empty();
+        unsafe {
+            self.status.setHidden(!show);
+            if show {
+                let bounds = self.root.bounds();
+                let w = bounds.size.width;
+                self.status.setFrame(NSRect::new(
+                    NSPoint::new(8.0, 2.0),
+                    NSSize::new((w - 16.0).max(40.0), 18.0),
+                ));
+            }
+        }
+    }
+
+    fn ghostty_runtime_disabled() -> bool {
+        matches!(
+            std::env::var("PAIKU_GHOSTTY").as_deref(),
+            Ok("0") | Ok("false") | Ok("FALSE") | Ok("off") | Ok("OFF")
+        )
+    }
+
+    fn start_pty_fallback(&mut self, id: &str, cwd: &str, reason: &str) {
+        self.pty_fallback = true;
+        eprintln!("Terminal TermView+PTY fallback ({reason})");
+        #[cfg(ghostty_kit)]
+        {
+            self.ghostty.hide_all();
+        }
+        let path = PathBuf::from(cwd);
+        if let Err(err) = self.pty.create(id, path.as_path()) {
+            eprintln!("pty create failed ({err}); reason={reason}");
+            self.set_status(&format!("Terminal fallback failed: {err}"));
+            paint_term(&self.panes);
+            return;
+        }
+        self.term_view.show_in_parent(&self.panes, id);
+        let short = if reason.len() > 120 {
+            format!("{}…", &reason[..117])
+        } else {
+            reason.to_string()
+        };
+        self.set_status(&format!("Terminal fallback: {short}"));
+        // Apply current terminal theme colors so fallback is not stuck charcoal.
+        let prefs = terminal_prefs::load_prefs();
+        self.term_view.apply_theme(
+            &prefs.theme.background,
+            &prefs.theme.foreground,
+            &prefs.theme.cursor,
+        );
     }
 
     pub fn ensure_initial_tab(&mut self) {
@@ -762,20 +857,38 @@ impl TerminalController {
             .find(|t| t.id == id)
             .map(|t| t.cwd.display().to_string())
             .unwrap_or_default();
+
+        let force_pty = Self::ghostty_runtime_disabled() || self.pty_fallback;
         #[cfg(ghostty_kit)]
         {
-            if let Err(err) = self.ghostty.show_in_parent(self.mtm, &id, &self.panes, &cwd) {
-                eprintln!("ghostty show failed ({err}); PTY fallback");
-                self.set_status(&format!("Terminal fallback: {err}"));
-                let _ = self.pty.create(PathBuf::from(&cwd).as_path());
+            if force_pty {
+                let reason = if Self::ghostty_runtime_disabled() {
+                    "PAIKU_GHOSTTY=0"
+                } else {
+                    "prior Ghostty failure"
+                };
+                self.start_pty_fallback(&id, &cwd, reason);
             } else {
-                self.set_status("");
+                match self.ghostty.show_in_parent(self.mtm, &id, &self.panes, &cwd) {
+                    Ok(()) => {
+                        self.term_view.hide();
+                        self.set_status("");
+                    }
+                    Err(err) if ghostty_pane::is_deferred_ghostty_error(&err) => {
+                        // Not windowed / zero-size yet — retry after layout + orderFront.
+                        eprintln!("ghostty deferred ({err})");
+                    }
+                    Err(err) => {
+                        eprintln!("ghostty show failed ({err}); PTY fallback");
+                        self.start_pty_fallback(&id, &cwd, &err);
+                    }
+                }
             }
         }
         #[cfg(not(ghostty_kit))]
         {
-            let _ = self.pty.create(PathBuf::from(&cwd).as_path());
-            paint_term(&self.panes);
+            let _ = force_pty;
+            self.start_pty_fallback(&id, &cwd, "GhosttyKit not linked");
         }
         if *self.state.auto_resume.lock() {
             let tab = self.state.tabs.lock().iter().find(|t| t.id == id).cloned();
@@ -792,12 +905,13 @@ impl TerminalController {
     }
 
     pub fn inject_to_focused(&self, text: &str) {
+        // Clone id before any further locks (parking_lot is non-reentrant).
         let Some(id) = self.state.focused_tab_id.lock().clone() else {
             return;
         };
         #[cfg(ghostty_kit)]
         {
-            if self.ghostty.inject_text(&id, text) {
+            if !self.pty_fallback && self.ghostty.inject_text(&id, text) {
                 return;
             }
         }
