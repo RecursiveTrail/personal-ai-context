@@ -106,6 +106,74 @@ impl SurfaceHub {
         self.ghostty.apply_fill_parent(parent, &bounds)
     }
 
+    /// TermView fill of an AppKit parent (native Terminal workbench without GhosttyKit).
+    #[cfg(all(target_os = "macos", not(ghostty_kit)))]
+    pub fn apply_fill_parent(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        sessions: &Arc<TerminalSessions>,
+        parent: &objc2_app_kit::NSView,
+        bounds: SurfaceBounds,
+    ) -> Result<(), String> {
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return Err("TermView requires main thread".into());
+        };
+        if self.view.load(Ordering::Acquire).is_null() {
+            let view = TermView::create(
+                mtm,
+                TermIvars {
+                    sessions: Arc::clone(sessions),
+                    app: app.clone(),
+                    grids: std::cell::RefCell::new(HashMap::new()),
+                    active: std::cell::RefCell::new(None),
+                    cols: std::cell::Cell::new(80),
+                    rows: std::cell::Cell::new(24),
+                    cell_w: std::cell::Cell::new(8.0),
+                    cell_h: std::cell::Cell::new(16.0),
+                    ascender: std::cell::Cell::new(12.0),
+                    font_key: std::cell::RefCell::new((String::new(), 0)),
+                    fg: std::cell::Cell::new([0xd4, 0xd4, 0xd4]),
+                    bg: std::cell::Cell::new([0x1e, 0x1e, 0x1e]),
+                    cursor_color: std::cell::Cell::new([0xdc, 0x8a, 0x78]),
+                    ansi: std::cell::Cell::new(DEFAULT_ANSI),
+                    clipboard: std::cell::RefCell::new("ask".to_string()),
+                    shown: std::cell::Cell::new(false),
+                },
+            );
+            let ptr = objc2::rc::Retained::as_ptr(&view) as *mut std::ffi::c_void;
+            parent.addSubview(view.ns());
+            self.view.store(ptr, Ordering::Release);
+            drop(view);
+        }
+        let ptr = self.view.load(Ordering::Acquire);
+        if ptr.is_null() {
+            return Err("TermView missing after create".into());
+        }
+        let view = unsafe { &*(ptr as *const TermView) };
+        let as_view = view.ns();
+        // Keep under the workbench pane (content-view overlay fights chrome).
+        let needs_reparent = match unsafe { as_view.superview() } {
+            Some(sv) => !std::ptr::eq(
+                objc2::rc::Retained::as_ptr(&sv) as *const _,
+                parent as *const _ as *const _,
+            ),
+            None => true,
+        };
+        if needs_reparent {
+            parent.addSubview(as_view);
+        }
+        // Local pane coords: fill parent.bounds().
+        let mut local = bounds;
+        local.x = 0.0;
+        local.y = 0.0;
+        local.width = parent.bounds().size.width;
+        local.height = parent.bounds().size.height;
+        local.viewport_height = local.height;
+        view.apply(parent, sessions, &local);
+        self.flush_main();
+        Ok(())
+    }
+
     #[cfg(all(target_os = "macos", ghostty_kit))]
     pub fn hide_ghostty(&self) {
         self.ghostty.hide_surfaces();

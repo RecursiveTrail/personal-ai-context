@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.3.14] - 2026-12-07
+
+### Fixed
+
+- Blank Terminal after the native workbench cutover: `ghostty_surface_new` fails on this GhosttyKit embed (workbench and overlay). Workbench now fills the pane with **TermView + PTY** (`PAIKU_GHOSTTY=0`) so the grid works; GhosttyKit remains available when `PAIKU_GHOSTTY` is unset and surface creation succeeds again.
+
 ## [0.3.13] - 2026-12-07
 
 ### Fixed

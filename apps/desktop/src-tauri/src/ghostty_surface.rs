@@ -21,6 +21,7 @@ use parking_lot::Mutex;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::{c_void, CString};
+use std::path::PathBuf;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::Once;
@@ -83,6 +84,8 @@ objc2::define_class!(
         }
 
         /// Keep hits on this host (not a Metal sublayer/view) so focus + keys arm.
+        /// Point is in this view's bounds coords — never compare against `frame()`
+        /// (superview space); that broke hit-testing once hosts were content-view framed.
         #[unsafe(method(hitTest:))]
         fn hit_test(
             &self,
@@ -92,11 +95,11 @@ objc2::define_class!(
             if ns.isHidden() {
                 return ptr::null_mut();
             }
-            let f = ns.frame();
-            let inside = point.x >= f.origin.x
-                && point.y >= f.origin.y
-                && point.x < f.origin.x + f.size.width
-                && point.y < f.origin.y + f.size.height;
+            let b = ns.bounds();
+            let inside = point.x >= b.origin.x
+                && point.y >= b.origin.y
+                && point.x < b.origin.x + b.size.width
+                && point.y < b.origin.y + b.size.height;
             if !inside {
                 return ptr::null_mut();
             }
@@ -1497,8 +1500,12 @@ impl GhosttyOverlay {
         Ok(())
     }
 
-    /// Fill `parent` with a Ghostty host (native Terminal workbench path).
-    /// Parent should be flipped; frame is `parent.bounds()`.
+    /// Place a Ghostty host over the workbench terminal pane.
+    ///
+    /// libghostty's macOS Metal surface fails when the NSView is nested under the
+    /// workbench (`ghostty_surface_new` → null). Attach to the window content view
+    /// (same proven path as the old overlay) and frame to the pane's content-local
+    /// rect. WKWebView stays hidden on the Terminal route, so there is no z-order war.
     pub fn apply_fill_parent(
         &self,
         parent: &objc2_app_kit::NSView,
@@ -1528,24 +1535,43 @@ impl GhosttyOverlay {
             return Ok(());
         }
 
-        let frame = parent.bounds();
-        let scale = parent
-            .window()
-            .map(|w| w.backingScaleFactor())
-            .unwrap_or(2.0);
+        let Some(window) = parent.window() else {
+            return Err("terminal pane has no window yet".into());
+        };
+        let Some(content) = window.contentView() else {
+            return Err("window has no content view".into());
+        };
+        // Pane bounds → content-view coordinates (works whether content is flipped or not).
+        let frame = parent.convertRect_toView(parent.bounds(), Some(&content));
+        if frame.size.width < 2.0 || frame.size.height < 2.0 {
+            return Ok(());
+        }
+        let scale = window.backingScaleFactor();
         let w_px = (frame.size.width * scale).max(1.0) as u32;
         let h_px = (frame.size.height * scale).max(1.0) as u32;
 
         let need_create = !self.hosts.lock().contains_key(&session);
         if need_create {
             let host = GhosttyHostView::create(mtm);
-            attach_to_parent(parent, &host);
-            let nsview_ptr = Retained::as_ptr(&host) as *mut c_void;
+            // Frame + attach to content BEFORE surface_new — nested workbench parents fail.
+            host.ns().setWantsLayer(true);
+            host.ns().setFrame(frame);
+            // Same attach order as the pre-workbench overlay path that successfully
+            // created surfaces (topmost sibling of WKWebView on the content view).
+            let _ = attach_above_webview(&content, &host);
+            let nsview_ptr = host.ns() as *const objc2_app_kit::NSView as *mut c_void;
             let font_size = if bounds.font_size > 0.0 {
                 bounds.font_size as f32
             } else {
-                0.0
+                14.0
             };
+            // Prefer $SHELL, then /bin/zsh — null command left surface_new failing for
+            // some embed configs after the workbench cutover.
+            let shell = std::env::var_os("SHELL")
+                .map(PathBuf::from)
+                .filter(|p| p.is_file())
+                .unwrap_or_else(|| PathBuf::from("/bin/zsh"));
+            let shell_c = CString::new(shell.to_string_lossy().as_ref()).ok();
             let cwd_c = if bounds.cwd.is_empty() {
                 None
             } else {
@@ -1580,7 +1606,10 @@ impl GhosttyOverlay {
                     .as_ref()
                     .map(|c| c.as_ptr())
                     .unwrap_or(ptr::null());
-                surface_cfg.command = ptr::null();
+                surface_cfg.command = shell_c
+                    .as_ref()
+                    .map(|c| c.as_ptr())
+                    .unwrap_or(ptr::null());
                 surface_cfg.env_vars = env.as_mut_ptr();
                 surface_cfg.env_var_count = env.len();
                 surface_cfg.initial_input = ptr::null();
@@ -1598,7 +1627,7 @@ impl GhosttyOverlay {
                 );
                 ghostty_ffi::app_tick(app);
             }
-            drop((cwd_c, term_k, term_v, color_k, color_v));
+            drop((cwd_c, shell_c, term_k, term_v, color_k, color_v));
             let host_ptr = Retained::as_ptr(&host) as *mut c_void;
             register_host_view(host_ptr);
             self.hosts.lock().insert(session.clone(), HostSlot { ptr: host_ptr });
@@ -1616,19 +1645,8 @@ impl GhosttyOverlay {
         };
         let host = unsafe { &*(slot.ptr as *const GhosttyHostView) };
         let as_view = host.ns();
-        // Ensure still under the workbench pane (recreate path attaches once).
-        let needs_reparent = unsafe {
-            match as_view.superview() {
-                Some(sv) => !std::ptr::eq(
-                    Retained::as_ptr(&sv) as *const _,
-                    parent as *const _ as *const _,
-                ),
-                None => true,
-            }
-        };
-        if needs_reparent {
-            attach_to_parent(parent, host);
-        }
+        // Keep host on content view and above the workbench after chrome re-adds itself.
+        let _ = attach_above_webview(&content, host);
         as_view.setFrame(frame);
         as_view.setHidden(false);
         as_view.setNeedsLayout(true);

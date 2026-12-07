@@ -772,8 +772,12 @@ impl WorkbenchView {
             }
         }
         #[cfg(not(ghostty_kit))]
+        if let (Some(surface), Some(app), Some(sessions)) =
+            (self.surface_hub(), self.app_handle(), self.sessions())
         {
-            let _ = bounds;
+            if let Err(e) = surface.apply_fill_parent(&app, sessions, term, bounds) {
+                eprintln!("[paiku] workbench termview: {e}");
+            }
         }
     }
 

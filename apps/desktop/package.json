@@ -1,14 +1,14 @@
 {
   "name": "@personal-os/desktop",
   "private": true,
-  "version": "0.3.13",
+  "version": "0.3.14",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "tauri:dev": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/personal-os-desktop-target}\" tauri dev",
-    "tauri:build": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/personal-os-desktop-target}\" tauri build",
+    "tauri:build": "PAIKU_GHOSTTY=\"${PAIKU_GHOSTTY:-0}\" CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/personal-os-desktop-target}\" tauri build",
     "test": "vitest run"
   },
   "dependencies": {
