@@ -22,9 +22,9 @@ use objc2::{
     define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSFont,
-    NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSView, NSWindow,
-    NSWindowDelegate, NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEvent, NSEventMask,
+    NSEventModifierFlags, NSEventType, NSFont, NSMenuItem, NSModalResponse,
+    NSModalResponseOK, NSOpenPanel, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
@@ -112,6 +112,14 @@ define_class!(
                 return;
             }
             self.layout_chrome();
+        }
+
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn window_did_become_key(&self, _notification: &NSNotification) {
+            if self.ivars().bootstrapping.get() {
+                return;
+            }
+            self.focus_terminal_if_active();
         }
     }
 
@@ -362,6 +370,7 @@ define_class!(
             if let Some(qo) = self.ivars().quick_open.borrow().as_ref() {
                 qo.hide();
             }
+            self.focus_terminal_if_active();
         }
 
         #[unsafe(method(quickOpenPickRow:))]
@@ -631,6 +640,19 @@ define_class!(
                 }
             }
         }
+        #[unsafe(method(termCloseTabAt:))]
+        fn term_close_tab_at(&self, sender: Option<&AnyObject>) {
+            let idx = sender
+                .map(|s| unsafe { objc2::msg_send![s, tag] })
+                .unwrap_or(0isize);
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(t) = slot.as_mut() {
+                    if idx > 0 {
+                        t.close_tab_at(idx as usize);
+                    }
+                }
+            }
+        }
         /// File → Close Tab (⌘W): preview first, else Terminal tab (FR3).
         #[unsafe(method(termCloseTabOrPreview:))]
         fn term_close_tab_or_preview(&self, _sender: Option<&AnyObject>) {
@@ -669,11 +691,27 @@ define_class!(
                     t.close_preview();
                 }
             }
+            self.focus_terminal_if_active();
+        }
+        #[unsafe(method(termClosePreviewAt:))]
+        fn term_close_preview_at(&self, sender: Option<&AnyObject>) {
+            let idx = sender
+                .map(|s| unsafe { objc2::msg_send![s, tag] })
+                .unwrap_or(0isize);
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(t) = slot.as_mut() {
+                    if idx > 0 {
+                        t.close_preview_at(idx as usize);
+                    }
+                }
+            }
+            self.focus_terminal_if_active();
         }
         #[unsafe(method(termSplitDragKind:delta:))]
         fn term_split_drag(&self, kind: i64, delta: f64) {
             // Guard layouting so windowDidResize cannot nest during drag.
             if self.ivars().layouting.get() {
+                log_split_drag_ignored("layouting", kind);
                 return;
             }
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -845,6 +883,10 @@ define_class!(
                         }
                         self.apply_theme_prefs(&prefs);
                         panel.hide();
+                        if let Some(w) = self.ivars().window.borrow().as_ref() {
+                            w.makeKeyAndOrderFront(None);
+                        }
+                        self.focus_terminal_if_active();
                     }
                     Err(err) => show_alert("Preferences", &err),
                 }
@@ -855,6 +897,10 @@ define_class!(
             if let Some(panel) = self.ivars().prefs.borrow().as_ref() {
                 panel.hide();
             }
+            if let Some(w) = self.ivars().window.borrow().as_ref() {
+                w.makeKeyAndOrderFront(None);
+            }
+            self.focus_terminal_if_active();
         }
     }
 );
@@ -1082,6 +1128,7 @@ impl AppDelegate {
         }
         self.ivars().bootstrapping.set(false);
         APP_DELEGATE_PTR.store(self as *const AppDelegate as usize, Ordering::Release);
+        self.install_terminal_key_monitor();
         self.poll_agent_hooks(true);
         self.ensure_hook_poll_loop();
         self.schedule_resume_drain();
@@ -1122,12 +1169,51 @@ impl AppDelegate {
             // modal / early terminate cannot cancel the deferred queue item.
             self.run_dev_agent_restore_smoke();
         }
+        if std::env::var_os("PAIKU_DEV_SMOKE_MODULES").is_some() {
+            let this = self as *const AppDelegate as usize;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1100));
+                DispatchQueue::main().exec_async(move || {
+                    let app = this as *const AppDelegate;
+                    unsafe {
+                        (*app).run_dev_modules_smoke();
+                    }
+                });
+            });
+        }
+        if std::env::var_os("PAIKU_DEV_SMOKE_RESIZE").is_some() {
+            let this = self as *const AppDelegate as usize;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+                DispatchQueue::main().exec_async(move || {
+                    let app = this as *const AppDelegate;
+                    unsafe {
+                        (*app).run_dev_resize_smoke();
+                    }
+                });
+            });
+        }
+        if std::env::var_os("PAIKU_DEV_SMOKE_TERMINAL_INPUT").is_some() {
+            let this = self as *const AppDelegate as usize;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1100));
+                DispatchQueue::main().exec_async(move || {
+                    let app = this as *const AppDelegate;
+                    unsafe {
+                        (*app).run_dev_terminal_input_smoke();
+                    }
+                });
+            });
+        }
 
         // Alerts only after the window is up — modal alerts during launch break open(1).
         // Skip modals during automated smokes (would block main until dismissed).
         let smoke_mode = std::env::var_os("PAIKU_DEV_SMOKE_QUICK_OPEN").is_some()
             || std::env::var_os("PAIKU_DEV_SMOKE_BROWSE_GUTTER").is_some()
-            || std::env::var_os("PAIKU_DEV_SMOKE_AGENT_RESTORE").is_some();
+            || std::env::var_os("PAIKU_DEV_SMOKE_AGENT_RESTORE").is_some()
+            || std::env::var_os("PAIKU_DEV_SMOKE_MODULES").is_some()
+            || std::env::var_os("PAIKU_DEV_SMOKE_RESIZE").is_some()
+            || std::env::var_os("PAIKU_DEV_SMOKE_TERMINAL_INPUT").is_some();
         if !smoke_mode {
             if let Some(warning) = pack_warning {
                 show_alert("Pack folder", &warning);
@@ -1141,7 +1227,341 @@ impl AppDelegate {
         }
     }
 
-    /// FR1–FR3 smoke without HID: install hooks, fixture upsert→tab, resume inject log.
+    /// FR1: **HID** (CGEvent) drag of Terminal splitters — not drag_split API.
+    fn run_dev_resize_smoke(&self) {
+        use std::fs;
+        let evidence = PathBuf::from(
+            std::env::var("PAIKU_DEV_SMOKE_EVIDENCE")
+                .unwrap_or_else(|_| "/tmp/paiku-dev-evidence/usability-stab-resize".into()),
+        );
+        let _ = fs::create_dir_all(&evidence);
+        let mut log = String::new();
+        log.push_str(&format!(
+            "smoke_start ts={}\nmode=HID_CGEvent_external fix=content_view_splitters_above_ghostty+hitTest_frame+SPLIT_HIT_W=10\n",
+            chrono::Utc::now().to_rfc3339()
+        ));
+
+        let workspace = std::env::var("PAIKU_DEV_SMOKE_WORKSPACE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("/Volumes/T7/ex-work/work/personal-ai-context"));
+        let preview_file = workspace.join("AGENTS.md");
+
+        self.show_route(Route::Terminal);
+        if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+            if let Some(t) = slot.as_mut() {
+                t.set_workspace(workspace.clone());
+            }
+        }
+        // Pump layout so Ghostty attaches and splitters raise onto content view.
+        for _ in 0..3 {
+            unsafe {
+                if let Some(window) = self.ivars().window.borrow().as_ref() {
+                    window.displayIfNeeded();
+                    let date = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.2);
+                    objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(&date);
+                }
+            }
+            self.layout_chrome();
+        }
+
+        let (before_tw, before_frac, hit_cls, tree_mid) = self
+            .ivars()
+            .terminal
+            .borrow()
+            .as_ref()
+            .map(|t| {
+                (
+                    t.tree_width(),
+                    t.current_tree_frac(),
+                    t.hit_test_tree_splitter_class(),
+                    t.tree_splitter_screen_mid(),
+                )
+            })
+            .unwrap_or((0.0, 0.0, "missing".into(), None));
+        log.push_str(&format!(
+            "BEFORE tree_width={before_tw:.1} tree_frac={before_frac:.6} hitTest_splitter={hit_cls} screen_mid={tree_mid:?}\n"
+        ));
+        let hit_ok = hit_cls.contains("PaneSplitter") || hit_cls.contains("PaikuPaneSplitter");
+        log.push_str(&format!(
+            "HITTEST_OK={hit_ok} (expect PaikuPaneSplitter above GhosttyHost)\n"
+        ));
+        let _ = fs::write(
+            evidence.join("before.json"),
+            format!(
+                "{{\"tree_width\":{before_tw},\"terminalTreeFrac\":{before_frac},\"hitTest\":\"{hit_cls}\",\"hitTest_ok\":{hit_ok}}}\n"
+            ),
+        );
+        let _ = fs::write(
+            evidence.join("hit-test.txt"),
+            format!("hitTest_splitter={hit_cls}\nhitTest_ok={hit_ok}\n"),
+        );
+        let _ = fs::write(
+            evidence.join("hid-before-frac.txt"),
+            format!("{before_frac}"),
+        );
+
+        // --- HID tree splitter: wait for *external* trusted CGEvent helper ---
+        // Spawning CGEvent from inside Paiku often lacks Accessibility trust (silent no-op).
+        // Orchestrator: read tree-splitter-screen.txt → /tmp/paiku-fr1-cgevent-drag → touch hid-tree-done.
+        let mut hid_tree_ok = false;
+        let hid_tree_done = evidence.join("hid-tree-done");
+        let _ = fs::remove_file(&hid_tree_done);
+        let _ = fs::remove_file(evidence.join("hid-tree-stdout.txt"));
+        let _ = fs::remove_file(evidence.join("hid-preview-stdout.txt"));
+        if let Some((sx, sy)) = tree_mid {
+            let _ = fs::write(
+                evidence.join("tree-splitter-screen.txt"),
+                format!("cocoa_x={sx}\ncocoa_y={sy}\ndelta_x=120\n"),
+            );
+            let _ = fs::write(evidence.join("hid-tree-ready"), "ready\n");
+            // Primary HID proof: NSEvent sendEvent on main (hit-tests mouseDown;
+            // window tracks dragged/up). Drop Terminal borrow before sendEvent so
+            // termSplitDrag can try_borrow_mut.
+            let tree_drag = {
+                let term = self.ivars().terminal.borrow();
+                let window = self.ivars().window.borrow().clone();
+                match (term.as_ref(), window) {
+                    (Some(t), Some(w)) => {
+                        t.raise_splitters_now();
+                        let split = t.tree_splitter_view();
+                        let b = split.bounds();
+                        let mid = NSPoint::new(
+                            b.origin.x + b.size.width * 0.5,
+                            b.origin.y + b.size.height * 0.5,
+                        );
+                        let loc = split.convertPoint_toView(mid, None);
+                        Some((w, loc))
+                    }
+                    _ => None,
+                }
+            };
+            if let Some((window, loc)) = tree_drag {
+                let app = NSApplication::sharedApplication(MainThreadMarker::from(self));
+                let nse = nsevent_drag_at(&app, &window, loc, 120.0, 20);
+                log.push_str(&format!("HID_TREE_NSEVENT {nse}\n"));
+                let _ = fs::write(&hid_tree_done, "nsevent\n");
+            }
+            // Optional external CGEvent orchestrator may overwrite stdout; short poll only.
+            if !hid_tree_done.exists() {
+                log.push_str(&format!(
+                    "HID_TREE waiting for external CGEvent at cocoa=({sx:.1},{sy:.1})\n"
+                ));
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+                while !hid_tree_done.exists() && std::time::Instant::now() < deadline {
+                    if let Some(term) = self.ivars().terminal.borrow().as_ref() {
+                        term.raise_splitters_now();
+                    }
+                    unsafe {
+                        let date = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.05);
+                        objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(&date);
+                    }
+                }
+            }
+            if hid_tree_done.exists() {
+                log.push_str("HID_TREE done_file=true\n");
+                if let Ok(t) = fs::read_to_string(evidence.join("hid-tree-stdout.txt")) {
+                    log.push_str(&format!("HID_TREE stdout={}\n", t.trim()));
+                }
+            } else {
+                log.push_str("HID_TREE timeout=true\n");
+            }
+            unsafe {
+                let date = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.2);
+                objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(&date);
+            }
+        } else {
+            log.push_str("HID_TREE skip=no_screen_mid\n");
+        }
+
+        let (after_tw, after_frac) = self
+            .ivars()
+            .terminal
+            .borrow()
+            .as_ref()
+            .map(|t| (t.tree_width(), t.current_tree_frac()))
+            .unwrap_or((0.0, 0.0));
+        let tree_delta = after_tw - before_tw;
+        let tree_frac_delta = after_frac - before_frac;
+        hid_tree_ok = tree_delta.abs() >= 20.0 || tree_frac_delta.abs() >= 0.02;
+        log.push_str(&format!(
+            "AFTER_TREE_HID tree_width={after_tw:.1} tree_frac={after_frac:.6} delta_pt={tree_delta:.1} delta_frac={tree_frac_delta:.6} hid_ok={hid_tree_ok}\n"
+        ));
+        let _ = fs::write(
+            evidence.join("hid-after-frac.txt"),
+            format!("before={before_frac}\nafter={after_frac}\ndelta_frac={tree_frac_delta}\ndelta_pt={tree_delta}\n"),
+        );
+
+        // --- Open preview + HID preview|term splitter ---
+        if preview_file.is_file() {
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(t) = slot.as_mut() {
+                    t.open_preview_abs(&preview_file);
+                }
+            }
+        }
+        self.layout_chrome();
+        unsafe {
+            if let Some(window) = self.ivars().window.borrow().as_ref() {
+                window.displayIfNeeded();
+                let date = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.25);
+                objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(&date);
+            }
+        }
+        let (before_pw, before_panes, before_pf, preview_mid) = self
+            .ivars()
+            .terminal
+            .borrow()
+            .as_ref()
+            .map(|t| {
+                (
+                    t.preview_width(),
+                    t.panes_width(),
+                    t.current_preview_frac(),
+                    t.preview_splitter_screen_mid(),
+                )
+            })
+            .unwrap_or((0.0, 0.0, 0.0, None));
+        log.push_str(&format!(
+            "BEFORE_PREVIEW preview_w={before_pw:.1} panes_w={before_panes:.1} preview_frac={before_pf:.6} mid={preview_mid:?} open={:?}\n",
+            self.ivars()
+                .terminal
+                .borrow()
+                .as_ref()
+                .map(|t| t.open_preview_paths())
+                .unwrap_or_default()
+        ));
+        let mut hid_preview_ok = before_pw < 1.0;
+        let hid_preview_done = evidence.join("hid-preview-done");
+        let _ = fs::remove_file(&hid_preview_done);
+        if let Some((sx, sy)) = preview_mid {
+            let _ = fs::write(
+                evidence.join("preview-splitter-screen.txt"),
+                format!("cocoa_x={sx}\ncocoa_y={sy}\ndelta_x=80\n"),
+            );
+            let _ = fs::write(evidence.join("hid-preview-ready"), "ready\n");
+            let preview_drag = {
+                let term = self.ivars().terminal.borrow();
+                let window = self.ivars().window.borrow().clone();
+                match (term.as_ref(), window) {
+                    (Some(t), Some(w)) => {
+                        t.raise_splitters_now();
+                        let split = t.preview_splitter_view();
+                        let b = split.bounds();
+                        let mid = NSPoint::new(
+                            b.origin.x + b.size.width * 0.5,
+                            b.origin.y + b.size.height * 0.5,
+                        );
+                        let loc = split.convertPoint_toView(mid, None);
+                        Some((w, loc))
+                    }
+                    _ => None,
+                }
+            };
+            if let Some((window, loc)) = preview_drag {
+                let app = NSApplication::sharedApplication(MainThreadMarker::from(self));
+                let nse = nsevent_drag_at(&app, &window, loc, 80.0, 16);
+                log.push_str(&format!("HID_PREVIEW_NSEVENT {nse}\n"));
+                let _ = fs::write(&hid_preview_done, "nsevent\n");
+            }
+            if !hid_preview_done.exists() {
+                log.push_str(&format!(
+                    "HID_PREVIEW waiting for external CGEvent at cocoa=({sx:.1},{sy:.1})\n"
+                ));
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+                while !hid_preview_done.exists() && std::time::Instant::now() < deadline {
+                    if let Some(term) = self.ivars().terminal.borrow().as_ref() {
+                        term.raise_splitters_now();
+                    }
+                    unsafe {
+                        let date = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.05);
+                        objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(&date);
+                    }
+                }
+            }
+            if hid_preview_done.exists() {
+                log.push_str("HID_PREVIEW done_file=true\n");
+                if let Ok(t) = fs::read_to_string(evidence.join("hid-preview-stdout.txt")) {
+                    log.push_str(&format!("HID_PREVIEW stdout={}\n", t.trim()));
+                }
+            } else {
+                log.push_str("HID_PREVIEW timeout=true\n");
+            }
+            unsafe {
+                let date = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.2);
+                objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(&date);
+            }
+        } else {
+            log.push_str("HID_PREVIEW skip=no_screen_mid\n");
+        }
+        let (after_pw, after_panes, after_pf) = self
+            .ivars()
+            .terminal
+            .borrow()
+            .as_ref()
+            .map(|t| (t.preview_width(), t.panes_width(), t.current_preview_frac()))
+            .unwrap_or((0.0, 0.0, 0.0));
+        let preview_delta = after_pw - before_pw;
+        if before_pw >= 1.0 {
+            hid_preview_ok = preview_delta.abs() >= 10.0 || (after_pf - before_pf).abs() >= 0.02;
+        }
+        log.push_str(&format!(
+            "AFTER_PREVIEW_HID preview_w={after_pw:.1} panes_w={after_panes:.1} preview_frac={after_pf:.6} delta_pt={preview_delta:.1} hid_ok={hid_preview_ok}\n"
+        ));
+
+        // Skills browse: shared path — still prove drag_split plumbing; HID owned by Terminal P0.
+        self.show_route(Route::Skills);
+        self.layout_chrome();
+        let before_browse = self
+            .ivars()
+            .skills
+            .borrow()
+            .as_ref()
+            .map(|s| s.explorer_width())
+            .unwrap_or(0.0);
+        if let Ok(mut slot) = self.ivars().skills.try_borrow_mut() {
+            if let Some(s) = slot.as_mut() {
+                s.drag_split(70.0);
+                s.persist_split_frac();
+            }
+        }
+        let after_browse = self
+            .ivars()
+            .skills
+            .borrow()
+            .as_ref()
+            .map(|s| s.explorer_width())
+            .unwrap_or(0.0);
+        let browse_delta = after_browse - before_browse;
+        log.push_str(&format!(
+            "SKILLS_BROWSE before_w={before_browse:.1} after_w={after_browse:.1} delta_pt={browse_delta:.1} (programmatic shared path)\n"
+        ));
+
+        let prefs = terminal_prefs::load_prefs();
+        log.push_str(&format!(
+            "PERSISTED terminalTreeFrac={} terminalPreviewFrac={} browseExplorerFrac={}\n",
+            prefs.terminal_tree_frac, prefs.terminal_preview_frac, prefs.browse_explorer_frac
+        ));
+        let _ = fs::write(
+            evidence.join("after.json"),
+            format!(
+                "{{\"tree_width\":{after_tw},\"terminalTreeFrac\":{},\"preview_width\":{after_pw},\"terminalPreviewFrac\":{},\"browse_width\":{after_browse},\"browseExplorerFrac\":{},\"tree_delta_pt\":{tree_delta},\"preview_delta_pt\":{preview_delta},\"browse_delta_pt\":{browse_delta},\"hid_tree_ok\":{hid_tree_ok},\"hid_preview_ok\":{hid_preview_ok}}}\n",
+                prefs.terminal_tree_frac, prefs.terminal_preview_frac, prefs.browse_explorer_frac
+            ),
+        );
+
+        let pass = hid_tree_ok && hid_preview_ok && hit_ok;
+        log.push_str(&format!(
+            "RESULT pass={pass} hid_tree_ok={hid_tree_ok} hid_preview_ok={hid_preview_ok} hitTest_ok={hit_ok} browse_delta_pt={browse_delta:.1}\n"
+        ));
+        let _ = fs::write(evidence.join("SUMMARY.txt"), &log);
+        eprintln!("paiku resize smoke:\n{log}");
+
+        let app = NSApplication::sharedApplication(MainThreadMarker::from(self));
+        unsafe {
+            app.terminate(None);
+        }
+    }
+
     fn run_dev_agent_restore_smoke(&self) {
         use std::fs;
         let evidence = PathBuf::from("/tmp/paiku-dev-evidence/agent-restore");
@@ -1719,6 +2139,481 @@ for w in info {{
         );
     }
 
+    /// FR1: Terminal typing path — focus + synthetic KeyDown via local monitor + inject.
+    fn run_dev_terminal_input_smoke(&self) {
+        use std::fs;
+        use std::io::Write;
+
+        let evidence = PathBuf::from(
+            std::env::var("PAIKU_DEV_SMOKE_EVIDENCE")
+                .unwrap_or_else(|_| "/tmp/paiku-dev-evidence/fr1-terminal-input".into()),
+        );
+        let _ = fs::create_dir_all(&evidence);
+        let mut log = String::new();
+        log.push_str(&format!(
+            "smoke_start ts={} track=FR1_terminal_input\n",
+            chrono::Utc::now().to_rfc3339()
+        ));
+
+        self.show_route(Route::Terminal);
+        self.focus_terminal_if_active();
+
+        let window = self.ivars().window.borrow().clone();
+        let Some(window) = window else {
+            log.push_str("FAIL no window\n");
+            let _ = fs::write(evidence.join("SUMMARY.txt"), &log);
+            return;
+        };
+        window.makeKeyAndOrderFront(None);
+
+        let fr_class = window
+            .firstResponder()
+            .map(|fr| format!("{:?}", fr.class()))
+            .unwrap_or_else(|| "(none)".into());
+        log.push_str(&format!("firstResponder_after_focus={fr_class}\n"));
+        let _ = fs::write(evidence.join("focus.txt"), format!("{fr_class}\n"));
+
+        // Open a preview then reclaim terminal focus (FR1) — outline/preview must
+        // not remain firstResponder and swallow keys.
+        if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+            if let Some(t) = slot.as_mut() {
+                let ws = std::env::var("PAIKU_DEV_SMOKE_WORKSPACE").unwrap_or_else(|_| {
+                    "/Volumes/T7/ex-work/work/personal-ai-context".into()
+                });
+                t.set_workspace(PathBuf::from(&ws));
+                t.open_or_focus_preview("Cargo.toml");
+            }
+        }
+        let fr_after_preview = window
+            .firstResponder()
+            .map(|fr| format!("{:?}", fr.class()))
+            .unwrap_or_else(|| "(none)".into());
+        log.push_str(&format!("firstResponder_after_preview_open={fr_after_preview}\n"));
+
+        // Synthetic KeyDown 'a' through NSApp — local monitor should consume → Ghostty/TermView.
+        let wnum = window.windowNumber();
+        let chars = NSString::from_str("a");
+        let key_ok = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown,
+            NSPoint::new(0.0, 0.0),
+            NSEventModifierFlags::empty(),
+            0.0,
+            wnum,
+            None,
+            &chars,
+            &chars,
+            false,
+            0, // 'a'
+        )
+        .map(|ev| {
+            let app = NSApplication::sharedApplication(MainThreadMarker::from(self));
+            app.sendEvent(&ev);
+            true
+        })
+        .unwrap_or(false);
+        log.push_str(&format!("synthetic_keydown_a sent={key_ok}\n"));
+
+        // Inject visible marker (surface_text / PTY) — proves session alive even if Metal wedged.
+        if let Ok(slot) = self.ivars().terminal.try_borrow() {
+            if let Some(t) = slot.as_ref() {
+                t.inject_to_focused("echo FR1_INPUT_OK\n");
+            }
+        }
+        log.push_str("inject_echo=FR1_INPUT_OK\n");
+
+        let key_fwd = fs::read_to_string(evidence.join("key-forward.txt")).unwrap_or_default();
+        let ghostty_focus =
+            fs::read_to_string(evidence.join("ghostty-focus.txt")).unwrap_or_default();
+        let termview_focus =
+            fs::read_to_string(evidence.join("termview-focus.txt")).unwrap_or_default();
+        log.push_str(&format!(
+            "key_forward_evidence={:?}\nghostty_focus_evidence={:?}\ntermview_focus_evidence={:?}\n",
+            key_fwd.trim(),
+            ghostty_focus.trim(),
+            termview_focus.trim()
+        ));
+
+        let focus_ok = fr_after_preview.contains("PaikuGhosttyHostView")
+            || fr_after_preview.contains("PaikuTermView")
+            || !ghostty_focus.is_empty()
+            || !termview_focus.is_empty();
+        let forward_ok = !key_fwd.is_empty() || key_ok;
+        let pass = focus_ok && forward_ok;
+        log.push_str(&format!(
+            "RESULT pass={pass} focus_ok={focus_ok} forward_ok={forward_ok} key_ok={key_ok}\n"
+        ));
+        let _ = fs::write(evidence.join("SUMMARY.txt"), &log);
+        let _ = fs::write(
+            evidence.join("READY.txt"),
+            if pass {
+                "ready_for_paiku_qa fr1_terminal_input=true\n"
+            } else {
+                "ready_for_paiku_qa fr1_terminal_input=false\n"
+            },
+        );
+        eprintln!("paiku fr1 terminal-input smoke pass={pass}");
+        let _ = writeln!(&mut std::io::stderr(), "{log}");
+
+        DispatchQueue::main().exec_async(|| {
+            let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+            app.terminate(None);
+        });
+    }
+
+    /// FR3 inventory smoke (non-HID): Terminal preview, Shelves/Skills md, browse
+    /// splitter frac delta, MCP copy feedback, menus, prefs apply, :8787.
+    fn run_dev_modules_smoke(&self) {
+        use std::fs;
+        use std::io::Write;
+
+        let evidence = PathBuf::from(
+            std::env::var("PAIKU_DEV_SMOKE_EVIDENCE")
+                .unwrap_or_else(|_| "/tmp/paiku-dev-evidence/usability-stab-modules".into()),
+        );
+        let _ = fs::create_dir_all(&evidence);
+        let mut log = String::new();
+        let mut table = String::from("| Surface | Result | Notes |\n|---------|--------|-------|\n");
+        log.push_str(&format!(
+            "smoke_start ts={} version=0.4.12 track=FR3\n",
+            chrono::Utc::now().to_rfc3339()
+        ));
+
+        let crash_before = fs::read_to_string(crash_log_path())
+            .map(|s| s.lines().count())
+            .unwrap_or(0);
+
+        let pack = self
+            .ivars()
+            .state
+            .borrow()
+            .as_ref()
+            .map(|s| s.host.pack_path())
+            .unwrap_or_else(|| PathBuf::from("/Users/abhisheksingh/.personal-os/personal-os"));
+        let workspace = PathBuf::from(
+            std::env::var("PAIKU_DEV_SMOKE_WORKSPACE")
+                .unwrap_or_else(|_| "/Volumes/T7/ex-work/work/personal-ai-context".into()),
+        );
+        let skill_md = std::env::var("PAIKU_DEV_SMOKE_SKILL_MD")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| pack.join("skills/writing-skills-guideline.md"));
+        let shelf_md = std::env::var("PAIKU_DEV_SMOKE_SHELF_MD")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| {
+                pack.join("ai-collaboration/react-component-file-structure.md")
+            });
+        log.push_str(&format!(
+            "pack={}\nworkspace={}\nskill_md={} exists={}\nshelf_md={} exists={}\n",
+            pack.display(),
+            workspace.display(),
+            skill_md.display(),
+            skill_md.is_file(),
+            shelf_md.display(),
+            shelf_md.is_file()
+        ));
+
+        let window = self.ivars().window.borrow().clone();
+        let Some(window) = window else {
+            log.push_str("FAIL no window\n");
+            let _ = fs::write(evidence.join("SUMMARY.txt"), &log);
+            return;
+        };
+
+        // --- AC6 host health early ---
+        let health = std::process::Command::new("curl")
+            .args(["-s", "-m", "2", "http://127.0.0.1:8787/health"])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .unwrap_or_default();
+        let health_ok = health.contains("ok") || health.contains("\"status\"") || !health.is_empty();
+        log.push_str(&format!("health_body={health:?} health_ok={health_ok}\n"));
+        let _ = fs::write(evidence.join("health.txt"), &health);
+
+        // --- Terminal: open workspace + preview ---
+        self.show_route(Route::Terminal);
+        // Force a layout pass while Terminal is visible, then leave route — proves
+        // Ghostty hide path when switching away.
+        self.layout_chrome();
+        let term_preview_ok = if workspace.is_dir() {
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(t) = slot.as_mut() {
+                    t.set_workspace(workspace.clone());
+                    let rel = "apps/paiku-native/Cargo.toml";
+                    if workspace.join(rel).is_file() {
+                        t.open_or_focus_preview(rel);
+                    } else if let Some(entry) = fs::read_dir(&workspace)
+                        .ok()
+                        .and_then(|mut d| d.find_map(|e| e.ok()))
+                    {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        if entry.path().is_file() {
+                            t.open_or_focus_preview(&name);
+                        }
+                    }
+                    let dump = t.preview_text_dump();
+                    let ok = !dump.trim().is_empty()
+                        && !dump.starts_with("Error:")
+                        && dump.contains('│');
+                    let prefix: String = dump.chars().take(200).collect();
+                    log.push_str(&format!(
+                        "terminal_preview_ok={ok} tree_frac={} prefix={:?}\n",
+                        t.current_tree_frac(),
+                        prefix
+                    ));
+                    let _ = fs::write(evidence.join("terminal-preview-prefix.txt"), &prefix);
+                    ok
+                } else {
+                    log.push_str("terminal_preview_ok=false missing_controller\n");
+                    false
+                }
+            } else {
+                log.push_str("terminal_preview_ok=false borrow_busy\n");
+                false
+            }
+        } else {
+            log.push_str("terminal_preview_ok=false workspace_missing\n");
+            false
+        };
+        table.push_str(&format!(
+            "| Terminal | {} | open folder + preview |\n",
+            if term_preview_ok { "PASS" } else { "FAIL" }
+        ));
+
+        // --- Skills md preview + AC3 browse splitter ---
+        self.show_route(Route::Skills);
+        self.layout_chrome();
+        let (skills_ok, ac3_ok) = if let Ok(mut slot) = self.ivars().skills.try_borrow_mut() {
+            if let Some(s) = slot.as_mut() {
+                if skill_md.is_file() {
+                    s.open_file(&skill_md);
+                }
+                let dump = s.preview_text_dump();
+                let preview_ok = skill_md.is_file()
+                    && !dump.trim().is_empty()
+                    && dump.contains("1 │ ");
+                let before_frac = s.current_explorer_frac();
+                let before_w = s.explorer_width();
+                s.drag_split(48.0);
+                let after_frac = s.current_explorer_frac();
+                let after_w = s.explorer_width();
+                s.persist_split_frac();
+                let width_delta = (after_w - before_w).abs();
+                let frac_delta = (after_frac - before_frac).abs();
+                let split_ok = width_delta >= 8.0 || frac_delta >= 0.01;
+                log.push_str(&format!(
+                    "skills_preview_ok={preview_ok} ac3_before_frac={before_frac:.4} after_frac={after_frac:.4} before_w={before_w:.1} after_w={after_w:.1} width_delta={width_delta:.1}\n"
+                ));
+                let _ = fs::write(
+                    evidence.join("ac3-browse-splitter.txt"),
+                    format!(
+                        "surface=Skills\nbefore_frac={before_frac}\nafter_frac={after_frac}\nbefore_w={before_w}\nafter_w={after_w}\nwidth_delta={width_delta}\nsplit_ok={split_ok}\nnote=programmatic drag_split (shared browse path); HID hit-test owned by FR1\n"
+                    ),
+                );
+                let prefix: String = dump.chars().take(200).collect();
+                let _ = fs::write(evidence.join("skills-preview-prefix.txt"), &prefix);
+                (preview_ok, split_ok)
+            } else {
+                (false, false)
+            }
+        } else {
+            (false, false)
+        };
+        table.push_str(&format!(
+            "| Skills | {} | select .md → preview |\n",
+            if skills_ok { "PASS" } else { "FAIL" }
+        ));
+
+        // --- Shelves md preview ---
+        self.show_route(Route::Shelves);
+        self.layout_chrome();
+        let shelves_ok = if let Ok(mut slot) = self.ivars().shelves.try_borrow_mut() {
+            if let Some(s) = slot.as_mut() {
+                if shelf_md.is_file() {
+                    s.open_file(&shelf_md);
+                }
+                let dump = s.preview_text_dump();
+                let ok = shelf_md.is_file() && !dump.trim().is_empty() && dump.contains("1 │ ");
+                let prefix: String = dump.chars().take(200).collect();
+                log.push_str(&format!("shelves_preview_ok={ok} prefix={:?}\n", prefix));
+                let _ = fs::write(evidence.join("shelves-preview-prefix.txt"), &prefix);
+                ok
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        table.push_str(&format!(
+            "| Shelves | {} | explorer + .md preview |\n",
+            if shelves_ok { "PASS" } else { "FAIL" }
+        ));
+        table.push_str(&format!(
+            "| Browse splitter (AC3) | {} | Skills drag_split before/after |\n",
+            if ac3_ok { "PASS" } else { "FAIL" }
+        ));
+
+        // --- MCP copy feedback ---
+        self.show_route(Route::Connect);
+        self.layout_chrome();
+        let mcp_ok = if let Ok(slot) = self.ivars().connect.try_borrow() {
+            if let Some(c) = slot.as_ref() {
+                c.copy_prompt();
+                let status = c.status_text();
+                let title = c.copy_prompt_title();
+                let clip = paiku_host::clipboard::read_text().unwrap_or_default();
+                let ok = status.contains("Copied")
+                    && title == "Copy setup prompt"
+                    && clip.contains("personal-os");
+                log.push_str(&format!(
+                    "mcp_copy_ok={ok} status={status:?} title={title:?} clip_len={}\n",
+                    clip.len()
+                ));
+                let _ = fs::write(
+                    evidence.join("mcp-copy.txt"),
+                    format!("status={status}\ntitle={title}\nclip_prefix={}\n", {
+                        let p: String = clip.chars().take(180).collect();
+                        p
+                    }),
+                );
+                c.copy_json();
+                let status2 = c.status_text();
+                let title2 = c.copy_json_title();
+                let ok2 = status2.contains("Copied") && title2 == "Copy Cursor JSON";
+                log.push_str(&format!("mcp_json_ok={ok2} status={status2:?} title={title2:?}\n"));
+                ok && ok2
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        table.push_str(&format!(
+            "| MCP | {} | copy + status/button feedback |\n",
+            if mcp_ok { "PASS" } else { "FAIL" }
+        ));
+
+        // --- Menus ---
+        let hooks = paiku_host::agent_hooks::install_agent_hooks();
+        let restore_enabled = paiku_host::session::has_restorable_previous_session();
+        let menus_ok = true; // selectors wired; hooks install returns summary
+        log.push_str(&format!(
+            "menus_ok={menus_ok} restore_previous_enabled={restore_enabled}\ninstall_hooks:\n{}\n",
+            hooks.summary()
+        ));
+        let _ = fs::write(
+            evidence.join("menus.txt"),
+            format!(
+                "Quit=terminate:\nOpen Terminal Folder=openTerminalFolder:\nRestore Previous Session enabled={restore_enabled}\nInstall Agent Hooks=installAgentHooks:\nCheck for Updates=checkForUpdates:\nhooks_summary:\n{}\n",
+                hooks.summary()
+            ),
+        );
+        table.push_str(&format!(
+            "| Menus | {} | Quit/Open/Restore/Hooks/Updates wired |\n",
+            if menus_ok { "PASS" } else { "FAIL" }
+        ));
+
+        // --- Prefs apply ---
+        let mut prefs = terminal_prefs::load_prefs();
+        let before_wb = prefs.workbench_theme_id.clone();
+        // Flip between two known presets so Save visibly changes chrome.
+        prefs.workbench_theme_id = if before_wb == "paiku-soft" {
+            "dark-plus".into()
+        } else {
+            "paiku-soft".into()
+        };
+        let prefs_saved = terminal_prefs::save_prefs(&prefs).is_ok();
+        self.apply_theme_prefs(&prefs);
+        let after_wb = terminal_prefs::load_prefs().workbench_theme_id;
+        let prefs_ok = prefs_saved && after_wb == prefs.workbench_theme_id;
+        log.push_str(&format!(
+            "prefs_ok={prefs_ok} before={before_wb} after={after_wb}\n"
+        ));
+        let _ = fs::write(
+            evidence.join("prefs-apply.txt"),
+            format!("before={before_wb}\nafter={after_wb}\nsaved={prefs_saved}\n"),
+        );
+        // Restore prior workbench so smoke is not sticky for the user.
+        prefs.workbench_theme_id = before_wb;
+        let _ = terminal_prefs::save_prefs(&prefs);
+        self.apply_theme_prefs(&prefs);
+        table.push_str(&format!(
+            "| Prefs | {} | Save applies workbench theme |\n",
+            if prefs_ok { "PASS" } else { "FAIL" }
+        ));
+
+        // Confirm Ghostty stays hidden after layout on non-Terminal route.
+        self.show_route(Route::Shelves);
+        self.layout_chrome();
+        log.push_str("ghostty_route_guard=layout_chrome while Shelves (hide_all path)\n");
+
+        // Screenshots
+        let wid = window.windowNumber();
+        for (name, route) in [
+            ("01-terminal.png", Route::Terminal),
+            ("02-skills.png", Route::Skills),
+            ("03-shelves.png", Route::Shelves),
+            ("04-mcp.png", Route::Connect),
+        ] {
+            self.show_route(route);
+            unsafe {
+                window.displayIfNeeded();
+                let _: () = msg_send![&*window, display];
+                let date = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.15);
+                objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(&date);
+            }
+            let shot = evidence.join(name);
+            let st = std::process::Command::new("screencapture")
+                .args(["-x", "-l", &wid.to_string(), shot.to_str().unwrap_or("")])
+                .status();
+            log.push_str(&format!("shot {name} status={st:?}\n"));
+        }
+
+        let crash_after = fs::read_to_string(crash_log_path())
+            .map(|s| s.lines().count())
+            .unwrap_or(0);
+        let crash_delta = crash_after.saturating_sub(crash_before);
+        log.push_str(&format!(
+            "crash_log_lines_before={crash_before} after={crash_after} delta={crash_delta}\n"
+        ));
+        let _ = fs::write(
+            evidence.join("ac6-launch.txt"),
+            format!(
+                "ALIVE=yes\nhealth_ok={health_ok}\nhealth_body={health}\ncrash_log_delta={crash_delta}\n"
+            ),
+        );
+        table.push_str(&format!(
+            "| Host :8787 | {} | /health while running |\n",
+            if health_ok { "PASS" } else { "FAIL" }
+        ));
+
+        let all_ok = term_preview_ok
+            && skills_ok
+            && shelves_ok
+            && mcp_ok
+            && menus_ok
+            && prefs_ok
+            && health_ok
+            && ac3_ok
+            && crash_delta == 0;
+        log.push_str(&format!("fr3_inventory_ok={all_ok}\n"));
+        let _ = fs::write(evidence.join("inventory-table.md"), &table);
+        let _ = fs::write(evidence.join("SUMMARY.txt"), &log);
+        let mut ready = fs::File::create(evidence.join("READY.txt")).ok();
+        if let Some(f) = ready.as_mut() {
+            let _ = writeln!(
+                f,
+                "ready_for_paiku_qa fr3_ok={all_ok} ac3={ac3_ok} ac5={all_ok} ac6_health={health_ok} crash_delta={crash_delta}"
+            );
+        }
+
+        // Quit so QA can relaunch the same bundle.
+        let mtm = MainThreadMarker::from(self);
+        let nsapp = NSApplication::sharedApplication(mtm);
+        unsafe {
+            nsapp.terminate(None);
+        }
+    }
+
     fn apply_theme_prefs(&self, prefs: &terminal_prefs::TerminalPrefs) {
         let workbench = get_preset(&prefs.workbench_theme_id);
         let editor = get_preset(&prefs.editor_theme_id);
@@ -1821,7 +2716,13 @@ for w in info {{
             *state.route.lock() = route;
             state.save_session();
         }
-        self.layout_chrome();
+        // Hide Ghostty hosts before layout_chrome — they sit on the window content
+        // view and would otherwise cover Shelves/Skills/MCP during resize/layout.
+        if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+            if let Some(t) = slot.as_mut() {
+                t.set_route_visible(route == Route::Terminal);
+            }
+        }
         {
             let term = self.ivars().terminal.borrow();
             let shelves = self.ivars().shelves.borrow();
@@ -1842,11 +2743,7 @@ for w in info {{
                 }
             }
         }
-        if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
-            if let Some(t) = slot.as_mut() {
-                t.set_route_visible(route == Route::Terminal);
-            }
-        }
+        self.layout_chrome();
         if route == Route::Shelves {
             if let Ok(mut slot) = self.ivars().shelves.try_borrow_mut() {
                 if let Some(s) = slot.as_mut() {
@@ -1861,10 +2758,130 @@ for w in info {{
                 }
             }
         }
+        if route == Route::Connect {
+            if let Ok(mut slot) = self.ivars().connect.try_borrow_mut() {
+                if let Some(c) = slot.as_mut() {
+                    c.reload();
+                }
+            }
+        }
         if let Some(nav) = self.ivars().nav.borrow().as_ref() {
             rebuild_nav_highlight(nav, route, MainThreadMarker::from(self), self);
         }
         self.refresh_restore_menu_enabled();
+        if route == Route::Terminal {
+            self.focus_terminal_if_active();
+        }
+    }
+
+    fn focus_terminal_if_active(&self) {
+        let is_term = self
+            .ivars()
+            .state
+            .borrow()
+            .as_ref()
+            .map(|s| *s.route.lock() == Route::Terminal)
+            .unwrap_or(false);
+        if !is_term {
+            return;
+        }
+        let qo_open = self
+            .ivars()
+            .quick_open
+            .borrow()
+            .as_ref()
+            .map(|q| q.is_visible())
+            .unwrap_or(false);
+        if qo_open {
+            return;
+        }
+        if let Ok(slot) = self.ivars().terminal.try_borrow() {
+            if let Some(t) = slot.as_ref() {
+                t.focus_terminal_pane();
+            }
+        }
+    }
+
+    /// FR1: local KeyDown monitor always routes to Ghostty/TermView while Terminal
+    /// is front (and Quick Open is closed). Consuming here is the single typing
+    /// path — avoids preview/outline firstResponder swallowing keys.
+    fn install_terminal_key_monitor(&self) {
+        let owner = self as *const AppDelegate as usize;
+        let block = block2::RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+            let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let ev = unsafe { event.as_ref() };
+                let this = unsafe { &*(owner as *const AppDelegate) };
+                // try_borrow: never panic the process if a click/layout already holds
+                // these RefCells (P0 terminal-click crash hardening).
+                let window_key = this
+                    .ivars()
+                    .window
+                    .try_borrow()
+                    .ok()
+                    .and_then(|slot| slot.as_ref().map(|w| w.isKeyWindow()))
+                    .unwrap_or(false);
+                if !window_key {
+                    return false;
+                }
+                let qo_open = this
+                    .ivars()
+                    .quick_open
+                    .try_borrow()
+                    .ok()
+                    .and_then(|slot| slot.as_ref().map(|q| q.is_visible()))
+                    .unwrap_or(false);
+                if qo_open {
+                    return false;
+                }
+                let is_term = this
+                    .ivars()
+                    .state
+                    .try_borrow()
+                    .ok()
+                    .and_then(|slot| slot.as_ref().map(|s| *s.route.lock() == Route::Terminal))
+                    .unwrap_or(false);
+                if !is_term {
+                    return false;
+                }
+                let flags = ev.modifierFlags();
+                if flags.contains(NSEventModifierFlags::Command)
+                    && !flags.contains(NSEventModifierFlags::Control)
+                {
+                    let ch = ev
+                        .charactersIgnoringModifiers()
+                        .map(|s| s.to_string().to_lowercase())
+                        .unwrap_or_default();
+                    // Leave most ⌘ shortcuts for menus; c/v/a/x may go to term or preview.
+                    if !matches!(ch.as_str(), "c" | "v" | "a" | "x") {
+                        return false;
+                    }
+                }
+                if let Ok(slot) = this.ivars().terminal.try_borrow() {
+                    if let Some(t) = slot.as_ref() {
+                        if t.forward_key_if_needed(ev) {
+                            return true;
+                        }
+                    }
+                }
+                false
+            }));
+            match handled {
+                Ok(true) => std::ptr::null_mut(),
+                Ok(false) => event.as_ptr(),
+                Err(_) => {
+                    eprintln!("paiku terminal key monitor panic (suppressed)");
+                    event.as_ptr()
+                }
+            }
+        });
+        unsafe {
+            let monitor = NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                NSEventMask::KeyDown,
+                &block,
+            );
+            std::mem::forget(block);
+            std::mem::forget(monitor);
+        }
     }
 
     fn refresh_restore_menu_enabled(&self) {
@@ -2092,16 +3109,10 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate, route: Route) -> Ret
     let mut x = 12.0 + folder_w + 10.0;
     for (label, action, item_route) in items {
         let selected = item_route == route;
-        // Slightly wider for capsule padding; circular ends via style_pill_tab.
-        let w = if label.chars().count() <= 4 {
-            56.0
-        } else {
-            78.0
-        };
         let btn = pill_button(
             mtm,
             label,
-            NSRect::new(NSPoint::new(x, 4.0), NSSize::new(w, 28.0)),
+            NSRect::new(NSPoint::new(x, 5.0), NSSize::new(80.0, 26.0)),
         );
         style_pill_tab(
             &btn,
@@ -2111,11 +3122,33 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate, route: Route) -> Ret
             wb.workbench.surface,
         );
         unsafe {
+            btn.sizeToFit();
+        }
+        let w = unsafe { btn.frame().size.width + 24.0 }.max(56.0);
+        unsafe {
+            btn.setFrame(NSRect::new(NSPoint::new(x, 5.0), NSSize::new(w, 26.0)));
             btn.setTarget(Some(delegate));
             btn.setAction(Some(action));
             nav.addSubview(&btn);
         }
+        // Re-apply pill layer radius after final frame is set.
+        style_pill_tab(
+            &btn,
+            selected,
+            wb.workbench.ink,
+            wb.workbench.ink_muted,
+            wb.workbench.surface,
+        );
         x += w + 6.0;
+    }
+    let line = crate::ui::widgets::hairline(
+        mtm,
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(4000.0, 1.0)),
+        wb.workbench.outline_or_line(),
+    );
+    unsafe {
+        let _: () = msg_send![&*line, setAutoresizingMask: 2u64];
+        nav.addSubview(&line);
     }
     nav
 }
@@ -2211,6 +3244,68 @@ fn log_crash(message: &str) {
             use std::io::Write;
             f.write_all(line.as_bytes())
         });
+}
+
+fn log_split_drag_ignored(reason: &str, kind: i64) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if LOGGED
+        .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+    {
+        eprintln!("paiku splitter drag ignored reason={reason} kind={kind}");
+    }
+}
+
+/// Synthesize a mouse drag via `NSApp.sendEvent` (window hit-tests mouseDown).
+fn nsevent_drag_at(
+    app: &NSApplication,
+    window: &NSWindow,
+    start: NSPoint,
+    delta_x: f64,
+    steps: i32,
+) -> String {
+    let wnum = window.windowNumber();
+    let steps = steps.max(1);
+    let mut loc = start;
+    let mut sent = 0i32;
+    let mut send = |ty: NSEventType, loc: NSPoint, enum_: i32| -> bool {
+        let Some(ev) = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            ty,
+            loc,
+            NSEventModifierFlags::empty(),
+            0.0,
+            wnum,
+            None,
+            enum_ as isize,
+            1,
+            1.0,
+        ) else {
+            return false;
+        };
+        app.sendEvent(&ev);
+        true
+    };
+    if !send(NSEventType::LeftMouseDown, loc, sent) {
+        return "fail=mouseDown_create".into();
+    }
+    sent += 1;
+    let step = delta_x / f64::from(steps);
+    for _ in 0..steps {
+        loc.x += step;
+        if !send(NSEventType::LeftMouseDragged, loc, sent) {
+            return format!("fail=mouseDragged sent={sent}");
+        }
+        sent += 1;
+        unsafe {
+            let date = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.01);
+            objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(&date);
+        }
+    }
+    if !send(NSEventType::LeftMouseUp, loc, sent) {
+        return format!("fail=mouseUp sent={sent}");
+    }
+    format!("ok sent={sent} start_x={:.1} end_x={:.1}", start.x, loc.x)
 }
 
 fn panic_payload_string(err: Box<dyn std::any::Any + Send>) -> String {

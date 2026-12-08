@@ -129,11 +129,16 @@ fn color_for_scopes(scopes: &str, palette: &PreviewPalette) -> Rgb8 {
         palette.comment
     } else if s.contains("string") || s.contains("markup.raw") {
         palette.string
-    } else if s.contains("constant.numeric") || s.contains("constant.character.numeric") {
+    } else if s.contains("constant.numeric")
+        || s.contains("constant.character.numeric")
+        || s.contains("constant.language")
+    {
         palette.number
     } else if s.contains("keyword")
         || s.contains("storage")
         || s.contains("variable.language")
+        || s.contains("markup.heading")
+        || s.contains("punctuation.definition.heading")
     {
         palette.keyword
     } else if s.contains("entity.name.type")
@@ -141,6 +146,9 @@ fn color_for_scopes(scopes: &str, palette: &PreviewPalette) -> Rgb8 {
         || s.contains("entity.name.class")
         || s.contains("entity.name.struct")
         || s.contains("entity.name.enum")
+        || s.contains("entity.name.section")
+        || s.contains("entity.name.tag")
+        || s.contains("support.type.property-name")
     {
         palette.typ
     } else if s.contains("entity.name.function") || s.contains("support.function") {
@@ -214,8 +222,15 @@ pub fn highlight_text(path: &str, content: &str, palette: &PreviewPalette) -> Hi
     });
 
     let ss = syntax_set();
+    let wanted = syntax_for_path(path);
     let syntax = ss
-        .find_syntax_by_name(syntax_for_path(path))
+        .find_syntax_by_name(wanted)
+        .or_else(|| match wanted {
+            "TypeScript" => ss.find_syntax_by_name("JavaScript"),
+            "TOML" => ss.find_syntax_by_name("YAML"),
+            "Swift" => ss.find_syntax_by_name("Rust"),
+            _ => None,
+        })
         .or_else(|| {
             Path::new(path)
                 .extension()

@@ -1,6 +1,6 @@
 [package]
 name = "paiku-native"
-version = "0.4.12"
+version = "0.4.13"
 edition = "2021"
 description = "Paiku native macOS app (Rust + AppKit, no Tauri/WKWebView)"
 publish = false
@@ -44,6 +44,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSEvent",
     "NSFont",
     "NSGraphics",
+    "NSGraphicsContext",
     "NSMenu",
     "NSMenuItem",
     "NSOpenPanel",

@@ -56,6 +56,28 @@ pub fn is_dark_preset(id: &str) -> bool {
     matches!(id, "dark-plus" | "solarized-dark" | "monokai")
 }
 
+/// Resolve terminal pane colors: `paiku-soft` / `default` uses dark charcoal `TERM`
+/// so chrome stays warm cream while Ghostty / TermView panes stay dark.
+pub fn effective_terminal_colors(
+    terminal: &paiku_host::terminal_prefs::TerminalTheme,
+) -> (String, String, String, bool) {
+    if matches!(terminal.preset.as_str(), "default" | "paiku-soft") {
+        (
+            super::tokens::TERM_HEX.to_string(),
+            super::tokens::TERM_FG_HEX.to_string(),
+            super::tokens::TERM_CURSOR_HEX.to_string(),
+            true,
+        )
+    } else {
+        (
+            terminal.background.clone(),
+            terminal.foreground.clone(),
+            terminal.cursor.clone(),
+            is_dark_preset(&terminal.preset),
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct EditorTokens {
     pub background: Rgb,
@@ -108,8 +130,8 @@ fn build_presets() -> Vec<ThemePreset> {
     vec![
         ThemePreset {
             id: "paiku-soft",
-            workbench: wb("#fff8f5", "#ffffff", "#1e1b19", "#3e4948", "#0f6e6e"),
-            editor: ed("#eff1f5", "#4c4f69", "#ccd0da", "#6c6f85"),
+            workbench: wb("#F5F0E6", "#F5F0E6", "#262421", "#5C574F", "#0F6E6E"),
+            editor: ed("#FAF7F0", "#262421", "#DDD5C7", "#7A7368"),
         },
         ThemePreset {
             id: "light-plus",

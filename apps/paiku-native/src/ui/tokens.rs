@@ -8,6 +8,9 @@ use objc2_app_kit::NSColor;
 
 /// Cream workbench chrome ≈ `#F5F0E6`.
 pub const CREAM_HEX: &str = "#F5F0E6";
+pub const CREAM_QUIET_HEX: &str = "#EAE3D5";
+pub const PAPER_HEX: &str = "#FAF7F0";
+pub const HAIRLINE_HEX: &str = "#DDD5C7";
 pub const CREAM_R: f64 = 0xF5 as f64 / 255.0;
 pub const CREAM_G: f64 = 0xF0 as f64 / 255.0;
 pub const CREAM_B: f64 = 0xE6 as f64 / 255.0;
@@ -28,6 +31,9 @@ pub const ACCENT_G: f64 = 0.35;
 pub const ACCENT_B: f64 = 0.45;
 
 /// Terminal grid background (charcoal).
+pub const TERM_HEX: &str = "#1F242E";
+pub const TERM_FG_HEX: &str = "#E6E9EF";
+pub const TERM_CURSOR_HEX: &str = "#A8C080";
 pub const TERM_R: f64 = 0.12;
 pub const TERM_G: f64 = 0.14;
 pub const TERM_B: f64 = 0.18;

@@ -344,10 +344,14 @@ impl QuickOpenController {
     pub fn hide(&self) {
         self.remove_key_monitor();
         unsafe {
-            if let Some(parent) = self.panel.parentWindow() {
-                parent.removeChildWindow(&self.panel);
+            let parent = self.panel.parentWindow();
+            if let Some(ref p) = parent {
+                p.removeChildWindow(&self.panel);
             }
             self.panel.orderOut(None);
+            if let Some(ref p) = parent {
+                p.makeKeyAndOrderFront(None);
+            }
         }
     }
 

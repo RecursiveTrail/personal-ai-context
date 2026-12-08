@@ -4,6 +4,22 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.13] - 2026-12-08
+
+### Fixed
+
+- Terminal typing after preview/outline focus: plain keys **always forward** to Ghostty/TermView while Terminal is active; focus reclaims after preview open/close.
+- Ghostty click/selection no longer aborts when clipboard callbacks are unset (clipboard read/write wired; no Cmd+V forward without callbacks).
+- Closing the **last** Terminal session tab recreates a default tab (never 0 panes / never Quit).
+
+### Changed
+
+- Preview strip uses **per-tab ×** only (no trailing global Close Preview).
+- `*.md` / `*.markdown` / `*.mdx` open **Markdown preview mode** by default; non-MD keeps gutter + theme syntect.
+- Usability stabilize: explorer HID resize above Ghostty, brand `.icns` in bundle/`/Applications`, cream chrome / module polish.
+
+Pack format: **unchanged**.
+
 ## [0.4.12] - 2026-12-08
 
 ### Added

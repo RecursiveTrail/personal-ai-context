@@ -67,6 +67,14 @@ impl SkillsController {
         self.browse.persist_split_frac();
     }
 
+    pub fn current_explorer_frac(&self) -> f64 {
+        self.browse.current_explorer_frac()
+    }
+
+    pub fn explorer_width(&self) -> f64 {
+        self.browse.explorer_width()
+    }
+
     pub fn handle_outline_selection(&mut self) {
         let Some((path, is_dir)) = self.browse.take_pending_selection() else {
             return;

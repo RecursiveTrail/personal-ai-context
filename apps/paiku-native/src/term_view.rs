@@ -57,19 +57,91 @@ define_class!(
             true
         }
 
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: &NSEvent) -> bool {
+            true
+        }
+
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
-            self.paint();
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.paint();
+            }))
+            .is_err()
+            {
+                eprintln!("paiku term_view drawRect panic (suppressed)");
+            }
         }
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            self.on_key(event);
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.on_key(event);
+            }))
+            .is_err()
+            {
+                eprintln!("paiku term_view keyDown panic (suppressed)");
+            }
+        }
+
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, event: &NSEvent) -> objc2::runtime::Bool {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let Some(window) = self.ns().window() else {
+                    return false;
+                };
+                if !window.isKeyWindow() {
+                    return false;
+                }
+                let Some(fr) = window.firstResponder() else {
+                    return false;
+                };
+                let is_fr = std::ptr::eq(
+                    Retained::as_ptr(&fr) as *const std::ffi::c_void,
+                    self as *const Self as *const std::ffi::c_void,
+                );
+                if !is_fr {
+                    return false;
+                }
+                let flags = event.modifierFlags();
+                if flags.contains(NSEventModifierFlags::Control) {
+                    self.on_key(event);
+                    return true;
+                }
+                if flags.contains(NSEventModifierFlags::Command)
+                    && !flags.contains(NSEventModifierFlags::Shift)
+                {
+                    let ch = event
+                        .charactersIgnoringModifiers()
+                        .map(|s| s.to_string().to_lowercase())
+                        .unwrap_or_default();
+                    if ch == "v" {
+                        self.paste();
+                        return true;
+                    }
+                }
+                false
+            }));
+            res.unwrap_or(false).into()
         }
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, _event: &NSEvent) {
-            self.claim_focus();
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if self.ns().isHidden() {
+                    eprintln!("paiku termview step=mouseDown reason=view_hidden");
+                    return;
+                }
+                if self.ns().window().is_none() {
+                    eprintln!("paiku termview step=mouseDown reason=no_window");
+                    return;
+                }
+                self.claim_focus();
+            }))
+            .is_err()
+            {
+                eprintln!("paiku termview step=mouseDown reason=panic_suppressed");
+            }
         }
     }
 );
@@ -99,9 +171,33 @@ impl TermView {
     }
 
     fn claim_focus(&self) {
-        if let Some(window) = self.ns().window() {
-            let responder = unsafe { &*(self as *const Self as *const NSResponder) };
-            let _ = window.makeFirstResponder(Some(responder));
+        if self.ns().isHidden() {
+            eprintln!("paiku term_view claim_focus skipped reason=view_hidden");
+            return;
+        }
+        let Some(window) = self.ns().window() else {
+            eprintln!("paiku term_view claim_focus skipped reason=no_window");
+            return;
+        };
+        if let Some(fr) = window.firstResponder() {
+            let is_fr = std::ptr::eq(
+                Retained::as_ptr(&fr) as *const std::ffi::c_void,
+                self as *const Self as *const std::ffi::c_void,
+            );
+            if is_fr {
+                return;
+            }
+        }
+        let responder = unsafe { &*(self as *const Self as *const NSResponder) };
+        let ok = window.makeFirstResponder(Some(responder));
+        eprintln!("termview claim_focus: makeFirstResponder ok={ok}");
+        if ok {
+            let dir = std::path::PathBuf::from("/tmp/paiku-dev-evidence/fr1-terminal-input");
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(
+                dir.join("termview-focus.txt"),
+                format!("makeFirstResponder ok=true ts={}\n", chrono::Utc::now().to_rfc3339()),
+            );
         }
     }
 
@@ -184,10 +280,16 @@ impl TermView {
         let bg = self.ivars().bg.get();
         color_rgb(bg).setFill();
         objc2_app_kit::NSRectFill(self.ns().bounds());
-        let Some(id) = self.ivars().active.borrow().clone() else {
+        let Ok(active_guard) = self.ivars().active.try_borrow() else {
             return;
         };
-        let grids = self.ivars().grids.borrow();
+        let Some(id) = active_guard.clone() else {
+            return;
+        };
+        drop(active_guard);
+        let Ok(grids) = self.ivars().grids.try_borrow() else {
+            return;
+        };
         let Some(parser) = grids.get(&id) else {
             return;
         };
@@ -397,6 +499,51 @@ impl TermViewHost {
         slot.as_ref()
             .map(|v| !v.ns().isHidden())
             .unwrap_or(false)
+    }
+
+    pub fn focus_active(&self) {
+        let slot = self.view.lock();
+        if let Some(view) = slot.as_ref() {
+            if !view.ns().isHidden() {
+                view.claim_focus();
+            }
+        }
+    }
+
+    pub fn view_ptr(&self) -> Option<*const std::ffi::c_void> {
+        let slot = self.view.lock();
+        let view = slot.as_ref()?;
+        if view.ns().isHidden() {
+            return None;
+        }
+        Some(Retained::as_ptr(view) as *const std::ffi::c_void)
+    }
+
+    pub fn remove(&self, session_id: &str) {
+        let slot = self.view.lock();
+        if let Some(view) = slot.as_ref() {
+            if let Ok(mut grids) = view.ivars().grids.try_borrow_mut() {
+                grids.remove(session_id);
+            }
+            if let Ok(mut active) = view.ivars().active.try_borrow_mut() {
+                if active.as_deref() == Some(session_id) {
+                    *active = None;
+                }
+            }
+        }
+    }
+
+    pub fn forward_key_down(&self, event: &NSEvent) -> bool {
+        let slot = self.view.lock();
+        let Some(view) = slot.as_ref() else {
+            return false;
+        };
+        if view.ns().isHidden() {
+            return false;
+        }
+        view.claim_focus();
+        view.on_key(event);
+        true
     }
 }
 

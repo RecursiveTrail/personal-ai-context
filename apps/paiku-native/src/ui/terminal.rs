@@ -10,13 +10,14 @@ use crate::term_view::TermViewHost;
 use crate::ui::actions::wire_button;
 use crate::ui::file_tree::FileTreePanel;
 use crate::ui::preview_text::{self, enable_preview_hscroll};
-use crate::ui::splitter::{PaneSplitter, SPLIT_PREVIEW, SPLIT_TREE};
-use crate::ui::theme::ThemePreset;
+use crate::ui::splitter::{PaneSplitter, SPLIT_HIT_W, SPLIT_PREVIEW, SPLIT_TREE};
+use crate::ui::theme::{effective_terminal_colors, ThemePreset};
 use crate::ui::tokens;
 use crate::ui::widgets::{
-    apply_editor_colors, apply_explorer_collapse_icon, apply_label_ink, configure_scroll_no_hscroll,
-    configure_wrapping_text_view, icon_button, paint_cream, paint_pill, paint_rgb, paint_term,
-    pill_button, rounded_button, style_pill_tab,
+    apply_editor_colors, apply_explorer_collapse_icon, apply_label_ink, chrome_button,
+    configure_scroll_no_hscroll, configure_wrapping_text_view, icon_button, paint_cream,
+    paint_pill, paint_rgb, paint_term, pill_button, rounded_button, style_session_pill,
+    tint_chrome_button,
 };
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -53,14 +54,12 @@ pub struct TerminalController {
     btn_open: Retained<NSButton>,
     btn_clear: Retained<NSButton>,
     btn_add_tab: Retained<NSButton>,
-    btn_close_tab: Retained<NSButton>,
     btn_open_file: Retained<NSButton>,
     btn_copy_path: Retained<NSButton>,
     btn_copy_abs: Retained<NSButton>,
     btn_reveal: Retained<NSButton>,
     btn_preview_add: Retained<NSButton>,
     btn_preview_copy: Retained<NSButton>,
-    btn_close_preview: Retained<NSButton>,
     preview_menu: Retained<NSMenu>,
     preview_tab_bar: Retained<NSView>,
     split_tree: Retained<PaneSplitter>,
@@ -82,6 +81,9 @@ pub struct TerminalController {
     selected_rel: Option<String>,
     /// Ordered set of open preview files (multi-tab; persisted via session FR5).
     open_previews: Vec<String>,
+    /// False while Shelves/Skills/MCP is frontmost — Ghostty lives on the window
+    /// content view, so layout/activate must not unhide it over those routes.
+    route_visible: bool,
     mtm: MainThreadMarker,
     tab_target: Option<*const AnyObject>,
 }
@@ -185,23 +187,19 @@ impl TerminalController {
         let btn_clear = rounded_button(mtm, "Clear", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(64.0, 28.0)));
         let btn_add_tab =
             pill_button(mtm, "+", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 26.0)));
-        let btn_close_tab =
-            pill_button(mtm, "×", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 26.0)));
-        // Soft circular chrome for + / ×.
+        // Soft circular chrome for +.
         let quiet = crate::ui::theme::Rgb {
             r: tokens::CREAM_DARK_R,
             g: tokens::CREAM_DARK_G,
             b: tokens::CREAM_DARK_B,
         };
         paint_pill(btn_add_tab.as_ref(), quiet, 26.0);
-        paint_pill(btn_close_tab.as_ref(), quiet, 26.0);
         let btn_open_file = rounded_button(mtm, "Open", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(56.0, 24.0)));
         let btn_copy_path = rounded_button(mtm, "Copy Path", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(88.0, 24.0)));
         let btn_copy_abs = rounded_button(mtm, "Copy Abs", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(80.0, 24.0)));
         let btn_reveal = rounded_button(mtm, "Reveal", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(72.0, 24.0)));
         let btn_preview_add = rounded_button(mtm, "Add to Terminal", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(120.0, 24.0)));
         let btn_preview_copy = rounded_button(mtm, "Copy", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(64.0, 24.0)));
-        let btn_close_preview = rounded_button(mtm, "×", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 24.0)));
         let preview_tab_bar = unsafe {
             let v = NSView::alloc(mtm);
             let v: Retained<NSView> =
@@ -228,8 +226,6 @@ impl TerminalController {
             root.addSubview(&btn_reveal);
             root.addSubview(&preview_tab_bar);
             root.addSubview(&preview_scroll);
-            // Add/Copy live in the preview context menu — only a tiny close overlay stays.
-            root.addSubview(&btn_close_preview);
             root.addSubview(split_tree.ns());
             root.addSubview(split_preview.ns());
             root.addSubview(&panes);
@@ -240,7 +236,6 @@ impl TerminalController {
             toolbar.addSubview(&btn_clear);
 
             tab_bar.addSubview(&btn_add_tab);
-            tab_bar.addSubview(&btn_close_tab);
         }
 
         let pty = PtyHub::new();
@@ -260,14 +255,12 @@ impl TerminalController {
             btn_open,
             btn_clear,
             btn_add_tab,
-            btn_close_tab,
             btn_open_file,
             btn_copy_path,
             btn_copy_abs,
             btn_reveal,
             btn_preview_add,
             btn_preview_copy,
-            btn_close_preview,
             preview_menu,
             preview_tab_bar,
             split_tree,
@@ -283,6 +276,7 @@ impl TerminalController {
             explorer_collapsed: false,
             selected_rel: None,
             open_previews: Vec::new(),
+            route_visible: true,
             mtm,
             tab_target: None,
         };
@@ -310,11 +304,18 @@ impl TerminalController {
         paint_rgb(&self.root, workbench.workbench.canvas);
         paint_rgb(&self.toolbar, workbench.workbench.surface);
         paint_rgb(&self.tab_bar, workbench.workbench.surface);
+        paint_rgb(&self.preview_tab_bar, workbench.workbench.surface);
         apply_label_ink(&self.workspace_label, workbench.workbench.ink);
         self.file_tree
             .apply_theme(workbench.workbench.surface, workbench.workbench.ink);
-        if let Some(bg) = crate::ui::theme::Rgb::from_hex(&terminal.background) {
+        let (term_bg, term_fg, term_cursor, term_dark) = effective_terminal_colors(terminal);
+        if let Some(bg) = crate::ui::theme::Rgb::from_hex(&term_bg) {
             paint_rgb(&self.panes, bg);
+        }
+        unsafe {
+            self.preview_scroll.setDrawsBackground(true);
+            self.preview_scroll
+                .setBackgroundColor(&editor.editor.background.ns_color());
         }
         apply_editor_colors(
             &self.preview,
@@ -330,18 +331,14 @@ impl TerminalController {
         #[cfg(ghostty_kit)]
         {
             self.ghostty.apply_theme_colors(
-                &terminal.background,
-                &terminal.foreground,
-                &terminal.cursor,
-                dark_term,
+                &term_bg,
+                &term_fg,
+                &term_cursor,
+                term_dark,
             );
         }
         // FR4: TermView fallback must visibly update on Save.
-        self.term_view.apply_theme(
-            &terminal.background,
-            &terminal.foreground,
-            &terminal.cursor,
-        );
+        self.term_view.apply_theme(&term_bg, &term_fg, &term_cursor);
         let _ = dark_term;
     }
 
@@ -350,14 +347,12 @@ impl TerminalController {
         // Prefs / Open… / Clear removed from chrome — menus still expose Preferences + Open folder.
         wire_button(&self.btn_tree, target, sel!(termCollapse:));
         wire_button(&self.btn_add_tab, target, sel!(termAddTab:));
-        wire_button(&self.btn_close_tab, target, sel!(termCloseTab:));
         wire_button(&self.btn_open_file, target, sel!(termOpenFile:));
         wire_button(&self.btn_copy_path, target, sel!(termCopyPath:));
         wire_button(&self.btn_copy_abs, target, sel!(termCopyAbs:));
         wire_button(&self.btn_reveal, target, sel!(termReveal:));
         wire_button(&self.btn_preview_add, target, sel!(termPreviewAdd:));
         wire_button(&self.btn_preview_copy, target, sel!(termPreviewCopy:));
-        wire_button(&self.btn_close_preview, target, sel!(termClosePreview:));
         self.split_tree.set_target(target);
         self.split_preview.set_target(target);
         self.install_preview_context_menu(target);
@@ -413,10 +408,17 @@ impl TerminalController {
     /// Ghostty hosts live on the window content view (Metal nest workaround) — hide/show
     /// them with the Terminal route so they do not cover Shelves/Skills/MCP.
     pub fn set_route_visible(&mut self, visible: bool) {
+        self.route_visible = visible;
         if !visible {
             #[cfg(ghostty_kit)]
             {
                 self.ghostty.hide_all();
+            }
+            // Content-hosted splitters are siblings of the Terminal root — hide
+            // explicitly so they do not sit over Shelves/Skills/MCP.
+            unsafe {
+                self.split_tree.ns().setHidden(true);
+                self.split_preview.ns().setHidden(true);
             }
             return;
         }
@@ -429,10 +431,19 @@ impl TerminalController {
         const MIN_TREE: f64 = 140.0;
         const MIN_PREVIEW: f64 = 160.0;
         const MIN_TERM: f64 = 200.0;
-        const SPLIT_W: f64 = 6.0;
+        const SPLIT_W: f64 = SPLIT_HIT_W;
         // Explorer always participates; Collapse only narrows width.
         *self.state.tree_open.lock() = true;
         if self.explorer_collapsed && kind == SPLIT_TREE {
+            // Collapse hides the tree handle; log once if a stale drag arrives.
+            use std::sync::atomic::{AtomicBool, Ordering};
+            static LOGGED: AtomicBool = AtomicBool::new(false);
+            if LOGGED
+                .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+            {
+                eprintln!("paiku splitter drag ignored reason=collapsed kind={kind}");
+            }
             return;
         }
         let has_preview = !self.open_previews.is_empty();
@@ -474,7 +485,7 @@ impl TerminalController {
         const COLLAPSED_TREE: f64 = 44.0;
         const MIN_PREVIEW: f64 = 160.0;
         const MIN_TERM: f64 = 200.0;
-        const SPLIT_W: f64 = 6.0;
+        const SPLIT_W: f64 = SPLIT_HIT_W;
         let tw = if self.explorer_collapsed {
             COLLAPSED_TREE
         } else {
@@ -561,11 +572,6 @@ impl TerminalController {
             self.preview_scroll.setHidden(!preview_visible);
             self.btn_preview_add.setHidden(true);
             self.btn_preview_copy.setHidden(true);
-            self.btn_close_preview.setFrame(NSRect::new(
-                NSPoint::new(preview_x + pw - 26.0, body_y + body_h - 24.0),
-                NSSize::new(22.0, 20.0),
-            ));
-            self.btn_close_preview.setHidden(!preview_visible);
             if preview_visible && pw > 40.0 {
                 let _: () = msg_send![
                     &*self.preview,
@@ -581,36 +587,81 @@ impl TerminalController {
                 let _ = pw;
             }
 
-            // Splitters between tree|rest and preview|terminal.
-            self.split_tree.ns().setFrame(NSRect::new(
-                NSPoint::new(tw, body_y),
-                NSSize::new(SPLIT_W, body_h),
-            ));
-            self.split_tree.ns().setHidden(self.explorer_collapsed);
-            self.split_preview.ns().setFrame(NSRect::new(
-                NSPoint::new(preview_x + pw, body_y),
-                NSSize::new(SPLIT_W, body_h),
-            ));
-            self.split_preview.ns().setHidden(!preview_visible);
-
             self.panes.setFrame(NSRect::new(
                 NSPoint::new(panes_x, body_y),
                 NSSize::new(panes_w, body_h),
             ));
             let _ = toolbar_h;
             let _ = status_h;
+            let _ = preview_visible;
         }
+        let tree_split_local = NSRect::new(
+            NSPoint::new(tw, body_y),
+            NSSize::new(SPLIT_W, body_h),
+        );
+        let preview_split_local = NSRect::new(
+            NSPoint::new(tw + SPLIT_W + pw, body_y),
+            NSSize::new(SPLIT_W, body_h),
+        );
         #[cfg(ghostty_kit)]
         {
-            if !self.pty_fallback {
+            if self.route_visible && !self.pty_fallback {
                 self.ghostty.layout_active(&self.panes);
+            } else if !self.route_visible {
+                // layout_chrome / set_frame still runs while Terminal is hidden;
+                // never leave Ghostty hosts painted over Shelves/Skills/MCP.
+                self.ghostty.hide_all();
             }
         }
-        if self.pty_fallback || self.term_view.is_visible() {
+        if self.route_visible && (self.pty_fallback || self.term_view.is_visible()) {
             self.term_view.layout(&self.panes);
         }
+        // After Ghostty re-attaches on content view, raise splitters above it.
+        self.sync_splitters_above_ghostty(tree_split_local, preview_split_local, has_preview);
         self.refresh_workspace_label();
         self.refresh_status_visibility();
+    }
+
+    /// Reparent Terminal splitters onto the window content view (above Ghostty).
+    fn sync_splitters_above_ghostty(
+        &self,
+        tree_local: NSRect,
+        preview_local: NSRect,
+        preview_visible: bool,
+    ) {
+        if !self.route_visible {
+            unsafe {
+                self.split_tree.ns().setHidden(true);
+                self.split_preview.ns().setHidden(true);
+            }
+            return;
+        }
+        let Some(window) = self.root.window() else {
+            unsafe {
+                self.split_tree.ns().setFrame(tree_local);
+                self.split_preview.ns().setFrame(preview_local);
+                self.split_tree.ns().setHidden(self.explorer_collapsed);
+                self.split_preview.ns().setHidden(!preview_visible);
+            }
+            self.split_tree.bring_to_front();
+            self.split_preview.bring_to_front();
+            return;
+        };
+        let Some(content) = window.contentView() else {
+            return;
+        };
+        unsafe {
+            let tree_c = self
+                .root
+                .convertRect_toView(tree_local, Some(content.as_ref()));
+            let preview_c = self
+                .root
+                .convertRect_toView(preview_local, Some(content.as_ref()));
+            self.split_tree
+                .attach_on_content(&content, tree_c, self.explorer_collapsed);
+            self.split_preview
+                .attach_on_content(&content, preview_c, !preview_visible);
+        }
     }
 
     fn refresh_workspace_label(&self) {
@@ -627,18 +678,8 @@ impl TerminalController {
             .unwrap_or_else(|| "No folder".into());
         self.workspace_label
             .setStringValue(&NSString::from_str(&label));
-        // Do not overwrite a Terminal fallback / Ghostty diagnostic status line.
-        let current = self.status.stringValue().to_string();
-        if current.starts_with("Terminal fallback:") {
-            return;
-        }
-        let sel = self.selected_rel.clone().unwrap_or_default();
-        let status = if sel.is_empty() {
-            String::new()
-        } else {
-            sel
-        };
-        self.status.setStringValue(&NSString::from_str(&status));
+        // Reserve status exclusively for Terminal fallback / error diagnostics (never
+        // overlap the bottom of the file tree with selected_rel).
     }
 
     pub fn set_status(&self, text: &str) {
@@ -652,11 +693,10 @@ impl TerminalController {
         unsafe {
             self.status.setHidden(!show);
             if show {
-                let bounds = self.root.bounds();
-                let w = bounds.size.width;
+                let pf = self.panes.frame();
                 self.status.setFrame(NSRect::new(
-                    NSPoint::new(8.0, 2.0),
-                    NSSize::new((w - 16.0).max(40.0), 18.0),
+                    NSPoint::new(pf.origin.x + 8.0, 4.0),
+                    NSSize::new((pf.size.width - 16.0).max(40.0), 18.0),
                 ));
             }
         }
@@ -690,13 +730,10 @@ impl TerminalController {
             reason.to_string()
         };
         self.set_status(&format!("Terminal fallback: {short}"));
-        // Apply current terminal theme colors so fallback is not stuck charcoal.
+        // Apply current terminal theme colors (dark TERM for paiku-soft default).
         let prefs = terminal_prefs::load_prefs();
-        self.term_view.apply_theme(
-            &prefs.theme.background,
-            &prefs.theme.foreground,
-            &prefs.theme.cursor,
-        );
+        let (term_bg, term_fg, term_cursor, _) = effective_terminal_colors(&prefs.theme);
+        self.term_view.apply_theme(&term_bg, &term_fg, &term_cursor);
     }
 
     pub fn ensure_initial_tab(&mut self) {
@@ -748,22 +785,57 @@ impl TerminalController {
 
     pub fn close_focused_tab(&mut self) {
         let focused = self.state.focused_tab_id.lock().clone();
-        let Some(id) = focused else {
-            return;
-        };
-        {
-            let mut tabs = self.state.tabs.lock();
-            tabs.retain(|t| t.id != id);
-            if tabs.is_empty() {
-                drop(tabs);
-                self.ensure_initial_tab();
-                return;
-            }
-            *self.state.focused_tab_id.lock() = tabs.first().map(|t| t.id.clone());
+        if let Some(id) = focused {
+            self.close_tab_by_id(&id);
         }
+    }
+
+    pub fn close_tab_at(&mut self, one_based: usize) {
+        if one_based == 0 {
+            return;
+        }
+        let id = self
+            .state
+            .tabs
+            .lock()
+            .get(one_based - 1)
+            .map(|t| t.id.clone());
+        if let Some(id) = id {
+            self.close_tab_by_id(&id);
+        }
+    }
+
+    fn close_tab_by_id(&mut self, id: &str) {
+        let was_last = {
+            let mut tabs = self.state.tabs.lock();
+            let Some(idx) = tabs.iter().position(|t| t.id == id) else {
+                return;
+            };
+            tabs.remove(idx);
+            if tabs.is_empty() {
+                true
+            } else {
+                let focused = self.state.focused_tab_id.lock().clone();
+                if focused.as_deref() == Some(id) {
+                    let next = tabs
+                        .get(idx.saturating_sub(1))
+                        .or_else(|| tabs.first())
+                        .map(|t| t.id.clone());
+                    *self.state.focused_tab_id.lock() = next;
+                }
+                false
+            }
+        };
         #[cfg(ghostty_kit)]
         {
-            self.ghostty.remove(&id);
+            self.ghostty.remove(id);
+        }
+        self.term_view.remove(id);
+        self.pty.close(id);
+        if was_last {
+            self.ensure_initial_tab();
+            self.state.save_session();
+            return;
         }
         self.rebuild_tabs();
         self.activate_focused();
@@ -799,11 +871,8 @@ impl TerminalController {
 
     fn rebuild_tabs(&mut self) {
         unsafe {
-            // Remove prior tab pills only (keep + / × which are fields on tab_bar).
-            let keep: [*const NSView; 2] = [
-                Retained::as_ptr(&self.btn_add_tab) as *const NSView,
-                Retained::as_ptr(&self.btn_close_tab) as *const NSView,
-            ];
+            // Remove prior tab pills only (keep + which is a field on tab_bar).
+            let keep: [*const NSView; 1] = [Retained::as_ptr(&self.btn_add_tab) as *const NSView];
             let subviews = self.tab_bar.subviews();
             let mut to_remove = Vec::new();
             for v in subviews.iter() {
@@ -823,57 +892,73 @@ impl TerminalController {
         let mut x = 40.0; // after +
         for (i, tab) in tabs.iter().enumerate() {
             let selected = Some(&tab.id) == focused.as_ref();
-            let title = if selected {
-                format!("● {}", tab.title)
-            } else {
-                tab.title.clone()
-            };
-            let w = (title.len() as f64 * 7.5 + 28.0).clamp(76.0, 168.0);
+            let title = tab.title.clone();
+            let w = (title.len() as f64 * 7.5 + 44.0).clamp(92.0, 188.0);
             let btn = pill_button(
                 self.mtm,
                 &title,
-                NSRect::new(NSPoint::new(x, 2.0), NSSize::new(w, 26.0)),
+                NSRect::new(NSPoint::new(x, 3.0), NSSize::new(w, 24.0)),
             );
-            style_pill_tab(
+            style_session_pill(
                 &btn,
                 selected,
                 wb.workbench.ink,
                 wb.workbench.ink_muted,
                 wb.workbench.surface,
             );
+            let close_btn = chrome_button(
+                self.mtm,
+                "×",
+                NSRect::new(NSPoint::new(x + w - 22.0, 6.0), NSSize::new(18.0, 18.0)),
+            );
+            tint_chrome_button(
+                &close_btn,
+                if selected {
+                    wb.workbench.ink
+                } else {
+                    wb.workbench.ink_muted
+                },
+            );
             unsafe {
                 btn.setTag((i as isize) + 1);
+                close_btn.setTag((i as isize) + 1);
+                let _: () = msg_send![&*close_btn, setToolTip: &*NSString::from_str("Close tab")];
                 if let Some(target) = self.tab_target {
                     btn.setTarget(Some(&*target));
                     btn.setAction(Some(sel!(termSelectTab:)));
+                    close_btn.setTarget(Some(&*target));
+                    close_btn.setAction(Some(sel!(termCloseTabAt:)));
                 }
                 self.tab_bar.addSubview(&btn);
+                self.tab_bar.addSubview(&close_btn);
             }
             x += w + 6.0;
         }
-        // Keep + / × as soft pills matching the session strip.
+        // Keep + as a soft pill matching the session strip.
         let quiet = crate::ui::theme::Rgb {
             r: (wb.workbench.surface.r * 0.88 + wb.workbench.ink.r * 0.12).clamp(0.0, 1.0),
             g: (wb.workbench.surface.g * 0.88 + wb.workbench.ink.g * 0.12).clamp(0.0, 1.0),
             b: (wb.workbench.surface.b * 0.88 + wb.workbench.ink.b * 0.12).clamp(0.0, 1.0),
         };
         paint_pill(self.btn_add_tab.as_ref(), quiet, 26.0);
-        paint_pill(self.btn_close_tab.as_ref(), quiet, 26.0);
-        self.layout_tab_controls_at(x);
+        self.layout_tab_controls();
     }
 
-    fn layout_tab_controls_at(&self, after_pills_x: f64) {
+    fn layout_tab_controls(&self) {
         unsafe {
             self.btn_add_tab
                 .setFrame(NSRect::new(NSPoint::new(8.0, 2.0), NSSize::new(28.0, 26.0)));
-            self.btn_close_tab.setFrame(NSRect::new(
-                NSPoint::new(after_pills_x + 4.0, 2.0),
-                NSSize::new(28.0, 26.0),
-            ));
         }
     }
 
     pub fn activate_focused(&mut self) {
+        if !self.route_visible {
+            #[cfg(ghostty_kit)]
+            {
+                self.ghostty.hide_all();
+            }
+            return;
+        }
         let focused = self.state.focused_tab_id.lock().clone();
         let Some(id) = focused else {
             return;
@@ -919,7 +1004,85 @@ impl TerminalController {
             let _ = force_pty;
             self.start_pty_fallback(&id, &cwd, "GhosttyKit not linked");
         }
+        // show_in_parent / layout_active re-adds Ghostty on content — keep handles above.
+        self.split_tree.bring_to_front();
+        self.split_preview.bring_to_front();
         self.schedule_agent_resume_once(&id);
+    }
+
+    /// Reclaim keyboard focus to the active terminal surface (Ghostty or TermView).
+    pub fn focus_terminal_pane(&self) {
+        if !self.route_visible {
+            return;
+        }
+        #[cfg(ghostty_kit)]
+        if !self.pty_fallback && !Self::ghostty_runtime_disabled() {
+            self.ghostty.focus_active();
+            return;
+        }
+        self.term_view.focus_active();
+    }
+
+    /// Forward KeyDown to the active terminal pane while Terminal is front.
+    ///
+    /// Desktop Ghostty lesson: always consume while a host is armed. Passing
+    /// through when preview/outline "holds" firstResponder left keys dead on a
+    /// read-only `NSTextView` / outline (the FR1 P0). One path via the local
+    /// monitor — do not also rely on `keyDown:` (would double-fire).
+    pub fn forward_key_if_needed(&self, event: &objc2_app_kit::NSEvent) -> bool {
+        if !self.route_visible {
+            return false;
+        }
+        let Some(window) = self.root.window() else {
+            return false;
+        };
+        if !window.isKeyWindow() {
+            return false;
+        }
+        let flags = event.modifierFlags();
+        let cmd = flags.contains(objc2_app_kit::NSEventModifierFlags::Command)
+            && !flags.contains(objc2_app_kit::NSEventModifierFlags::Control);
+        if cmd {
+            if let Some(fr) = window.firstResponder() {
+                let fr_ptr = Retained::as_ptr(&fr) as *const std::ffi::c_void;
+                let preview_ptr = Retained::as_ptr(&self.preview) as *const std::ffi::c_void;
+                let tree_ptr = self.file_tree.outline_ptr();
+                // Keep ⌘C/V/A/X on selectable preview / outline; otherwise menus
+                // already filtered most ⌘ chords in the app monitor.
+                if fr_ptr == preview_ptr || fr_ptr == tree_ptr {
+                    return false;
+                }
+            }
+        }
+        #[cfg(ghostty_kit)]
+        if !self.pty_fallback && !Self::ghostty_runtime_disabled() {
+            if self.ghostty.forward_key_down(event) {
+                Self::note_fr1_key_evidence("ghostty");
+                return true;
+            }
+        }
+        if self.term_view.forward_key_down(event) {
+            Self::note_fr1_key_evidence("termview");
+            true
+        } else {
+            false
+        }
+    }
+
+    fn note_fr1_key_evidence(path: &str) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static ONCE: AtomicBool = AtomicBool::new(false);
+        if ONCE.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let dir = std::path::PathBuf::from("/tmp/paiku-dev-evidence/fr1-terminal-input");
+        let _ = std::fs::create_dir_all(&dir);
+        let line = format!(
+            "fr1_key_forward path={path} ts={}\n",
+            chrono::Utc::now().to_rfc3339()
+        );
+        let _ = std::fs::write(dir.join("key-forward.txt"), &line);
+        eprintln!("paiku fr1 key-forward path={path}");
     }
 
     /// Queue resume once per tab+session; drained after shell-ready delay (FR3 / PR2).
@@ -1058,20 +1221,45 @@ impl TerminalController {
             self.relayout();
             return;
         };
-        self.open_previews.retain(|p| p != &active);
-        if let Some(next) = self.open_previews.last().cloned() {
-            self.selected_rel = Some(next.clone());
-            self.preview_file(&next);
-            let _ = self.file_tree.reveal_relative_path(&next);
-            self.rebuild_preview_tabs();
-            self.sync_preview_session();
-            self.relayout();
-        } else {
+        self.close_preview_path(&active);
+    }
+
+    pub fn close_preview_at(&mut self, one_based: usize) {
+        if one_based == 0 {
+            return;
+        }
+        let Some(path) = self.open_previews.get(one_based - 1).cloned() else {
+            return;
+        };
+        self.close_preview_path(&path);
+    }
+
+    fn close_preview_path(&mut self, target: &str) {
+        let Some(idx) = self.open_previews.iter().position(|p| p == target) else {
+            return;
+        };
+        self.open_previews.remove(idx);
+        if self.open_previews.is_empty() {
             self.clear_preview_tabs();
             self.file_tree.clear_selection();
             self.sync_preview_session();
             self.relayout();
+            return;
         }
+        if self.selected_rel.as_deref() == Some(target) {
+            let next = self
+                .open_previews
+                .get(idx.saturating_sub(1))
+                .or_else(|| self.open_previews.first())
+                .cloned()
+                .unwrap();
+            self.selected_rel = Some(next.clone());
+            self.preview_file(&next);
+            let _ = self.file_tree.reveal_relative_path(&next);
+        }
+        self.rebuild_preview_tabs();
+        self.sync_preview_session();
+        self.relayout();
     }
 
     fn clear_preview_tabs(&mut self) {
@@ -1134,6 +1322,10 @@ impl TerminalController {
         self.rebuild_preview_tabs();
         self.sync_preview_session();
         self.relayout();
+        // FR1: preview is read-only — keep keyboard on the terminal host so typing
+        // after tree/⌘P open still reaches Ghostty/TermView (outline would otherwise
+        // remain firstResponder and swallow keys).
+        self.focus_terminal_pane();
     }
 
     /// Ordered open preview paths (dev/QA evidence).
@@ -1204,27 +1396,50 @@ impl TerminalController {
             }
         }
         let active = self.selected_rel.clone();
-        let mut x = 4.0;
+        let prefs = terminal_prefs::load_prefs();
+        let wb = crate::ui::theme::get_preset(&prefs.workbench_theme_id);
+        let mut x = 6.0;
         for (i, path) in self.open_previews.iter().enumerate() {
             let base = path.rsplit('/').next().unwrap_or(path);
-            let title = if Some(path) == active.as_ref() {
-                format!("● {base}")
-            } else {
-                base.to_string()
-            };
-            let w = (title.len() as f64 * 7.0 + 20.0).clamp(56.0, 140.0);
-            let btn = rounded_button(
+            let selected = Some(path) == active.as_ref();
+            let w = (base.len() as f64 * 7.2 + 40.0).clamp(76.0, 168.0);
+            let btn = pill_button(
                 self.mtm,
-                &title,
-                NSRect::new(NSPoint::new(x, 2.0), NSSize::new(w, 24.0)),
+                base,
+                NSRect::new(NSPoint::new(x, 3.0), NSSize::new(w, 24.0)),
+            );
+            style_session_pill(
+                &btn,
+                selected,
+                wb.workbench.ink,
+                wb.workbench.ink_muted,
+                wb.workbench.surface,
+            );
+            let close_btn = chrome_button(
+                self.mtm,
+                "×",
+                NSRect::new(NSPoint::new(x + w - 21.0, 6.0), NSSize::new(18.0, 18.0)),
+            );
+            tint_chrome_button(
+                &close_btn,
+                if selected {
+                    wb.workbench.ink
+                } else {
+                    wb.workbench.ink_muted
+                },
             );
             unsafe {
                 btn.setTag((i as isize) + 1);
+                close_btn.setTag((i as isize) + 1);
+                let _: () = msg_send![&*close_btn, setToolTip: &*NSString::from_str("Close preview tab")];
                 if let Some(target) = self.tab_target {
                     btn.setTarget(Some(&*target));
                     btn.setAction(Some(sel!(termSelectPreviewTab:)));
+                    close_btn.setTarget(Some(&*target));
+                    close_btn.setAction(Some(sel!(termClosePreviewAt:)));
                 }
                 self.preview_tab_bar.addSubview(&btn);
+                self.preview_tab_bar.addSubview(&close_btn);
             }
             x += w + 4.0;
         }
@@ -1234,9 +1449,15 @@ impl TerminalController {
         let Some(root) = self.state.workspace_cwd.lock().clone() else {
             return;
         };
+        let lower = relative.to_ascii_lowercase();
+        let is_md = lower.ends_with(".md") || lower.ends_with(".markdown") || lower.ends_with(".mdx");
         match workspace_fs::read_file(&root, relative) {
             Ok(workspace_fs::FileContent::Text { content, .. }) => {
-                preview_text::set_code_preview(&self.preview, relative, &content);
+                if is_md {
+                    preview_text::set_markdown_preview(&self.preview, &content);
+                } else {
+                    preview_text::set_code_preview(&self.preview, relative, &content);
+                }
             }
             Ok(_) => preview_text::set_plain_preview(
                 &self.preview,
@@ -1245,6 +1466,96 @@ impl TerminalController {
             Err(err) => {
                 preview_text::set_plain_preview(&self.preview, &format!("Error: {err}"))
             }
+        }
+    }
+
+    /// Plain string currently shown in the Terminal preview (includes `N │` gutter).
+    pub fn preview_text_dump(&self) -> String {
+        self.preview.string().to_string()
+    }
+
+    pub fn current_tree_frac(&self) -> f64 {
+        self.tree_frac
+    }
+
+    pub fn current_preview_frac(&self) -> f64 {
+        self.preview_frac_of_rest
+    }
+
+    /// Measured explorer column width after last relayout (FR1 evidence).
+    pub fn tree_width(&self) -> f64 {
+        unsafe { self.file_tree.scroll.frame().size.width }
+    }
+
+    /// Class name of the view that wins AppKit hit-testing at the tree splitter center
+    /// (content-view coordinates). Used to prove Ghostty host does not steal FR1 hits.
+    pub fn hit_test_tree_splitter_class(&self) -> String {
+        unsafe {
+            let split = self.split_tree.ns();
+            let Some(window) = split.window() else {
+                return "no_window".into();
+            };
+            let Some(content) = window.contentView() else {
+                return "no_content".into();
+            };
+            let local = split.bounds();
+            let mid = NSPoint::new(
+                local.origin.x + local.size.width * 0.5,
+                local.origin.y + local.size.height * 0.5,
+            );
+            let in_content = split.convertPoint_toView(mid, Some(&content));
+            let hit: *mut NSView = msg_send![&*content, hitTest: in_content];
+            if hit.is_null() {
+                return "null".into();
+            }
+            let hit_view = &*hit;
+            let cls: Retained<objc2_foundation::NSString> = msg_send![hit_view, className];
+            cls.to_string()
+        }
+    }
+
+    /// Cocoa screen midpoint of the tree splitter (for CGEvent HID evidence).
+    pub fn tree_splitter_screen_mid(&self) -> Option<(f64, f64)> {
+        self.split_tree.mid_point_on_screen()
+    }
+
+    pub fn preview_splitter_screen_mid(&self) -> Option<(f64, f64)> {
+        self.split_preview.mid_point_on_screen()
+    }
+
+    pub fn tree_splitter_view(&self) -> &NSView {
+        self.split_tree.ns()
+    }
+
+    pub fn preview_splitter_view(&self) -> &NSView {
+        self.split_preview.ns()
+    }
+
+    /// Keep content-hosted handles above Ghostty after async surface churn.
+    pub fn raise_splitters_now(&self) {
+        self.split_tree.bring_to_front();
+        self.split_preview.bring_to_front();
+    }
+
+    pub fn preview_width(&self) -> f64 {
+        unsafe { self.preview_scroll.frame().size.width }
+    }
+
+    pub fn panes_width(&self) -> f64 {
+        unsafe { self.panes.frame().size.width }
+    }
+
+    /// Open an absolute workspace file into the preview tab strip (dev smoke / tests).
+    pub fn open_preview_abs(&mut self, abs: &std::path::Path) {
+        let Some(root) = self.state.workspace_cwd.lock().clone() else {
+            return;
+        };
+        let Ok(rel) = abs.strip_prefix(&root) else {
+            return;
+        };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        if abs.is_file() {
+            self.open_or_focus_preview(&rel);
         }
     }
 

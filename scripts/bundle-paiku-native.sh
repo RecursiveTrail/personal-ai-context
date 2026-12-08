@@ -37,6 +37,17 @@ if [[ -n "${MCP_BIN:-}" && -x "$MCP_BIN" ]]; then
   cp "$MCP_BIN" "$OUT/Contents/MacOS/personal-os-mcp"
 fi
 
+# Brand icon: reuse Tauri desktop .icns (apps/desktop/src-tauri/icons/icon.icns).
+# Fail loudly if missing — never ship a silent generic executable glyph.
+ICON_SRC="$ROOT/apps/desktop/src-tauri/icons/icon.icns"
+ICON_NAME="icon"
+if [[ ! -f "$ICON_SRC" ]]; then
+  echo "error: missing app icon source: $ICON_SRC" >&2
+  echo "error: expected Paiku brand .icns (from app-icon-source.png). Bundle aborted." >&2
+  exit 1
+fi
+cp "$ICON_SRC" "$OUT/Contents/Resources/${ICON_NAME}.icns"
+
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/apps/paiku-native/Cargo.toml" | head -1)"
 cat > "$OUT/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -49,6 +60,8 @@ cat > "$OUT/Contents/Info.plist" <<PLIST
   <string>com.recursivetrail.paiku</string>
   <key>CFBundleName</key>
   <string>Paiku</string>
+  <key>CFBundleIconFile</key>
+  <string>${ICON_NAME}</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -61,10 +74,14 @@ cat > "$OUT/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+# Strip AppleDouble (._*) from exFAT/T7 copies and clear xattrs before sign —
+# otherwise codesign may leave a linker-signed Mach-O and verify fails.
+find "$OUT" -name '._*' -delete 2>/dev/null || true
+xattr -cr "$OUT" 2>/dev/null || true
+
 # Ad-hoc sign so Finder/launchd accept the app (unsigned overwrite → "Paiku can't be opened").
 if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --sign - "$OUT" 2>/dev/null || true
-  xattr -cr "$OUT" 2>/dev/null || true
+  codesign --force --deep --sign - "$OUT"
 fi
 
 echo "Bundled $OUT"

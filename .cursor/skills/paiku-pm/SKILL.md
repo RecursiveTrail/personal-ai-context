@@ -101,11 +101,14 @@ When PM is invoked on an open slice: **pm may drive qa and send back to dev** un
 
 ### Terminal
 
-- [ ] Multi-tab sessions; close/add tabs
+- [ ] Multi-tab sessions; close/add tabs; **last session × recreates** a default tab (never 0 panes / never Quit)
 - [ ] Ghostty pane fills the panes box (no dual nav, no half black/half white)
+- [ ] Typing reaches focused Ghostty **or** TermView while Terminal active (**always-forward** keys after preview/outline focus)
 - [ ] Workspace **Open** / **Clear** + active-tab `cd`
 - [ ] File tree + preview + draggable splitters
 - [ ] Tree: Copy Path, Copy Absolute Path, Reveal in Finder
+- [ ] Preview strip: **per-tab ×** (no trailing global Close Preview); last preview close → no-preview
+- [ ] `*.md` opens **Markdown preview mode** by default; non-MD keeps gutter + syntect (editor theme; Prefs Save reapplies)
 - [ ] Preview selection → `path:lines` **Add to Terminal** / **Copy**
 - [ ] **Add ref** into focused tab
 - [ ] Themes (workbench/editor/terminal) + clipboard access prefs — **prefs must apply** to chrome, file/MD preview, and Ghostty (not save-only)
@@ -152,7 +155,7 @@ Before PASS, smoke the happy path (launch build preferred: `dist/Paiku.app` or `
 
 | Surface | Usable means |
 |---------|----------------|
-| Terminal | Open app → Terminal default; pane filled; Tree reachable in nav; Prefs/Open folder via menus; splitters drag; preview readable if file selected |
+| Terminal | Open app → Terminal default; pane filled; typing works after preview open; Prefs/Open folder via menus; splitters drag; preview readable (MD preview-first / code highlight); per-tab preview ×; last session tab close recreates |
 | Shelves | Empty state understandable; Create note / New shelf works; Save persists |
 | Skills | Click/select loads body; Link/Unlink reachable for a selected skill |
 | MCP | Copy prompt + Copy JSON put text on clipboard **and** show feedback |

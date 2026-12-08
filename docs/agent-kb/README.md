@@ -7,6 +7,7 @@ Agent-facing guidance for Personal Context OS. Start from root [`AGENTS.md`](../
 | [`overview.md`](overview.md) | Product shape, package responsibilities, Paiku native vs Tauri, V1 boundaries |
 | [`workflows.md`](workflows.md) | Capture → pack → MCP, Capture ↔ Paiku sync, contract changes, shelves, MCP ops |
 | [`paiku-terminal.md`](paiku-terminal.md) | **Required before Terminal/Ghostty/chrome work** — native + Tauri invariants, Open ANR rules, build commands |
+| [`paiku-native-feature-inventory.md`](paiku-native-feature-inventory.md) | **QA/PM acceptance source of truth** — native usable feature inventory vs prior Paiku (PASS/FAIL/UNKNOWN) |
 | [`paiku-design-tokens.md`](paiku-design-tokens.md) | Cream/ink/accent/term + spacing/type tokens for native chrome |
 | [`conventions.md`](conventions.md) | Commands, entry points, tests, fixtures, changelog habits |
 | [`keeping-docs-current.md`](keeping-docs-current.md) | When and how to update agent docs |

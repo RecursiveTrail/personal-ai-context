@@ -36,6 +36,11 @@ pub fn paint_opaque(view: &NSView, r: f64, g: f64, b: f64) {
 
 /// Filled capsule / pill (circular ends): `cornerRadius = height/2`.
 pub fn paint_pill(view: &NSView, rgb: Rgb, height: f64) {
+    paint_pill_styled(view, rgb, None, height);
+}
+
+/// Capsule / pill with optional 1pt border.
+pub fn paint_pill_styled(view: &NSView, rgb: Rgb, border: Option<Rgb>, height: f64) {
     let radius = (height * 0.5).max(1.0);
     unsafe {
         view.setWantsLayer(true);
@@ -47,6 +52,14 @@ pub fn paint_pill(view: &NSView, rgb: Rgb, height: f64) {
             let _: () = msg_send![layer, setBackgroundColor: cg];
             let _: () = msg_send![layer, setCornerRadius: radius];
             let _: () = msg_send![layer, setMasksToBounds: true];
+            if let Some(b) = border {
+                let bc = NSColor::colorWithCalibratedRed_green_blue_alpha(b.r, b.g, b.b, 1.0);
+                let bcg: Option<&CgColor> = msg_send![&*bc, CGColor];
+                let _: () = msg_send![layer, setBorderColor: bcg];
+                let _: () = msg_send![layer, setBorderWidth: 1.0_f64];
+            } else {
+                let _: () = msg_send![layer, setBorderWidth: 0.0_f64];
+            }
         }
     }
 }
@@ -54,6 +67,37 @@ pub fn paint_pill(view: &NSView, rgb: Rgb, height: f64) {
 /// Soft outline pill for inactive chrome tabs (subtle fill + rounded ends).
 pub fn paint_pill_quiet(view: &NSView, fill: Rgb, height: f64) {
     paint_pill(view, fill, height);
+}
+
+/// 1pt hairline divider view.
+pub fn hairline(mtm: MainThreadMarker, frame: NSRect, rgb: Rgb) -> Retained<NSView> {
+    let v = unsafe {
+        let v = NSView::alloc(mtm);
+        let v: Retained<NSView> = msg_send![v, initWithFrame: frame];
+        v
+    };
+    paint_rgb(&v, rgb);
+    v
+}
+
+/// Paint a rounded card container (e.g. MCP prompt/JSON cards) with 1pt border.
+pub fn paint_card(view: &NSView, fill: Rgb, border: Rgb, radius: f64) {
+    unsafe {
+        view.setWantsLayer(true);
+        let layer: Option<&AnyObject> = msg_send![view, layer];
+        if let Some(layer) = layer {
+            let fc = NSColor::colorWithCalibratedRed_green_blue_alpha(fill.r, fill.g, fill.b, 1.0);
+            let fcg: Option<&CgColor> = msg_send![&*fc, CGColor];
+            let bc =
+                NSColor::colorWithCalibratedRed_green_blue_alpha(border.r, border.g, border.b, 1.0);
+            let bcg: Option<&CgColor> = msg_send![&*bc, CGColor];
+            let _: () = msg_send![layer, setBackgroundColor: fcg];
+            let _: () = msg_send![layer, setBorderColor: bcg];
+            let _: () = msg_send![layer, setBorderWidth: 1.0_f64];
+            let _: () = msg_send![layer, setCornerRadius: radius];
+            let _: () = msg_send![layer, setMasksToBounds: true];
+        }
+    }
 }
 
 pub fn paint_cream(view: &NSView) {
@@ -113,7 +157,7 @@ pub fn pill_button(mtm: MainThreadMarker, title: &str, frame: NSRect) -> Retaine
     btn
 }
 
-/// Style a nav/session tab as a modern filled or quiet capsule.
+/// Style a top-level route pill: high-contrast INK fill when selected, quiet cream when inactive.
 pub fn style_pill_tab(btn: &NSButton, selected: bool, ink: Rgb, muted: Rgb, surface: Rgb) {
     let h = unsafe { btn.frame().size.height }.max(22.0);
     let view: &NSView = btn;
@@ -121,24 +165,54 @@ pub fn style_pill_tab(btn: &NSButton, selected: bool, ink: Rgb, muted: Rgb, surf
         unsafe {
             btn.setFont(Some(&NSFont::boldSystemFontOfSize(tokens::FONT_UI)));
         }
-        tint_chrome_button(btn, ink);
-        let fill = Rgb {
-            r: (surface.r * 0.62 + ink.r * 0.38).clamp(0.0, 1.0),
-            g: (surface.g * 0.62 + ink.g * 0.38).clamp(0.0, 1.0),
-            b: (surface.b * 0.62 + ink.b * 0.38).clamp(0.0, 1.0),
-        };
-        paint_pill(view, fill, h);
+        tint_chrome_button(btn, surface);
+        paint_pill_styled(view, ink, None, h);
     } else {
         unsafe {
             btn.setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_UI)));
         }
         tint_chrome_button(btn, muted);
         let quiet = Rgb {
-            r: (surface.r * 0.92 + ink.r * 0.08).clamp(0.0, 1.0),
-            g: (surface.g * 0.92 + ink.g * 0.08).clamp(0.0, 1.0),
-            b: (surface.b * 0.92 + ink.b * 0.08).clamp(0.0, 1.0),
+            r: (surface.r * 0.94 + ink.r * 0.06).clamp(0.0, 1.0),
+            g: (surface.g * 0.94 + ink.g * 0.06).clamp(0.0, 1.0),
+            b: (surface.b * 0.94 + ink.b * 0.06).clamp(0.0, 1.0),
         };
-        paint_pill_quiet(view, quiet, h);
+        paint_pill_styled(view, quiet, None, h);
+    }
+}
+
+/// Style a Terminal session/preview tab pill: warm CREAM_DARK + 1pt border when active
+/// (visually subordinate to the solid INK route pill).
+pub fn style_session_pill(btn: &NSButton, selected: bool, ink: Rgb, muted: Rgb, surface: Rgb) {
+    let h = unsafe { btn.frame().size.height }.max(20.0);
+    let view: &NSView = btn;
+    if selected {
+        unsafe {
+            btn.setFont(Some(&NSFont::boldSystemFontOfSize(tokens::FONT_TREE)));
+        }
+        tint_chrome_button(btn, ink);
+        let fill = Rgb {
+            r: (surface.r * 0.91 + ink.r * 0.09).clamp(0.0, 1.0),
+            g: (surface.g * 0.91 + ink.g * 0.09).clamp(0.0, 1.0),
+            b: (surface.b * 0.91 + ink.b * 0.09).clamp(0.0, 1.0),
+        };
+        let border = Rgb {
+            r: (surface.r * 0.80 + ink.r * 0.20).clamp(0.0, 1.0),
+            g: (surface.g * 0.80 + ink.g * 0.20).clamp(0.0, 1.0),
+            b: (surface.b * 0.80 + ink.b * 0.20).clamp(0.0, 1.0),
+        };
+        paint_pill_styled(view, fill, Some(border), h);
+    } else {
+        unsafe {
+            btn.setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_TREE)));
+        }
+        tint_chrome_button(btn, muted);
+        let quiet = Rgb {
+            r: (surface.r * 0.96 + ink.r * 0.04).clamp(0.0, 1.0),
+            g: (surface.g * 0.96 + ink.g * 0.04).clamp(0.0, 1.0),
+            b: (surface.b * 0.96 + ink.b * 0.04).clamp(0.0, 1.0),
+        };
+        paint_pill_styled(view, quiet, None, h);
     }
 }
 

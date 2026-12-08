@@ -17,7 +17,7 @@ use objc2_foundation::{NSPoint, NSRange, NSRect, NSSize, NSString};
 use parking_lot::Mutex;
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::ffi::{c_void, CString};
+use std::ffi::{c_void, CStr, CString};
 use std::io::Write;
 use std::path::PathBuf;
 use std::ptr;
@@ -53,106 +53,155 @@ define_class!(
 
         #[unsafe(method(hitTest:))]
         fn hit_test(&self, point: NSPoint) -> *mut NSView {
-            let ns = self.ns();
-            if ns.isHidden() {
-                return ptr::null_mut();
-            }
-            let b = ns.bounds();
-            let inside = point.x >= b.origin.x
-                && point.y >= b.origin.y
-                && point.x < b.origin.x + b.size.width
-                && point.y < b.origin.y + b.size.height;
-            if !inside {
-                return ptr::null_mut();
-            }
-            ns as *const _ as *mut NSView
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let ns = self.ns();
+                if ns.isHidden() {
+                    return ptr::null_mut();
+                }
+                // AppKit passes `point` in the *superview* coordinate system. Comparing
+                // against `bounds` (local, origin usually 0) incorrectly claims the
+                // left strip of the content view — tree, splitters, preview — when the
+                // host is framed to the panes box on the right. Use `frame` instead so
+                // only the real panes rect wins; splitters keep their hits (FR1).
+                let f = ns.frame();
+                let inside = point.x >= f.origin.x
+                    && point.y >= f.origin.y
+                    && point.x < f.origin.x + f.size.width
+                    && point.y < f.origin.y + f.size.height;
+                if !inside {
+                    return ptr::null_mut();
+                }
+                ns as *const _ as *mut NSView
+            }));
+            res.unwrap_or(ptr::null_mut())
         }
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
-            self.focus_and_mouse(event, true);
+            guard_objc("mouseDown", || self.focus_and_mouse(event, true));
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
-            self.focus_and_mouse(event, false);
+            guard_objc("mouseUp", || self.focus_and_mouse(event, false));
         }
 
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, event: &NSEvent) {
-            self.claim_focus();
-            self.send_mouse_pos(event);
-            self.send_mouse_button(
-                event,
-                ghostty_sys::ghostty_input_mouse_state_e_GHOSTTY_MOUSE_PRESS,
-                ghostty_sys::ghostty_input_mouse_button_e_GHOSTTY_MOUSE_RIGHT,
-            );
+            guard_objc("rightMouseDown", || {
+                self.claim_focus();
+                self.send_mouse_pos(event);
+                self.send_mouse_button(
+                    event,
+                    ghostty_sys::ghostty_input_mouse_state_e_GHOSTTY_MOUSE_PRESS,
+                    ghostty_sys::ghostty_input_mouse_button_e_GHOSTTY_MOUSE_RIGHT,
+                );
+            });
         }
 
         #[unsafe(method(rightMouseUp:))]
         fn right_mouse_up(&self, event: &NSEvent) {
-            self.send_mouse_pos(event);
-            self.send_mouse_button(
-                event,
-                ghostty_sys::ghostty_input_mouse_state_e_GHOSTTY_MOUSE_RELEASE,
-                ghostty_sys::ghostty_input_mouse_button_e_GHOSTTY_MOUSE_RIGHT,
-            );
+            guard_objc("rightMouseUp", || {
+                self.send_mouse_pos(event);
+                self.send_mouse_button(
+                    event,
+                    ghostty_sys::ghostty_input_mouse_state_e_GHOSTTY_MOUSE_RELEASE,
+                    ghostty_sys::ghostty_input_mouse_button_e_GHOSTTY_MOUSE_RIGHT,
+                );
+            });
         }
 
         #[unsafe(method(mouseMoved:))]
         fn mouse_moved(&self, event: &NSEvent) {
-            self.send_mouse_pos(event);
+            guard_objc("mouseMoved", || self.send_mouse_pos(event));
         }
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
-            self.send_mouse_pos(event);
+            guard_objc("mouseDragged", || self.send_mouse_pos(event));
         }
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
-            let surface = self.ivars().surface.get();
-            if surface.is_null() {
-                return;
-            }
-            let mut scroll_mods = ghostty_mods(event.modifierFlags()) as i32;
-            if event.hasPreciseScrollingDeltas() {
-                scroll_mods |= 1;
-            }
-            unsafe {
-                ghostty_sys::ghostty_surface_mouse_scroll(
-                    surface,
-                    event.scrollingDeltaX(),
-                    event.scrollingDeltaY(),
-                    scroll_mods,
-                );
-            }
+            guard_objc("scrollWheel", || {
+                let surface = self.ivars().surface.get();
+                if surface.is_null() {
+                    return;
+                }
+                let mut scroll_mods = ghostty_mods(event.modifierFlags()) as i32;
+                if event.hasPreciseScrollingDeltas() {
+                    scroll_mods |= 1;
+                }
+                unsafe {
+                    ghostty_sys::ghostty_surface_mouse_scroll(
+                        surface,
+                        event.scrollingDeltaX(),
+                        event.scrollingDeltaY(),
+                        scroll_mods,
+                    );
+                }
+            });
         }
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            self.handle_key_down(event);
+            guard_objc("keyDown", || self.handle_key_down(event));
+        }
+
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, event: &NSEvent) -> objc2::runtime::Bool {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let Some(window) = self.ns().window() else {
+                    return false;
+                };
+                if !window.isKeyWindow() || !self.is_first_responder() {
+                    return false;
+                }
+                let flags = event.modifierFlags();
+                if flags.contains(NSEventModifierFlags::Control) {
+                    self.handle_key_down(event);
+                    return true;
+                }
+                if flags.contains(NSEventModifierFlags::Command)
+                    && !flags.contains(NSEventModifierFlags::Shift)
+                {
+                    let ch = event
+                        .charactersIgnoringModifiers()
+                        .map(|s| s.to_string().to_lowercase())
+                        .unwrap_or_default();
+                    if matches!(ch.as_str(), "c" | "v" | "a" | "x") {
+                        self.handle_key_down(event);
+                        return true;
+                    }
+                }
+                false
+            }));
+            res.unwrap_or(false).into()
         }
 
         #[unsafe(method(keyUp:))]
         fn key_up(&self, event: &NSEvent) {
-            let _ = self.send_key(
-                event,
-                ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_RELEASE,
-            );
+            guard_objc("keyUp", || {
+                let _ = self.send_key(
+                    event,
+                    ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_RELEASE,
+                );
+            });
         }
 
         #[unsafe(method(flagsChanged:))]
         fn flags_changed(&self, event: &NSEvent) {
-            self.handle_flags_changed(event);
+            guard_objc("flagsChanged", || self.handle_flags_changed(event));
         }
 
         #[unsafe(method(insertText:replacementRange:))]
         fn insert_text_replacement_range(&self, string: &AnyObject, _replacement: NSRange) {
-            let text = nsobject_to_string(string);
-            if !text.is_empty() {
-                self.inject_plain(&text);
-            }
+            guard_objc("insertText", || {
+                let text = nsobject_to_string(string);
+                if !text.is_empty() {
+                    self.inject_plain(&text);
+                }
+            });
         }
 
         #[unsafe(method(doCommandBySelector:))]
@@ -250,9 +299,30 @@ impl GhosttyHostView {
     }
 
     fn claim_focus(&self) {
-        if let Some(window) = self.ns().window() {
+        if self.ns().isHidden() {
+            eprintln!("paiku ghostty claim_focus skipped reason=view_hidden");
+            return;
+        }
+        // Avoid makeFirstResponder thrash on identical layout ticks (eats keys).
+        let already = self.is_first_responder();
+        if !already {
+            let Some(window) = self.ns().window() else {
+                eprintln!("paiku ghostty claim_focus skipped reason=no_window");
+                return;
+            };
             let responder = unsafe { &*(self as *const Self as *const NSResponder) };
-            let _ = window.makeFirstResponder(Some(responder));
+            let ok = window.makeFirstResponder(Some(responder));
+            eprintln!(
+                "ghostty claim_focus: makeFirstResponder ok={ok} was_fr={already}"
+            );
+            if ok {
+                let dir = PathBuf::from("/tmp/paiku-dev-evidence/fr1-terminal-input");
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::write(
+                    dir.join("ghostty-focus.txt"),
+                    format!("makeFirstResponder ok=true ts={}\n", chrono::Utc::now().to_rfc3339()),
+                );
+            }
         }
         let app = GHOSTTY_APP.load(Ordering::Acquire);
         if !app.is_null() {
@@ -262,6 +332,7 @@ impl GhosttyHostView {
         }
         let surface = self.ivars().surface.get();
         if !surface.is_null() {
+            ACTIVE_SURFACE.store(surface, Ordering::Release);
             unsafe {
                 ghostty_ffi::surface_set_focus(surface, true);
             }
@@ -306,6 +377,8 @@ impl GhosttyHostView {
             ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_PRESS
         };
         let _ = self.send_key(event, action);
+        TICK_PENDING.store(true, Ordering::Release);
+        schedule_tick_drain();
         if flags.contains(NSEventModifierFlags::Command)
             && !flags.contains(NSEventModifierFlags::Control)
         {
@@ -387,6 +460,20 @@ impl GhosttyHostView {
     }
 
     fn focus_and_mouse(&self, event: &NSEvent, press: bool) {
+        if self.ns().isHidden() {
+            log_mouse_skip("focus_and_mouse", "view_hidden", press);
+            return;
+        }
+        if self.ns().window().is_none() {
+            log_mouse_skip("focus_and_mouse", "no_window", press);
+            return;
+        }
+        let surface = self.ivars().surface.get();
+        if surface.is_null() {
+            log_mouse_skip("focus_and_mouse", "null_surface", press);
+            self.claim_focus();
+            return;
+        }
         self.claim_focus();
         self.send_mouse_pos(event);
         let state = if press {
@@ -409,6 +496,7 @@ impl GhosttyHostView {
     ) {
         let surface = self.ivars().surface.get();
         if surface.is_null() {
+            eprintln!("paiku ghostty step=mouse_button reason=null_surface");
             return;
         }
         let mods = ghostty_mods(event.modifierFlags());
@@ -422,13 +510,36 @@ impl GhosttyHostView {
         if surface.is_null() {
             return;
         }
+        if self.ns().window().is_none() || self.ns().isHidden() {
+            return;
+        }
         let win_pt = event.locationInWindow();
+        if !win_pt.x.is_finite() || !win_pt.y.is_finite() {
+            eprintln!("paiku ghostty step=mouse_pos reason=non_finite_win_pt");
+            return;
+        }
         let local = self.ns().convertPoint_fromView(win_pt, None);
-        let height = self.ns().bounds().size.height;
-        // AppKit (0,0) bottom-left → Ghostty top-left.
+        let bounds = self.ns().bounds();
+        let width = bounds.size.width;
+        let height = bounds.size.height;
+        if !local.x.is_finite()
+            || !local.y.is_finite()
+            || !width.is_finite()
+            || !height.is_finite()
+            || width <= 0.0
+            || height <= 0.0
+        {
+            eprintln!(
+                "paiku ghostty step=mouse_pos reason=invalid_bounds w={width:.1} h={height:.1}"
+            );
+            return;
+        }
+        // AppKit (0,0) bottom-left → Ghostty top-left. Clamp inside surface bounds.
+        let gx = local.x.clamp(0.0, width);
+        let gy = (height - local.y).clamp(0.0, height);
         let mods = ghostty_mods(event.modifierFlags());
         unsafe {
-            ghostty_sys::ghostty_surface_mouse_pos(surface, local.x, height - local.y, mods);
+            ghostty_sys::ghostty_surface_mouse_pos(surface, gx, gy, mods);
         }
     }
 
@@ -478,6 +589,133 @@ impl GhosttyHostView {
         unsafe { ghostty_sys::ghostty_surface_key(surface, key) }
     }
 }
+
+fn guard_objc<F: FnOnce()>(label: &str, f: F) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err() {
+        let msg = format!("paiku ghostty step={label} reason=panic_suppressed");
+        eprintln!("{msg}");
+        append_crash_note(&msg);
+    }
+}
+
+fn log_mouse_skip(step: &str, reason: &str, press: bool) {
+    eprintln!("paiku ghostty step={step} reason={reason} press={press}");
+}
+
+fn append_crash_note(detail: &str) {
+    let Ok(dir) = paiku_host::paiku_config::config_dir() else {
+        return;
+    };
+    let path = dir.join("paiku-crash.log");
+    let line = format!(
+        "{} {detail}\n",
+        chrono::Utc::now().to_rfc3339()
+    );
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+/// Ghostty aborts when clipboard is requested without these callbacks (Cmd+V /
+/// selection write on mouse). Desktop registers them; native must too (P0 click).
+unsafe extern "C" fn read_clipboard_cb(
+    _userdata: *mut c_void,
+    _loc: ghostty_sys::ghostty_clipboard_e,
+    state: *mut c_void,
+) -> bool {
+    let surface = ACTIVE_SURFACE.load(Ordering::Acquire);
+    if surface.is_null() {
+        eprintln!("paiku ghostty step=read_clipboard reason=null_active_surface");
+        return false;
+    }
+    if !clipboard_allows_paste() {
+        unsafe {
+            ghostty_sys::ghostty_surface_complete_clipboard_request(
+                surface,
+                ptr::null(),
+                state,
+                false,
+            );
+        }
+        return true;
+    }
+    let text = paiku_host::clipboard::read_text().unwrap_or_default();
+    let Ok(c) = CString::new(text.replace('\0', "")) else {
+        return false;
+    };
+    unsafe {
+        ghostty_sys::ghostty_surface_complete_clipboard_request(surface, c.as_ptr(), state, true);
+    }
+    true
+}
+
+unsafe extern "C" fn confirm_read_clipboard_cb(
+    _userdata: *mut c_void,
+    str_ptr: *const std::os::raw::c_char,
+    state: *mut c_void,
+    _request: ghostty_sys::ghostty_clipboard_request_e,
+) {
+    let surface = ACTIVE_SURFACE.load(Ordering::Acquire);
+    if surface.is_null() {
+        eprintln!("paiku ghostty step=confirm_read_clipboard reason=null_active_surface");
+        return;
+    }
+    if !clipboard_allows_paste() {
+        unsafe {
+            ghostty_sys::ghostty_surface_complete_clipboard_request(
+                surface,
+                ptr::null(),
+                state,
+                false,
+            );
+        }
+        return;
+    }
+    let text = if str_ptr.is_null() {
+        paiku_host::clipboard::read_text().unwrap_or_default()
+    } else {
+        unsafe { CStr::from_ptr(str_ptr) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    let Ok(c) = CString::new(text.replace('\0', "")) else {
+        return;
+    };
+    unsafe {
+        ghostty_sys::ghostty_surface_complete_clipboard_request(surface, c.as_ptr(), state, true);
+    }
+}
+
+unsafe extern "C" fn write_clipboard_cb(
+    _userdata: *mut c_void,
+    _loc: ghostty_sys::ghostty_clipboard_e,
+    content: *const ghostty_sys::ghostty_clipboard_content_s,
+    len: usize,
+    _confirm: bool,
+) {
+    if content.is_null() || len == 0 {
+        return;
+    }
+    let items = unsafe { std::slice::from_raw_parts(content, len) };
+    for item in items {
+        if item.data.is_null() {
+            continue;
+        }
+        let text = unsafe { CStr::from_ptr(item.data) }
+            .to_string_lossy()
+            .into_owned();
+        if !text.is_empty() {
+            let _ = paiku_host::clipboard::write_text(text);
+            break;
+        }
+    }
+}
+
+unsafe extern "C" fn close_surface_cb(_userdata: *mut c_void, _process_alive: bool) {}
 
 fn nsobject_to_string(obj: &AnyObject) -> String {
     if let Some(s) = obj.downcast_ref::<NSString>() {
@@ -597,6 +835,8 @@ pub struct GhosttyPanes {
 }
 
 static GHOSTTY_APP: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+/// Active surface for Ghostty clipboard complete callbacks (desktop parity).
+static ACTIVE_SURFACE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static TICK_PENDING: AtomicBool = AtomicBool::new(false);
 static TICK_SCHEDULED: AtomicBool = AtomicBool::new(false);
 
@@ -710,13 +950,15 @@ impl GhosttyPanes {
             ghostty_ffi::config_finalize(cfg);
             let runtime = ghostty_sys::ghostty_runtime_config_s {
                 userdata: ptr::null_mut(),
-                supports_selection_clipboard: false,
+                // Selection clipboard + write cb: mouse select/copy must not abort
+                // when Ghostty requests clipboard (same as apps/desktop).
+                supports_selection_clipboard: true,
                 wakeup_cb: Some(wakeup_cb),
                 action_cb: Some(action_cb),
-                read_clipboard_cb: None,
-                confirm_read_clipboard_cb: None,
-                write_clipboard_cb: None,
-                close_surface_cb: None,
+                read_clipboard_cb: Some(read_clipboard_cb),
+                confirm_read_clipboard_cb: Some(confirm_read_clipboard_cb),
+                write_clipboard_cb: Some(write_clipboard_cb),
+                close_surface_cb: Some(close_surface_cb),
             };
             let app = ghostty_ffi::app_new(&runtime, cfg);
             if app.is_null() {
@@ -858,6 +1100,7 @@ impl GhosttyPanes {
                 return Err(detail);
             }
             host.ivars().surface.set(surface as *mut c_void);
+            ACTIVE_SURFACE.store(surface as *mut c_void, Ordering::Release);
             let w_px = (frame.size.width * scale).max(1.0) as u32;
             let h_px = (frame.size.height * scale).max(1.0) as u32;
             unsafe {
@@ -886,6 +1129,7 @@ impl GhosttyPanes {
             }
             pane.host.ns().setFrame(frame);
             pane.host.ns().setHidden(false);
+            ACTIVE_SURFACE.store(pane.surface as *mut c_void, Ordering::Release);
             unsafe {
                 ghostty_ffi::surface_set_content_scale(pane.surface, scale, scale);
                 ghostty_ffi::surface_set_size(pane.surface, w_px, h_px);
@@ -907,6 +1151,45 @@ impl GhosttyPanes {
 
     pub fn has_surface(&self, session_id: &str) -> bool {
         self.panes.lock().contains_key(session_id)
+    }
+
+    pub fn focus_active(&self) {
+        let active = self.active.lock().clone();
+        let Some(id) = active else {
+            return;
+        };
+        let panes = self.panes.lock();
+        if let Some(pane) = panes.get(&id) {
+            if !pane.host.ns().isHidden() {
+                pane.host.claim_focus();
+            }
+        }
+    }
+
+    pub fn active_host_ptr(&self) -> Option<*const c_void> {
+        let active = self.active.lock().clone()?;
+        let panes = self.panes.lock();
+        let pane = panes.get(&active)?;
+        if pane.host.ns().isHidden() {
+            return None;
+        }
+        Some(Retained::as_ptr(&pane.host) as *const c_void)
+    }
+
+    pub fn forward_key_down(&self, event: &NSEvent) -> bool {
+        let Some(id) = self.active.lock().clone() else {
+            return false;
+        };
+        let panes = self.panes.lock();
+        let Some(pane) = panes.get(&id) else {
+            return false;
+        };
+        if pane.host.ns().isHidden() {
+            return false;
+        }
+        pane.host.claim_focus();
+        pane.host.handle_key_down(event);
+        true
     }
 
     pub fn hide_all(&self) {
@@ -983,10 +1266,25 @@ impl GhosttyPanes {
     }
 
     pub fn remove(&self, session_id: &str) {
+        if self.active.lock().as_deref() == Some(session_id) {
+            *self.active.lock() = None;
+        }
         if let Some(pane) = self.panes.lock().remove(session_id) {
+            let surface = pane.surface;
+            pane.host.ivars().surface.set(ptr::null_mut());
+            if ACTIVE_SURFACE.load(Ordering::Acquire) == surface as *mut c_void {
+                ACTIVE_SURFACE.store(ptr::null_mut(), Ordering::Release);
+            }
             unsafe {
+                if pane.host.is_first_responder() {
+                    if let Some(w) = pane.host.ns().window() {
+                        let _ = w.makeFirstResponder(None);
+                    }
+                }
                 pane.host.ns().removeFromSuperview();
-                ghostty_ffi::surface_free(pane.surface);
+                if !surface.is_null() {
+                    ghostty_ffi::surface_free(surface);
+                }
             }
         }
     }
@@ -1021,7 +1319,13 @@ impl GhosttyPanes {
                 ghostty_ffi::surface_update_config(pane.surface, cfg);
                 kick_surface_paint(pane.surface);
             }
-            ghostty_ffi::config_free(cfg);
+            // Keep the active config alive while Ghostty borrows it; free the prior one.
+            let prev = self.app_cfg.lock().replace(cfg);
+            if let Some(old_cfg) = prev {
+                if !old_cfg.is_null() {
+                    ghostty_ffi::config_free(old_cfg);
+                }
+            }
         }
         TICK_PENDING.store(true, Ordering::Release);
         schedule_tick_drain();

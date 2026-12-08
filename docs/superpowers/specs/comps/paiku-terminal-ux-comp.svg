@@ -1,0 +1,164 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="820" viewBox="0 0 1280 820">
+  <defs>
+    <filter id="winShadow" x="-4%" y="-4%" width="108%" height="110%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#1E1B19" flood-opacity="0.16"/>
+    </filter>
+    <clipPath id="winClip">
+      <rect x="40" y="36" width="1200" height="748" rx="12" ry="12"/>
+    </clipPath>
+    <style>
+      .ui { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif; }
+      .mono { font-family: "SF Mono", Menlo, Monaco, monospace; }
+    </style>
+  </defs>
+
+  <!-- Studio backdrop -->
+  <rect width="1280" height="820" fill="#ECE7DF"/>
+
+  <!-- Board header annotation -->
+  <text x="44" y="24" class="ui" font-size="12" font-weight="600" fill="#5C574F">PAIKU NATIVE UX COMP — TERMINAL (#/terminal) · Cream #F5F0E6 chrome · Pill tabs · Ghostty dark #1F242E in panes only</text>
+
+  <!-- macOS Window -->
+  <g filter="url(#winShadow)">
+    <rect x="40" y="36" width="1200" height="748" rx="12" ry="12" fill="#F5F0E6" stroke="#CFC7B8" stroke-width="1"/>
+  </g>
+
+  <g clip-path="url(#winClip)">
+    <!-- macOS Titlebar -->
+    <rect x="40" y="36" width="1200" height="32" fill="#F1ECE2"/>
+    <line x1="40" y1="68" x2="1240" y2="68" stroke="#DDD5C7" stroke-width="1"/>
+    <!-- Traffic lights -->
+    <circle cx="62" cy="52" r="6" fill="#FF5F57" stroke="#E0443E" stroke-width="0.5"/>
+    <circle cx="82" cy="52" r="6" fill="#FEBC2E" stroke="#D89E24" stroke-width="0.5"/>
+    <circle cx="102" cy="52" r="6" fill="#28C840" stroke="#1AAB29" stroke-width="0.5"/>
+    <text x="640" y="56" text-anchor="middle" class="ui" font-size="13" font-weight="600" fill="#262421">Paiku</text>
+
+    <!-- Unified Chrome Nav Bar (40pt) -->
+    <rect x="40" y="68" width="1200" height="40" fill="#F5F0E6"/>
+    <line x1="40" y1="108" x2="1240" y2="108" stroke="#DDD5C7" stroke-width="1"/>
+    <!-- Workspace folder name (hug-width) -->
+    <text x="56" y="93" class="ui" font-size="13" font-weight="700" fill="#262421">personal-ai-context</text>
+    <!-- Route Pills (10pt after folder label) -->
+    <rect x="196" y="75" width="84" height="26" rx="13" fill="#262421"/>
+    <text x="238" y="92" text-anchor="middle" class="ui" font-size="13" font-weight="600" fill="#F5F0E6">Terminal</text>
+
+    <rect x="286" y="75" width="76" height="26" rx="13" fill="#EAE3D5"/>
+    <text x="324" y="92" text-anchor="middle" class="ui" font-size="13" font-weight="500" fill="#5C574F">Shelves</text>
+
+    <rect x="368" y="75" width="64" height="26" rx="13" fill="#EAE3D5"/>
+    <text x="400" y="92" text-anchor="middle" class="ui" font-size="13" font-weight="500" fill="#5C574F">Skills</text>
+
+    <rect x="438" y="75" width="58" height="26" rx="13" fill="#EAE3D5"/>
+    <text x="467" y="92" text-anchor="middle" class="ui" font-size="13" font-weight="500" fill="#5C574F">MCP</text>
+
+    <!-- Terminal Session Tab Strip (32pt) -->
+    <rect x="40" y="108" width="1200" height="32" fill="#F5F0E6"/>
+    <line x1="40" y1="140" x2="1240" y2="140" stroke="#DDD5C7" stroke-width="1"/>
+    <!-- + pill -->
+    <rect x="52" y="112" width="24" height="24" rx="12" fill="#EAE3D5"/>
+    <text x="64" y="128" text-anchor="middle" class="ui" font-size="14" font-weight="500" fill="#262421">+</text>
+    <!-- Active session pill (warm CREAM_DARK + subtle border, subordinate to route pill) -->
+    <rect x="84" y="112" width="108" height="24" rx="12" fill="#E6DCC8" stroke="#CFC3AC" stroke-width="1"/>
+    <text x="130" y="128" text-anchor="middle" class="ui" font-size="12" font-weight="600" fill="#262421">Terminal 1</text>
+    <text x="178" y="128" text-anchor="middle" class="ui" font-size="12" fill="#5C574F">×</text>
+    <!-- Inactive session pill -->
+    <rect x="198" y="112" width="96" height="24" rx="12" fill="#EFEAE0"/>
+    <text x="246" y="128" text-anchor="middle" class="ui" font-size="12" font-weight="500" fill="#5C574F">claude-code</text>
+
+    <!-- Column 1: Explorer Rail (x=40..300, width=260) -->
+    <rect x="40" y="140" width="260" height="644" fill="#F5F0E6"/>
+    <!-- Explorer header (30pt) -->
+    <rect x="40" y="140" width="260" height="30" fill="#F5F0E6"/>
+    <line x1="40" y1="170" x2="300" y2="170" stroke="#E4DDD0" stroke-width="1"/>
+    <text x="54" y="159" class="ui" font-size="12" font-weight="700" fill="#262421">personal-ai-context</text>
+    <!-- Collapse icon pill -->
+    <rect x="268" y="144" width="24" height="22" rx="6" fill="#EAE3D5"/>
+    <text x="280" y="159" text-anchor="middle" class="ui" font-size="12" fill="#5C574F">‹</text>
+
+    <!-- File Tree (Inset NSOutlineView, cream bg) -->
+    <g class="ui" font-size="12" fill="#262421">
+      <text x="54" y="192" fill="#6E675D">›  .codex</text>
+      <text x="54" y="216" fill="#6E675D">›  .cursor</text>
+      <text x="54" y="240" fill="#6E675D">›  .github</text>
+      <text x="54" y="264" fill="#262421">⌄  apps</text>
+      <text x="70" y="288" fill="#6E675D">›  capture</text>
+      <text x="70" y="312" fill="#6E675D">›  context-mcp</text>
+      <text x="70" y="336" fill="#6E675D">›  desktop</text>
+      <text x="70" y="360" fill="#6E675D">›  paiku-host</text>
+      <text x="70" y="384" fill="#262421">⌄  paiku-native</text>
+      <text x="86" y="408" fill="#6E675D">›  resources</text>
+      <text x="86" y="432" fill="#6E675D">›  src</text>
+      <text x="86" y="456" fill="#6E675D">   build.rs</text>
+      <text x="86" y="480" fill="#6E675D">   Cargo.lock</text>
+      <!-- Selected row inset pill -->
+      <rect x="48" y="489" width="244" height="22" rx="6" fill="#E6DCC8"/>
+      <text x="86" y="504" font-weight="600" fill="#262421">   Cargo.toml</text>
+      <text x="86" y="528" fill="#6E675D">   README.md</text>
+      <text x="54" y="552" fill="#6E675D">›  docs</text>
+      <text x="54" y="576" fill="#6E675D">›  fixtures</text>
+      <text x="54" y="600" fill="#6E675D">›  packages</text>
+      <text x="54" y="624" fill="#6E675D">›  scripts</text>
+      <text x="54" y="648" fill="#6E675D">   AGENTS.md</text>
+      <text x="54" y="672" fill="#6E675D">   CHANGELOG.md</text>
+      <text x="54" y="696" fill="#6E675D">   package.json</text>
+      <text x="54" y="720" fill="#6E675D">   README.md</text>
+      <!-- Clean bottom padding, NO overlapping status text -->
+    </g>
+
+    <!-- Splitter 1: 10pt hit box, 1pt centered hairline + subtle grabber -->
+    <line x1="300" y1="140" x2="300" y2="784" stroke="#D6CEC0" stroke-width="1"/>
+    <rect x="299" y="452" width="2" height="20" rx="1" fill="#B7AE9E"/>
+
+    <!-- Column 2: Read-Only Code Preview (x=301..680, width=379) -->
+    <!-- Preview tab strip (30pt) -->
+    <rect x="301" y="140" width="379" height="30" fill="#F5F0E6"/>
+    <line x1="301" y1="170" x2="680" y2="170" stroke="#DDD5C7" stroke-width="1"/>
+    <!-- Active preview pill -->
+    <rect x="311" y="144" width="112" height="22" rx="11" fill="#FAF7F0" stroke="#DDD5C7" stroke-width="1"/>
+    <text x="360" y="159" text-anchor="middle" class="ui" font-size="12" font-weight="600" fill="#262421">Cargo.toml</text>
+    <text x="411" y="159" text-anchor="middle" class="ui" font-size="11" fill="#7A7368">×</text>
+    <!-- Inactive preview pill -->
+    <rect x="429" y="144" width="96" height="22" rx="11" fill="#EAE3D5"/>
+    <text x="477" y="159" text-anchor="middle" class="ui" font-size="12" fill="#5C574F">AGENTS.md</text>
+
+    <!-- Preview body (warm paper #FAF7F0) -->
+    <rect x="301" y="170" width="379" height="614" fill="#FAF7F0"/>
+    <!-- Gutter rule -->
+    <line x1="344" y1="184" x2="344" y2="768" stroke="#E5DEC9" stroke-width="1"/>
+    <g class="mono" font-size="12">
+      <text x="334" y="200" text-anchor="end" fill="#8A8275">1</text><text x="356" y="200" fill="#405973">[package]</text>
+      <text x="334" y="220" text-anchor="end" fill="#8A8275">2</text><text x="356" y="220" fill="#262421">name = <tspan fill="#2E6F40">"paiku-native"</tspan></text>
+      <text x="334" y="240" text-anchor="end" fill="#8A8275">3</text><text x="356" y="240" fill="#262421">version = <tspan fill="#2E6F40">"0.4.12"</tspan></text>
+      <text x="334" y="260" text-anchor="end" fill="#8A8275">4</text><text x="356" y="260" fill="#262421">edition = <tspan fill="#2E6F40">"2021"</tspan></text>
+      <text x="334" y="280" text-anchor="end" fill="#8A8275">5</text><text x="356" y="280" fill="#262421">description = <tspan fill="#2E6F40">"Paiku native macOS app"</tspan></text>
+      <text x="334" y="300" text-anchor="end" fill="#8A8275">6</text><text x="356" y="300" fill="#262421">default-run = <tspan fill="#2E6F40">"paiku-native"</tspan></text>
+      <text x="334" y="320" text-anchor="end" fill="#8A8275">7</text>
+      <text x="334" y="340" text-anchor="end" fill="#8A8275">8</text><text x="356" y="340" fill="#405973">[[bin]]</text>
+      <text x="334" y="360" text-anchor="end" fill="#8A8275">9</text><text x="356" y="360" fill="#262421">name = <tspan fill="#2E6F40">"paiku-native"</tspan></text>
+      <text x="334" y="380" text-anchor="end" fill="#8A8275">10</text><text x="356" y="380" fill="#262421">path = <tspan fill="#2E6F40">"src/main.rs"</tspan></text>
+      <text x="334" y="400" text-anchor="end" fill="#8A8275">11</text>
+      <text x="334" y="420" text-anchor="end" fill="#8A8275">12</text><text x="356" y="420" fill="#405973">[dependencies]</text>
+      <text x="334" y="440" text-anchor="end" fill="#8A8275">13</text><text x="356" y="440" fill="#262421">paiku-host = { path = <tspan fill="#2E6F40">"../paiku-host"</tspan> }</text>
+      <text x="334" y="460" text-anchor="end" fill="#8A8275">14</text><text x="356" y="460" fill="#262421">serde = { version = <tspan fill="#2E6F40">"1"</tspan>, features = [<tspan fill="#2E6F40">"derive"</tspan>] }</text>
+      <text x="334" y="480" text-anchor="end" fill="#8A8275">15</text><text x="356" y="480" fill="#262421">tokio = { version = <tspan fill="#2E6F40">"1"</tspan>, features = [<tspan fill="#2E6F40">"rt-multi"</tspan>] }</text>
+      <text x="334" y="500" text-anchor="end" fill="#8A8275">16</text><text x="356" y="500" fill="#262421">portable-pty = <tspan fill="#2E6F40">"0.8"</tspan></text>
+      <text x="334" y="520" text-anchor="end" fill="#8A8275">17</text><text x="356" y="520" fill="#262421">vt100 = <tspan fill="#2E6F40">"0.15"</tspan></text>
+    </g>
+
+    <!-- Splitter 2: 10pt hit box, 1pt centered hairline + subtle grabber -->
+    <line x1="680" y1="140" x2="680" y2="784" stroke="#D6CEC0" stroke-width="1"/>
+    <rect x="679" y="452" width="2" height="20" rx="1" fill="#B7AE9E"/>
+
+    <!-- Column 3: Ghostty Dark Pane ONLY (x=681..1240, width=559) -->
+    <rect x="681" y="140" width="559" height="644" fill="#1F242E"/>
+    <g class="mono" font-size="13" fill="#E6E9EF">
+      <text x="701" y="170" fill="#8C97A8">Last login: Tue Dec  8 20:15:45 on ttys000</text>
+      <text x="701" y="196"><tspan fill="#98C379">~/work/personal-ai-context</tspan> <tspan fill="#7A8699">main</tspan> <tspan fill="#E5C07B">$</tspan> claude</text>
+      <text x="701" y="226" fill="#C8D0DC">╭─ Personal OS MCP connected (~/Paiku)</text>
+      <text x="701" y="248" fill="#8C97A8">│  4 shelves · 12 notes · skills linked</text>
+      <text x="701" y="270" fill="#C8D0DC">╰─ Ready. Ask about preferences, routines, or repo context.</text>
+      <text x="701" y="304"><tspan fill="#98C379">❯</tspan> </text>
+      <rect x="717" y="291" width="8" height="16" fill="#A8C080"/>
+    </g>
+  </g>
+</svg>

@@ -435,6 +435,10 @@ impl FileTreePanel {
         self.scroll.as_ref()
     }
 
+    pub fn outline_ptr(&self) -> *const std::ffi::c_void {
+        Retained::as_ptr(&self.outline) as *const std::ffi::c_void
+    }
+
     pub fn apply_theme(&self, bg: Rgb, _fg: Rgb) {
         let color = bg.ns_color();
         unsafe {

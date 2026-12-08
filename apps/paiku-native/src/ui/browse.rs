@@ -3,12 +3,12 @@
 use crate::ui::actions::wire_button;
 use crate::ui::file_tree::FileTreePanel;
 use crate::ui::preview_text::{self, enable_preview_hscroll};
-use crate::ui::splitter::{PaneSplitter, SPLIT_BROWSE};
+use crate::ui::splitter::{PaneSplitter, SPLIT_BROWSE, SPLIT_HIT_W};
 use crate::ui::theme::ThemePreset;
 use crate::ui::tokens;
 use crate::ui::widgets::{
     apply_editor_colors, apply_explorer_collapse_icon, apply_label_ink, configure_scroll_no_hscroll,
-    icon_button, label, paint_rgb,
+    hairline, icon_button, label, paint_rgb,
 };
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -19,7 +19,7 @@ use paiku_host::terminal_prefs::{self, clamp_browse_explorer_frac};
 use std::path::{Path, PathBuf};
 
 const COLLAPSED_W: f64 = 44.0;
-const SPLIT_W: f64 = 6.0;
+const SPLIT_W: f64 = SPLIT_HIT_W;
 
 pub struct PackBrowseController {
     pub root: Retained<NSView>,
@@ -29,6 +29,7 @@ pub struct PackBrowseController {
     empty_hint: Retained<NSTextField>,
     btn_collapse: Retained<NSButton>,
     header: Retained<NSTextField>,
+    header_line: Retained<NSView>,
     split: Retained<PaneSplitter>,
     collapsed: bool,
     /// Explorer width fraction of the browse surface (persisted in terminal prefs).
@@ -75,6 +76,11 @@ impl PackBrowseController {
             empty_copy,
             NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(360.0, 80.0)),
         );
+        unsafe {
+            // NSTextAlignment::Center = 1
+            let _: () = msg_send![&*empty_hint, setAlignment: 1isize];
+            let _: () = msg_send![&*empty_hint, setMaximumNumberOfLines: 4isize];
+        }
         let header_l = label(
             mtm,
             header,
@@ -83,6 +89,15 @@ impl PackBrowseController {
         unsafe {
             header_l.setFont(Some(&NSFont::boldSystemFontOfSize(tokens::FONT_UI)));
         }
+        let header_line = hairline(
+            mtm,
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, 1.0)),
+            crate::ui::theme::Rgb {
+                r: 0.87,
+                g: 0.84,
+                b: 0.78,
+            },
+        );
         let btn_collapse = icon_button(
             mtm,
             "chevron.left",
@@ -97,6 +112,7 @@ impl PackBrowseController {
             preview_scroll.setDocumentView(Some(&preview));
             enable_preview_hscroll(&preview_scroll);
             root.addSubview(&header_l);
+            root.addSubview(&header_line);
             root.addSubview(&btn_collapse);
             root.addSubview(file_tree.view());
             root.addSubview(split.ns());
@@ -112,6 +128,7 @@ impl PackBrowseController {
             empty_hint,
             btn_collapse,
             header: header_l,
+            header_line,
             split,
             collapsed: false,
             explorer_frac,
@@ -161,10 +178,16 @@ impl PackBrowseController {
 
     pub fn apply_theme(&mut self, workbench: &ThemePreset, editor: &ThemePreset) {
         paint_rgb(&self.root, workbench.workbench.canvas);
+        paint_rgb(&self.header_line, workbench.workbench.outline_or_line());
         apply_label_ink(&self.header, workbench.workbench.ink);
         apply_label_ink(&self.empty_hint, workbench.workbench.ink_muted);
         self.file_tree
             .apply_theme(workbench.workbench.surface, workbench.workbench.ink);
+        unsafe {
+            self.preview_scroll.setDrawsBackground(true);
+            self.preview_scroll
+                .setBackgroundColor(&editor.editor.background.ns_color());
+        }
         apply_editor_colors(
             &self.preview,
             editor.editor.background,
@@ -200,6 +223,15 @@ impl PackBrowseController {
         let mut prefs = terminal_prefs::load_prefs();
         prefs.browse_explorer_frac = clamp_browse_explorer_frac(self.explorer_frac);
         let _ = terminal_prefs::save_prefs(&prefs);
+    }
+
+    pub fn current_explorer_frac(&self) -> f64 {
+        self.explorer_frac
+    }
+
+    /// Measured explorer column width after last relayout (for AC3 evidence).
+    pub fn explorer_width(&self) -> f64 {
+        unsafe { self.file_tree.scroll.frame().size.width }
     }
 
     pub fn take_pending_selection(&self) -> Option<(String, bool)> {
@@ -301,6 +333,11 @@ impl PackBrowseController {
                 NSSize::new((tw - pad).max(40.0), 20.0),
             ));
             self.header.setHidden(self.collapsed);
+            self.header_line.setFrame(NSRect::new(
+                NSPoint::new(0.0, h - 35.0),
+                NSSize::new(tw, 1.0),
+            ));
+            self.header_line.setHidden(self.collapsed);
             self.btn_collapse.setFrame(NSRect::new(
                 NSPoint::new(if self.collapsed { 8.0 } else { tw - 32.0 }, h - 30.0),
                 NSSize::new(28.0, 24.0),
@@ -319,14 +356,18 @@ impl PackBrowseController {
                 NSPoint::new(preview_x, pad),
                 NSSize::new(preview_w, body_h),
             ));
+            let hint_w = preview_w.clamp(180.0, 360.0);
+            let hint_x = preview_x + ((preview_w - hint_w) * 0.5).max(0.0);
             self.empty_hint.setFrame(NSRect::new(
-                NSPoint::new(preview_x, h * 0.45),
-                NSSize::new(preview_w, 80.0),
+                NSPoint::new(hint_x, (h - 80.0) * 0.5),
+                NSSize::new(hint_w, 80.0),
             ));
             let _: () = msg_send![
                 &*self.preview,
                 setTextContainerInset: NSSize::new(tokens::SPACE_4, tokens::SPACE_4)
             ];
+            // Keep explorer|preview handle above preview after open_file re-adds it.
+            self.split.bring_to_front();
             let _ = preview_w;
         }
     }

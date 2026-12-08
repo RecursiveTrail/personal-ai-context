@@ -6,12 +6,12 @@ use crate::ui::theme::{get_preset, ThemePreset};
 use crate::ui::tokens;
 use crate::ui::widgets::{
     apply_editor_colors, apply_label_ink, configure_scroll_no_hscroll, configure_wrapping_text_view,
-    label, paint_rgb, primary_button,
+    label, paint_card, paint_pill_styled, paint_rgb, pill_button, tint_chrome_button,
 };
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{msg_send, sel, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSButton, NSScrollView, NSTextField, NSTextView, NSView};
+use objc2_app_kit::{NSButton, NSFont, NSScrollView, NSTextField, NSTextView, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use paiku_host::clipboard;
 use paiku_host::mcp_connect::{self, McpConnectInfo};
@@ -23,6 +23,8 @@ pub struct ConnectController {
     heading: Retained<NSTextField>,
     blurb: Retained<NSTextField>,
     status: Retained<NSTextField>,
+    prompt_label: Retained<NSTextField>,
+    json_label: Retained<NSTextField>,
     prompt: Retained<NSTextView>,
     json: Retained<NSTextView>,
     prompt_scroll: Retained<NSScrollView>,
@@ -42,8 +44,11 @@ impl ConnectController {
         let heading = label(
             mtm,
             "MCP",
-            NSRect::new(NSPoint::new(tokens::SPACE_4, 0.0), NSSize::new(200.0, 24.0)),
+            NSRect::new(NSPoint::new(tokens::SPACE_4, 0.0), NSSize::new(200.0, 26.0)),
         );
+        unsafe {
+            heading.setFont(Some(&NSFont::boldSystemFontOfSize(18.0)));
+        }
         let blurb = label(
             mtm,
             "Connect Claude Code, Cursor CLI, or Antigravity to your local Personal OS pack.",
@@ -54,15 +59,29 @@ impl ConnectController {
             "",
             NSRect::new(NSPoint::new(tokens::SPACE_4, 0.0), NSSize::new(400.0, 18.0)),
         );
-        let btn_copy_prompt = primary_button(
+        let prompt_label = label(
+            mtm,
+            "AGENT SETUP PROMPT",
+            NSRect::new(NSPoint::new(tokens::SPACE_4, 0.0), NSSize::new(300.0, 16.0)),
+        );
+        let json_label = label(
+            mtm,
+            "CURSOR MCP CONFIG (mcpServers)",
+            NSRect::new(NSPoint::new(tokens::SPACE_4, 0.0), NSSize::new(300.0, 16.0)),
+        );
+        unsafe {
+            prompt_label.setFont(Some(&NSFont::boldSystemFontOfSize(tokens::FONT_SMALL)));
+            json_label.setFont(Some(&NSFont::boldSystemFontOfSize(tokens::FONT_SMALL)));
+        }
+        let btn_copy_prompt = pill_button(
             mtm,
             "Copy setup prompt",
             NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(160.0, tokens::CHROME_BTN_H)),
         );
-        let btn_copy_json = primary_button(
+        let btn_copy_json = pill_button(
             mtm,
             "Copy Cursor JSON",
-            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(150.0, tokens::CHROME_BTN_H)),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(152.0, tokens::CHROME_BTN_H)),
         );
 
         let prompt_scroll = unsafe {
@@ -96,7 +115,9 @@ impl ConnectController {
             let t: Retained<NSTextView> = msg_send![t, initWithFrame: json_scroll.bounds()];
             t.setEditable(false);
             t.setSelectable(true);
-            t.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize(tokens::FONT_UI)));
+            let mono = NSFont::userFixedPitchFontOfSize(12.5)
+                .unwrap_or_else(|| NSFont::systemFontOfSize(12.5));
+            t.setFont(Some(&mono));
             t
         };
         unsafe {
@@ -107,6 +128,8 @@ impl ConnectController {
             root.addSubview(&status);
             root.addSubview(&btn_copy_prompt);
             root.addSubview(&btn_copy_json);
+            root.addSubview(&prompt_label);
+            root.addSubview(&json_label);
             root.addSubview(&prompt_scroll);
             root.addSubview(&json_scroll);
         }
@@ -116,6 +139,8 @@ impl ConnectController {
             heading,
             blurb,
             status,
+            prompt_label,
+            json_label,
             prompt,
             json,
             prompt_scroll,
@@ -151,7 +176,49 @@ impl ConnectController {
         paint_rgb(&self.root, workbench.workbench.canvas);
         apply_label_ink(&self.heading, workbench.workbench.ink);
         apply_label_ink(&self.blurb, workbench.workbench.ink_muted);
-        apply_label_ink(&self.status, workbench.workbench.ink_muted);
+        apply_label_ink(&self.status, workbench.workbench.primary);
+        apply_label_ink(&self.prompt_label, workbench.workbench.ink_muted);
+        apply_label_ink(&self.json_label, workbench.workbench.ink_muted);
+        unsafe {
+            self.btn_copy_prompt
+                .setFont(Some(&NSFont::boldSystemFontOfSize(tokens::FONT_UI)));
+            self.btn_copy_json
+                .setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_UI)));
+        }
+        tint_chrome_button(&self.btn_copy_prompt, workbench.workbench.surface);
+        paint_pill_styled(
+            self.btn_copy_prompt.as_ref(),
+            workbench.workbench.ink,
+            None,
+            tokens::CHROME_BTN_H,
+        );
+        let secondary_fill = crate::ui::theme::Rgb {
+            r: (workbench.workbench.surface.r * 0.91 + workbench.workbench.ink.r * 0.09)
+                .clamp(0.0, 1.0),
+            g: (workbench.workbench.surface.g * 0.91 + workbench.workbench.ink.g * 0.09)
+                .clamp(0.0, 1.0),
+            b: (workbench.workbench.surface.b * 0.91 + workbench.workbench.ink.b * 0.09)
+                .clamp(0.0, 1.0),
+        };
+        tint_chrome_button(&self.btn_copy_json, workbench.workbench.ink);
+        paint_pill_styled(
+            self.btn_copy_json.as_ref(),
+            secondary_fill,
+            Some(workbench.workbench.outline_or_line()),
+            tokens::CHROME_BTN_H,
+        );
+        paint_card(
+            self.prompt_scroll.as_ref(),
+            editor.editor.background,
+            editor.editor.border,
+            8.0,
+        );
+        paint_card(
+            self.json_scroll.as_ref(),
+            editor.editor.background,
+            editor.editor.border,
+            8.0,
+        );
         apply_editor_colors(
             &self.prompt,
             editor.editor.background,
@@ -168,36 +235,47 @@ impl ConnectController {
         let bounds = unsafe { self.root.bounds() };
         let w = bounds.size.width;
         let h = bounds.size.height;
-        let pad = tokens::SPACE_4;
-        let mid = h / 2.0;
+        let pad = tokens::SPACE_5;
         let content_w = (w - pad * 2.0).max(200.0);
+        let body_top = h - 122.0;
+        let avail_h = (body_top - pad).max(160.0);
+        let card_gap = 28.0;
+        let card_h = ((avail_h - card_gap - 38.0) * 0.5).max(70.0);
+        let prompt_y = pad + card_h + card_gap;
         unsafe {
             self.heading
-                .setFrame(NSRect::new(NSPoint::new(pad, h - 36.0), NSSize::new(200.0, 24.0)));
+                .setFrame(NSRect::new(NSPoint::new(pad, h - 42.0), NSSize::new(200.0, 26.0)));
             self.blurb.setFrame(NSRect::new(
-                NSPoint::new(pad, h - 58.0),
+                NSPoint::new(pad, h - 66.0),
                 NSSize::new(content_w, 18.0),
             ));
             self.btn_copy_prompt.setFrame(NSRect::new(
-                NSPoint::new(pad, h - 96.0),
+                NSPoint::new(pad, h - 106.0),
                 NSSize::new(160.0, tokens::CHROME_BTN_H),
             ));
             self.btn_copy_json.setFrame(NSRect::new(
-                NSPoint::new(pad + 172.0, h - 96.0),
-                NSSize::new(150.0, tokens::CHROME_BTN_H),
+                NSPoint::new(pad + 170.0, h - 106.0),
+                NSSize::new(152.0, tokens::CHROME_BTN_H),
             ));
             self.status.setFrame(NSRect::new(
-                NSPoint::new(pad + 340.0, h - 92.0),
-                NSSize::new((content_w - 340.0).max(120.0), 18.0),
+                NSPoint::new(pad + 336.0, h - 101.0),
+                NSSize::new((content_w - 336.0).max(120.0), 18.0),
             ));
-            let prompt_h = (mid - 110.0).max(60.0);
+            self.prompt_label.setFrame(NSRect::new(
+                NSPoint::new(pad, prompt_y + card_h + 4.0),
+                NSSize::new(content_w, 16.0),
+            ));
             self.prompt_scroll.setFrame(NSRect::new(
-                NSPoint::new(pad, mid),
-                NSSize::new(content_w, prompt_h),
+                NSPoint::new(pad, prompt_y),
+                NSSize::new(content_w, card_h),
+            ));
+            self.json_label.setFrame(NSRect::new(
+                NSPoint::new(pad, pad + card_h + 4.0),
+                NSSize::new(content_w, 16.0),
             ));
             self.json_scroll.setFrame(NSRect::new(
                 NSPoint::new(pad, pad),
-                NSSize::new(content_w, (mid - pad - 8.0).max(60.0)),
+                NSSize::new(content_w, card_h),
             ));
             configure_wrapping_text_view(&self.prompt, content_w, tokens::SPACE_3);
             configure_wrapping_text_view(&self.json, content_w, tokens::SPACE_3);
@@ -228,22 +306,28 @@ impl ConnectController {
             .setString(&NSString::from_str(&cursor_mcp_json(&info)));
     }
 
+    pub fn status_text(&self) -> String {
+        self.status.stringValue().to_string()
+    }
+
+    pub fn copy_prompt_title(&self) -> String {
+        self.btn_copy_prompt.title().to_string()
+    }
+
+    pub fn copy_json_title(&self) -> String {
+        self.btn_copy_json.title().to_string()
+    }
+
     pub fn copy_prompt(&self) {
         let info = self.resolve_info();
         match clipboard::write_text(mcp_setup_prompt(&info)) {
             Ok(()) => {
                 self.status
-                    .setStringValue(&NSString::from_str("Copied setup prompt"));
-                self.btn_copy_prompt
-                    .setTitle(&NSString::from_str("Copied!"));
-                self.btn_copy_json
-                    .setTitle(&NSString::from_str("Copy Cursor JSON"));
+                    .setStringValue(&NSString::from_str("✓ Copied setup prompt"));
             }
             Err(err) => {
                 self.status
                     .setStringValue(&NSString::from_str(&format!("Copy failed: {err}")));
-                self.btn_copy_prompt
-                    .setTitle(&NSString::from_str("Copy setup prompt"));
             }
         }
     }
@@ -253,16 +337,11 @@ impl ConnectController {
         match clipboard::write_text(cursor_mcp_json(&info)) {
             Ok(()) => {
                 self.status
-                    .setStringValue(&NSString::from_str("Copied Cursor JSON"));
-                self.btn_copy_json.setTitle(&NSString::from_str("Copied!"));
-                self.btn_copy_prompt
-                    .setTitle(&NSString::from_str("Copy setup prompt"));
+                    .setStringValue(&NSString::from_str("✓ Copied Cursor JSON"));
             }
             Err(err) => {
                 self.status
                     .setStringValue(&NSString::from_str(&format!("Copy failed: {err}")));
-                self.btn_copy_json
-                    .setTitle(&NSString::from_str("Copy Cursor JSON"));
             }
         }
     }
