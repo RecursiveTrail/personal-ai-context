@@ -49,10 +49,13 @@ need ditto
 need python3
 need mktemp
 
+# Release tags are `vX.Y.Z`. Prefer that form first so PAIKU_VERSION=0.4.9
+# does not 404 on /tags/0.4.9 before retrying.
 api_url="https://api.github.com/repos/${REPO}/releases/latest"
+version_tag=""
 if [[ -n "${PAIKU_VERSION:-}" ]]; then
-  tag="${PAIKU_VERSION#v}"
-  api_url="https://api.github.com/repos/${REPO}/releases/tags/${tag}"
+  version_tag="v${PAIKU_VERSION#v}"
+  api_url="https://api.github.com/repos/${REPO}/releases/tags/${version_tag}"
 fi
 
 tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/paiku-install.XXXXXX")"
@@ -66,21 +69,25 @@ trap cleanup EXIT
 
 echo "Fetching release metadata for ${REPO}…"
 meta_json="${tmpdir}/release.json"
-http_code="$(curl -fsSL -o "$meta_json" -w '%{http_code}' \
-  -H 'Accept: application/vnd.github+json' \
-  -H 'User-Agent: paiku-install-script' \
-  "$api_url" || true)"
-
-if [[ "$http_code" != "200" && -n "${PAIKU_VERSION:-}" ]]; then
-  alt="https://api.github.com/repos/${REPO}/releases/tags/v${PAIKU_VERSION#v}"
-  http_code="$(curl -fsSL -o "$meta_json" -w '%{http_code}' \
+fetch_meta() {
+  # Quiet body errors; still capture HTTP status via -w.
+  curl -sS -L -o "$meta_json" -w '%{http_code}' \
     -H 'Accept: application/vnd.github+json' \
     -H 'User-Agent: paiku-install-script' \
-    "$alt" || true)"
+    "$1" 2>/dev/null || echo "000"
+}
+
+http_code="$(fetch_meta "$api_url")"
+
+# Rare: some repos tag without the leading v — try bare version once.
+if [[ "$http_code" != "200" && -n "$version_tag" ]]; then
+  bare="${version_tag#v}"
+  http_code="$(fetch_meta "https://api.github.com/repos/${REPO}/releases/tags/${bare}")"
 fi
 
 if [[ "$http_code" != "200" ]]; then
   echo "error: could not fetch release metadata (HTTP ${http_code:-000})" >&2
+  echo "hint: check https://github.com/${REPO}/releases for tag ${version_tag:-latest}" >&2
   exit 1
 fi
 
@@ -155,6 +162,9 @@ mkdir -p "$APP_DIR"
 rm -rf "$DEST"
 ditto "$app_src" "$DEST"
 xattr -cr "$DEST"
+if command -v codesign >/dev/null 2>&1; then
+  codesign --force --deep --sign - "$DEST" 2>/dev/null || true
+fi
 
 # Drop the pre-rename app so Dock / updater don't keep launching Chit.
 if [[ -d "${APP_DIR}/Chit.app" ]]; then

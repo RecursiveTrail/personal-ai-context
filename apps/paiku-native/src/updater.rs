@@ -99,14 +99,59 @@ pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
     let dmg = pick_dmg_asset(&pairs, host_arch());
     let current = current_version().trim_start_matches('v');
     let remote = release.tag_name.trim_start_matches('v');
+    let newer = is_remote_newer(remote, current);
+    let _ = std::fs::create_dir_all(update_log_dir());
+    let _ = std::fs::write(
+        update_log_dir().join("paiku-update-check.log"),
+        format!(
+            "current={current} remote={remote} newer={newer} dmg={:?}\n",
+            dmg.as_ref().map(|(n, _)| n.as_str())
+        ),
+    );
     Ok(UpdateCheckResult {
-        newer: remote != current && !remote.is_empty(),
+        newer,
         tag: release.tag_name,
         html_url: release.html_url,
         notes: release.body.unwrap_or_default(),
         dmg_name: dmg.as_ref().map(|(n, _)| n.clone()),
         dmg_url: dmg.map(|(_, u)| u),
     })
+}
+
+fn update_log_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join(".paiku")
+}
+
+/// True when `remote` is a higher semver-ish X.Y.Z than `current`.
+pub fn is_remote_newer(remote: &str, current: &str) -> bool {
+    match (parse_semver_triple(remote), parse_semver_triple(current)) {
+        (Some(r), Some(c)) => r > c,
+        (Some(_), None) => true,
+        _ => {
+            let r = remote.trim();
+            let c = current.trim();
+            !r.is_empty() && r != c
+        }
+    }
+}
+
+fn parse_semver_triple(s: &str) -> Option<(u64, u64, u64)> {
+    let s = s.trim().trim_start_matches('v');
+    let mut parts = s.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts
+        .next()
+        .unwrap_or("0")
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .ok()?;
+    Some((major, minor, patch))
 }
 
 pub async fn download_dmg(url: &str) -> Result<PathBuf, String> {
@@ -218,7 +263,11 @@ esac
 
 rm -rf "$DEST"
 ditto "$SOURCE" "$DEST"
+xattr -cr "$DEST" 2>/dev/null || true
 xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
+if command -v codesign >/dev/null 2>&1; then
+  codesign --force --deep --sign - "$DEST" 2>/dev/null || true
+fi
 if [ "$DEST" != "$APP" ] && [ -d "$APP" ]; then
   rm -rf "$APP"
 fi
@@ -359,5 +408,13 @@ mod tests {
         ];
         let (name, _) = pick_dmg_asset(&assets, "aarch64").unwrap();
         assert!(name.contains("native"));
+    }
+
+    #[test]
+    fn semver_newer_detects_patch() {
+        assert!(is_remote_newer("0.4.10", "0.4.9"));
+        assert!(!is_remote_newer("0.4.9", "0.4.9"));
+        assert!(!is_remote_newer("0.4.8", "0.4.9"));
+        assert!(is_remote_newer("v0.5.0", "0.4.9"));
     }
 }

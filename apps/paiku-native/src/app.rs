@@ -148,7 +148,10 @@ define_class!(
         #[unsafe(method(checkForUpdates:))]
         fn check_for_updates(&self, _sender: Option<&AnyObject>) {
             let runtime = self.ivars().runtime.borrow();
-            let Some(rt) = runtime.as_ref() else { return };
+            let Some(rt) = runtime.as_ref() else {
+                show_alert("Updates", "Update check is unavailable (runtime not ready).");
+                return;
+            };
             // Snapshot tab titles/cwds for restart state if we download.
             let snapshot = self.ivars().state.borrow().as_ref().map(|s| {
                 let tabs: Vec<(String, Option<String>)> = s
@@ -171,15 +174,37 @@ define_class!(
                     .unwrap_or(0);
                 (tabs, route, active)
             });
+            // Spawn before modal so the network check runs while the user dismisses
+            // the “Checking…” alert (runModal would otherwise block the spawn).
             rt.spawn(async move {
                 match updater::check_for_updates().await {
                     Ok(result) => {
                         if result.newer {
                             if let Some(url) = result.dmg_url.clone() {
+                                let tag = result.tag.clone();
+                                DispatchQueue::main().exec_async({
+                                    let tag = tag.clone();
+                                    move || {
+                                        show_alert(
+                                            "Updates",
+                                            &format!(
+                                                "Update {} found.\nDownloading now — Paiku will restart to install.",
+                                                tag
+                                            ),
+                                        );
+                                    }
+                                });
                                 match updater::download_dmg(&url).await {
                                     Ok(dmg) => {
                                         DispatchQueue::main().exec_async(move || {
                                             if let Some((tabs, route, active)) = snapshot {
+                                                show_alert(
+                                                    "Updates",
+                                                    &format!(
+                                                        "Downloaded {}.\nPaiku will quit and install the update.",
+                                                        result.tag
+                                                    ),
+                                                );
                                                 match updater::prepare_install_and_restart(
                                                     &dmg, tabs, &route, active,
                                                 ) {
@@ -191,8 +216,7 @@ define_class!(
                                                         show_alert(
                                                             "Updates",
                                                             &format!(
-                                                                "Downloaded {} but auto-install failed ({err}).
-Opened the DMG — drag Paiku to Applications, then relaunch.",
+                                                                "Downloaded {} but auto-install failed ({err}).\nOpened the DMG — drag Paiku to Applications, then relaunch.",
                                                                 result.tag
                                                             ),
                                                         );
@@ -203,8 +227,7 @@ Opened the DMG — drag Paiku to Applications, then relaunch.",
                                                 show_alert(
                                                     "Updates",
                                                     &format!(
-                                                        "Downloaded {}.
-Opened the DMG — drag Paiku to Applications, then relaunch.",
+                                                        "Downloaded {}.\nOpened the DMG — drag Paiku to Applications, then relaunch.",
                                                         result.tag
                                                     ),
                                                 );
@@ -218,8 +241,7 @@ Opened the DMG — drag Paiku to Applications, then relaunch.",
                                             show_alert(
                                                 "Updates",
                                                 &format!(
-                                                    "Update {} available but download failed: {err}
-Opened release page.",
+                                                    "Update {} available but download failed: {err}\nOpened release page.",
                                                     result.tag
                                                 ),
                                             );
@@ -233,8 +255,7 @@ Opened release page.",
                                     show_alert(
                                         "Updates",
                                         &format!(
-                                            "Update {} available (no matching DMG for this arch).
-Opened release page.",
+                                            "Update {} available (no matching DMG for this arch).\nOpened release page.",
                                             result.tag
                                         ),
                                     );
@@ -244,7 +265,11 @@ Opened release page.",
                             DispatchQueue::main().exec_async(move || {
                                 show_alert(
                                     "Updates",
-                                    &format!("Paiku {} is up to date.", updater::current_version()),
+                                    &format!(
+                                        "Paiku {} is up to date.\n(Latest release: {})",
+                                        updater::current_version(),
+                                        result.tag
+                                    ),
                                 );
                             });
                         }
@@ -256,6 +281,13 @@ Opened release page.",
                     }
                 }
             });
+            show_alert(
+                "Updates",
+                &format!(
+                    "Checking for updates…\nCurrent version: {}.\nClick OK — results appear when ready.",
+                    updater::current_version()
+                ),
+            );
         }
 
         #[unsafe(method(showPreferences:))]

@@ -4,6 +4,16 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.10] - 2026-12-08
+
+### Fixed
+
+- `install-paiku.sh`: pin with `PAIKU_VERSION=0.4.x` no longer 404s on `/tags/0.4.x` (prefers `v`-prefixed tags; quieter curl).
+- Installer and in-app update helper ad-hoc `codesign` after replace.
+- **Check for Updates…** shows progress/result alerts (checking → download → install/up-to-date/error) instead of appearing to do nothing; semver compare for “newer”.
+
+Pack format: **unchanged**.
+
 ## [0.4.9] - 2026-12-08
 
 ### Fixed
