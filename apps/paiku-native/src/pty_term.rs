@@ -52,6 +52,8 @@ impl PtyHub {
         cmd.cwd(cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        // Propagate tab id so agent hooks can associate sessions (FR2).
+        cmd.env("PAIKU_TAB_ID", id);
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         let killer = child.clone_killer();
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;

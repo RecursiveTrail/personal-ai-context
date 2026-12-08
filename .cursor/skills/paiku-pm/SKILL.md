@@ -113,13 +113,13 @@ When PM is invoked on an open slice: **pm may drive qa and send back to dev** un
 - [ ] Restart snapshot for Install & Restart (route + tab titles/cwds)
 - [ ] `TERM=xterm-256color` + `COLORTERM=truecolor`
 
-### Agent restore (new, required)
+### Agent restore (required; PM PASS 2026-12-08 → owner ships 0.4.12)
 
-- [ ] Save layout on quit: tabs, cwd, focus, workspace → `~/.paiku/session.json`
-- [ ] Hooks persist Claude / Codex / Cursor CLI session IDs under `~/.paiku/`
-- [ ] Auto-resume on relaunch via native resume commands after shell ready
-- [ ] Manual **Restore Previous Session** (⌘⇧O)
-- [ ] Pref to disable auto-resume (`autoResumeAgentSessions`)
+- [x] Save layout on quit: tabs, cwd, focus, workspace → `~/.paiku/session.json`
+- [x] Hooks persist Claude / Codex / Cursor CLI session IDs under `~/.paiku/` (`*-hook-sessions.json`; **Paiku → Install Agent Hooks…**)
+- [x] Auto-resume on relaunch via native resume commands after shell ready (resume-once; Ghostty + TermView)
+- [x] Manual **Restore Previous Session** (⌘⇧O)
+- [x] Pref to disable auto-resume (`autoResumeAgentSessions`) — layout still restores; no inject
 
 ### Shelves
 

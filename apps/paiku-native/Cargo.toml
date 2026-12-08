@@ -1,6 +1,6 @@
 [package]
 name = "paiku-native"
-version = "0.4.11"
+version = "0.4.12"
 edition = "2021"
 description = "Paiku native macOS app (Rust + AppKit, no Tauri/WKWebView)"
 publish = false

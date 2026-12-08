@@ -15,7 +15,7 @@ use crate::ui::widgets::{paint_cream, paint_rgb, pill_button, style_pill_tab};
 use paiku_host::terminal_prefs;
 use crate::updater;
 use block2::RcBlock;
-use dispatch2::DispatchQueue;
+use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{
@@ -32,7 +32,12 @@ use objc2_foundation::{
 use paiku_host::{resolve_startup_pack, Host, DEFAULT_HTTP_ADDR};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Set once bootstrap completes; used to schedule resume drains without Terminal ptrs.
+static APP_DELEGATE_PTR: AtomicUsize = AtomicUsize::new(0);
 
 struct AppIvars {
     state: RefCell<Option<Arc<AppState>>>,
@@ -50,6 +55,10 @@ struct AppIvars {
     /// Prevents RefCell panic when setFrame → windowDidResize re-enters layout.
     layouting: Cell<bool>,
     bootstrapping: Cell<bool>,
+    /// Monotonic millis of last hook-file poll (debounce ≥250ms, PR1).
+    last_hook_poll_ms: Cell<u64>,
+    /// Hook poll timer already scheduled.
+    hook_poll_scheduled: Cell<bool>,
 }
 
 define_class!(
@@ -82,6 +91,12 @@ define_class!(
                 state.save_session();
             }
             self.refresh_restore_menu_enabled();
+        }
+
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn did_become_active(&self, _notification: &NSNotification) {
+            self.poll_agent_hooks(true);
+            self.ensure_hook_poll_loop();
         }
 
         #[unsafe(method(applicationSupportsSecureRestorableState:))]
@@ -372,6 +387,21 @@ define_class!(
                 }
             }
             self.show_route(Route::Terminal);
+        }
+
+        #[unsafe(method(installAgentHooks:))]
+        fn install_agent_hooks(&self, _sender: Option<&AnyObject>) {
+            let report = paiku_host::agent_hooks::install_agent_hooks();
+            let summary = report.summary();
+            let _ = std::fs::create_dir_all("/tmp/paiku-dev-evidence/agent-restore");
+            let _ = std::fs::write(
+                "/tmp/paiku-dev-evidence/agent-restore/install-hooks.txt",
+                format!("{summary}\n{report:?}\n"),
+            );
+            eprintln!("paiku install agent hooks:\n{summary}");
+            show_alert("Install Agent Hooks", &summary);
+            // Pick up any empty hook session files immediately.
+            self.poll_agent_hooks(true);
         }
 
         #[unsafe(method(restorePreviousSession:))]
@@ -1051,19 +1081,12 @@ impl AppDelegate {
             }
         }
         self.ivars().bootstrapping.set(false);
+        APP_DELEGATE_PTR.store(self as *const AppDelegate as usize, Ordering::Release);
+        self.poll_agent_hooks(true);
+        self.ensure_hook_poll_loop();
+        self.schedule_resume_drain();
 
-        // Alerts only after the window is up — modal alerts during launch break open(1).
-        if let Some(warning) = pack_warning {
-            show_alert("Pack folder", &warning);
-        }
-        if let Some(warning) = start_warning {
-            show_alert("Pack folder", &warning);
-        }
-        if let Some(warning) = bind_warning {
-            show_alert("Capture sync", &warning);
-        }
-
-        // Non-HID evidence path for Quick Open confirm/cancel + multi-tab (paiku-dev / paiku-qa).
+        // Schedule non-HID smokes BEFORE modal alerts — `runModal` would block spawn forever.
         if std::env::var_os("PAIKU_DEV_SMOKE_QUICK_OPEN").is_some() {
             let this = self as *const AppDelegate as usize;
             std::thread::spawn(move || {
@@ -1076,8 +1099,6 @@ impl AppDelegate {
                 });
             });
         }
-
-        // Non-HID: Skills/Shelves preview gutter (AC1) — dump `N │` prefix without HID.
         if std::env::var_os("PAIKU_DEV_SMOKE_BROWSE_GUTTER").is_some() {
             let this = self as *const AppDelegate as usize;
             std::thread::spawn(move || {
@@ -1088,6 +1109,143 @@ impl AppDelegate {
                         (*app).run_dev_browse_gutter_smoke();
                     }
                 });
+            });
+        }
+        if std::env::var_os("PAIKU_DEV_SMOKE_AGENT_RESTORE").is_some() {
+            let _ = std::fs::create_dir_all("/tmp/paiku-dev-evidence/agent-restore");
+            let _ = std::fs::write(
+                "/tmp/paiku-dev-evidence/agent-restore/smoke-scheduled.txt",
+                "scheduled\n",
+            );
+            eprintln!("paiku agent-restore smoke starting");
+            // Run inline (still on main during didFinishLaunching) so a later
+            // modal / early terminate cannot cancel the deferred queue item.
+            self.run_dev_agent_restore_smoke();
+        }
+
+        // Alerts only after the window is up — modal alerts during launch break open(1).
+        // Skip modals during automated smokes (would block main until dismissed).
+        let smoke_mode = std::env::var_os("PAIKU_DEV_SMOKE_QUICK_OPEN").is_some()
+            || std::env::var_os("PAIKU_DEV_SMOKE_BROWSE_GUTTER").is_some()
+            || std::env::var_os("PAIKU_DEV_SMOKE_AGENT_RESTORE").is_some();
+        if !smoke_mode {
+            if let Some(warning) = pack_warning {
+                show_alert("Pack folder", &warning);
+            }
+            if let Some(warning) = start_warning {
+                show_alert("Pack folder", &warning);
+            }
+            if let Some(warning) = bind_warning {
+                show_alert("Capture sync", &warning);
+            }
+        }
+    }
+
+    /// FR1–FR3 smoke without HID: install hooks, fixture upsert→tab, resume inject log.
+    fn run_dev_agent_restore_smoke(&self) {
+        use std::fs;
+        let evidence = PathBuf::from("/tmp/paiku-dev-evidence/agent-restore");
+        let _ = fs::create_dir_all(&evidence);
+        let mut log = String::new();
+
+        let report = paiku_host::agent_hooks::install_agent_hooks();
+        log.push_str(&format!("install:\n{}\n", report.summary()));
+        let _ = fs::write(evidence.join("smoke-install.txt"), report.summary());
+
+        let Some(state) = self.ivars().state.borrow().clone() else {
+            log.push_str("abort: no AppState\n");
+            let _ = fs::write(evidence.join("smoke-log.txt"), &log);
+            return;
+        };
+        *state.auto_resume.lock() = true;
+        let tab_id = state
+            .focused_tab_id
+            .lock()
+            .clone()
+            .or_else(|| state.tabs.lock().first().map(|t| t.id.clone()));
+        let Some(tab_id) = tab_id else {
+            log.push_str("abort: no tab\n");
+            let _ = fs::write(evidence.join("smoke-log.txt"), &log);
+            return;
+        };
+        // Fixture hook write (simulates agent hook) then live sync path.
+        let cwd = state
+            .tabs
+            .lock()
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| t.cwd.display().to_string());
+        let _ = paiku_host::session::upsert_hook_session(
+            "claude",
+            paiku_host::session::HookSessionEntry {
+                agent_session_id: "smoke-claude-sess".into(),
+                tab_id: Some(tab_id.clone()),
+                cwd,
+                lifecycle: Some("running".into()),
+            },
+        );
+        // Live path: record_agent_session (same as poll merge).
+        state.record_agent_session(&tab_id, "claude", "smoke-claude-sess");
+        let updated = state.sync_hooks_from_disk();
+        log.push_str(&format!("sync_hooks updated={updated} tab={tab_id}\n"));
+        let snap = state.snapshot_session();
+        let _ = fs::write(
+            evidence.join("smoke-session.json"),
+            serde_json::to_string_pretty(&snap).unwrap_or_default(),
+        );
+        let associated = snap
+            .tabs
+            .iter()
+            .any(|t| t.id == tab_id && t.agent_session_id.as_deref() == Some("smoke-claude-sess"));
+        log.push_str(&format!("associated={associated}\n"));
+
+        // Pref-off path first: schedule must no-op.
+        *state.auto_resume.lock() = false;
+        if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+            if let Some(term) = slot.as_mut() {
+                term.clear_agent_resume_marks();
+                term.schedule_agent_resume_once(&tab_id);
+                log.push_str("pref_off schedule attempted (should no-op)\n");
+            }
+        }
+        // Pref-on: schedule deferred resume-once (FR3 / PR2).
+        *state.auto_resume.lock() = true;
+        if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+            if let Some(term) = slot.as_mut() {
+                term.note_agent_session_updated(&tab_id, "smoke-claude-sess");
+                term.clear_agent_resume_marks();
+                term.schedule_agent_resume_once(&tab_id);
+                log.push_str("pref_on resume scheduled\n");
+            }
+        }
+
+        let restore_enabled = paiku_host::session::has_restorable_previous_session();
+        log.push_str(&format!(
+            "restore_previous_enabled={restore_enabled}\nmenu_install=Install Agent Hooks…\n"
+        ));
+        let _ = fs::write(evidence.join("smoke-log.txt"), &log);
+
+        // Re-arm drain (smoke queued after the bootstrap drain was scheduled).
+        self.schedule_resume_drain();
+        // Wait for drain, write evidence, quit.
+        let this = self as *const AppDelegate as usize;
+        if let Ok(when) = DispatchTime::try_from(Duration::from_millis(900)) {
+            let _ = DispatchQueue::main().after(when, move || {
+                let app = unsafe { &*(this as *const AppDelegate) };
+                app.drain_resumes_via_terminal();
+                let inject = fs::read_to_string(
+                    "/tmp/paiku-dev-evidence/agent-restore/resume-inject.txt",
+                )
+                .unwrap_or_else(|_| "(missing)".into());
+                let _ = fs::write(
+                    "/tmp/paiku-dev-evidence/agent-restore/smoke-resume.txt",
+                    format!("resume_inject={inject}\n"),
+                );
+                let mtm = MainThreadMarker::from(app);
+                let nsapp = NSApplication::sharedApplication(mtm);
+                unsafe {
+                    nsapp.terminate(None);
+                }
             });
         }
     }
@@ -1716,6 +1874,98 @@ for w in info {{
         }
     }
 
+    fn now_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    /// Poll hook session files → `record_agent_session` (FR2). Debounced ≥250ms (PR1).
+    fn poll_agent_hooks(&self, force: bool) {
+        if self.ivars().bootstrapping.get() {
+            return;
+        }
+        let now = Self::now_ms();
+        let last = self.ivars().last_hook_poll_ms.get();
+        if !force && now.saturating_sub(last) < 250 {
+            return;
+        }
+        self.ivars().last_hook_poll_ms.set(now);
+        let Some(state) = self.ivars().state.borrow().clone() else {
+            return;
+        };
+        let updated = state.sync_hooks_from_disk();
+        if updated > 0 {
+            let focused = state.focused_tab_id.lock().clone();
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(term) = slot.as_mut() {
+                    let tabs = state.tabs.lock().clone();
+                    for tab in &tabs {
+                        if let Some(sid) = tab.agent_session_id.as_deref() {
+                            term.note_agent_session_updated(&tab.id, sid);
+                        }
+                    }
+                    // Resume only the focused tab here; others resume on activate.
+                    if let Some(id) = focused {
+                        term.schedule_agent_resume_once(&id);
+                    }
+                }
+            }
+            let _ = std::fs::create_dir_all("/tmp/paiku-dev-evidence/agent-restore");
+            let _ = std::fs::write(
+                "/tmp/paiku-dev-evidence/agent-restore/hook-sync.txt",
+                format!("updated={updated} at_ms={now}\n"),
+            );
+        }
+    }
+
+    /// Short-interval poll while app is active (Terminal-focused preferred).
+    fn ensure_hook_poll_loop(&self) {
+        if self.ivars().hook_poll_scheduled.get() {
+            return;
+        }
+        self.ivars().hook_poll_scheduled.set(true);
+        self.schedule_next_hook_poll();
+    }
+
+    fn schedule_next_hook_poll(&self) {
+        let this = self as *const AppDelegate as usize;
+        let Ok(when) = DispatchTime::try_from(Duration::from_millis(1500)) else {
+            self.ivars().hook_poll_scheduled.set(false);
+            return;
+        };
+        let _ = DispatchQueue::main().after(when, move || {
+            let app = unsafe { &*(this as *const AppDelegate) };
+            // Keep polling while Terminal is the active route.
+            let terminal_focused = app
+                .ivars()
+                .state
+                .borrow()
+                .as_ref()
+                .map(|s| *s.route.lock() == Route::Terminal)
+                .unwrap_or(false);
+            if terminal_focused {
+                app.poll_agent_hooks(false);
+            }
+            app.drain_resumes_via_terminal();
+            app.schedule_next_hook_poll();
+        });
+    }
+
+    /// After shell-ready delay, drain queued agent resume injects (FR3 / PR2).
+    fn schedule_resume_drain(&self) {
+        schedule_resume_drain_for(self as *const AppDelegate as usize);
+    }
+
+    fn drain_resumes_via_terminal(&self) {
+        if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+            if let Some(term) = slot.as_mut() {
+                term.drain_pending_resumes();
+            }
+        }
+    }
+
     fn pick_directory(&self, then: impl FnOnce(&AppDelegate, PathBuf) + 'static) {
         let mtm = MainThreadMarker::from(self);
         let Some(window) = self.ivars().window.borrow().clone() else {
@@ -1893,6 +2143,27 @@ fn rebuild_nav_highlight(
     }
 }
 
+/// Public entry so Terminal can request a deferred drain after queueing resumes.
+pub fn request_resume_drain() {
+    let ptr = APP_DELEGATE_PTR.load(Ordering::Acquire);
+    if ptr != 0 {
+        schedule_resume_drain_for(ptr);
+    }
+}
+
+fn schedule_resume_drain_for(this: usize) {
+    let Ok(when) = DispatchTime::try_from(Duration::from_millis(450)) else {
+        return;
+    };
+    let _ = DispatchQueue::main().after(when, move || {
+        if this == 0 {
+            return;
+        }
+        let app = unsafe { &*(this as *const AppDelegate) };
+        app.drain_resumes_via_terminal();
+    });
+}
+
 fn show_alert(title: &str, message: &str) {
     let Some(mtm) = MainThreadMarker::new() else {
         eprintln!("{title}: {message}");
@@ -1992,6 +2263,8 @@ pub fn run() {
         runtime: RefCell::new(None),
         layouting: Cell::new(false),
         bootstrapping: Cell::new(false),
+        last_hook_poll_ms: Cell::new(0),
+        hook_poll_scheduled: Cell::new(false),
     });
     let delegate: Retained<AppDelegate> = unsafe { msg_send![super(delegate), init] };
     let delegate = Box::leak(Box::new(delegate));

@@ -4,6 +4,19 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.12] - 2026-12-08
+
+### Added
+
+- **Paiku → Install Agent Hooks…** installs Claude / Codex / Cursor CLI hooks (skip missing PATH binaries) that write session IDs under `~/.paiku/<agent>-hook-sessions.json`.
+- Auto-resume after shell ready injects `claude --resume` / `codex resume` / `cursor-agent --resume` once per tab when `autoResumeAgentSessions` is on.
+
+### Fixed
+
+- Agent session capture was dead code (`record_agent_session` unused); hooks now associate IDs onto tabs and persist in `session.json`.
+
+Pack format: **unchanged**.
+
 ## [0.4.11] - 2026-12-08
 
 ### Fixed

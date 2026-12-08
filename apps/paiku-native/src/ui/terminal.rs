@@ -919,17 +919,54 @@ impl TerminalController {
             let _ = force_pty;
             self.start_pty_fallback(&id, &cwd, "GhosttyKit not linked");
         }
-        if *self.state.auto_resume.lock() {
-            let tab = self.state.tabs.lock().iter().find(|t| t.id == id).cloned();
-            if let Some(tab) = tab {
-                if let (Some(kind), Some(sid)) =
-                    (tab.agent_kind.as_deref(), tab.agent_session_id.as_deref())
-                {
-                    if let Some(cmd) = resume_command(kind, sid) {
-                        self.inject_to_focused(&format!("{cmd}\n"));
-                    }
-                }
-            }
+        self.schedule_agent_resume_once(&id);
+    }
+
+    /// Queue resume once per tab+session; drained after shell-ready delay (FR3 / PR2).
+    pub fn schedule_agent_resume_once(&mut self, tab_id: &str) {
+        if !*self.state.auto_resume.lock() {
+            return;
+        }
+        let tab = self
+            .state
+            .tabs
+            .lock()
+            .iter()
+            .find(|t| t.id == tab_id)
+            .cloned();
+        let Some(tab) = tab else {
+            return;
+        };
+        let (Some(kind), Some(sid)) = (tab.agent_kind.as_deref(), tab.agent_session_id.as_deref())
+        else {
+            return;
+        };
+        let Some(cmd) = resume_command(kind, sid) else {
+            return;
+        };
+        if self
+            .state
+            .queue_agent_resume(tab_id, sid, &format!("{cmd}\n"))
+        {
+            crate::app::request_resume_drain();
+        }
+    }
+
+    /// Inject any queued resume commands (main thread; after shell ready).
+    pub fn drain_pending_resumes(&mut self) {
+        if !*self.state.auto_resume.lock() {
+            self.state.pending_resumes.lock().clear();
+            return;
+        }
+        let pending = self.state.take_pending_resumes();
+        for (tab_id, cmd) in pending {
+            self.inject_to_tab(&tab_id, &cmd);
+            let _ = std::fs::create_dir_all("/tmp/paiku-dev-evidence/agent-restore");
+            let _ = std::fs::write(
+                "/tmp/paiku-dev-evidence/agent-restore/resume-inject.txt",
+                format!("tab={tab_id} cmd={}", cmd.trim()),
+            );
+            eprintln!("paiku agent-resume inject tab={tab_id} cmd={}", cmd.trim());
         }
     }
 
@@ -938,13 +975,26 @@ impl TerminalController {
         let Some(id) = self.state.focused_tab_id.lock().clone() else {
             return;
         };
+        self.inject_to_tab(&id, text);
+    }
+
+    pub fn inject_to_tab(&self, id: &str, text: &str) {
         #[cfg(ghostty_kit)]
         {
-            if !self.pty_fallback && self.ghostty.inject_text(&id, text) {
+            if !self.pty_fallback && self.ghostty.inject_text(id, text) {
                 return;
             }
         }
-        let _ = self.pty.inject_text(&id, text);
+        let _ = self.pty.inject_text(id, text);
+    }
+
+    /// Drop stale resume-once marks when a tab's session id changes.
+    pub fn note_agent_session_updated(&mut self, tab_id: &str, session_id: &str) {
+        self.state.note_resume_session(tab_id, session_id);
+    }
+
+    pub fn clear_agent_resume_marks(&mut self) {
+        self.state.clear_resume_marks();
     }
 
     pub fn set_workspace(&mut self, path: PathBuf) {
@@ -1263,6 +1313,8 @@ impl TerminalController {
     pub fn rebuild_after_session_restore(&mut self) {
         *self.state.tree_open.lock() = true;
         self.explorer_collapsed = false;
+        // Allow FR3 resume again after manual ⌘⇧O (FR4).
+        self.state.clear_resume_marks();
         if self.state.tabs.lock().is_empty() {
             self.ensure_initial_tab();
             return;

@@ -14,6 +14,7 @@ pub struct MenuActions {
     pub check_updates: Sel,
     pub preferences: Sel,
     pub restore_session: Sel,
+    pub install_agent_hooks: Sel,
     pub new_terminal_tab: Sel,
     pub close_tab: Sel,
 }
@@ -28,6 +29,7 @@ impl MenuActions {
             check_updates: sel!(checkForUpdates:),
             preferences: sel!(showPreferences:),
             restore_session: sel!(restorePreviousSession:),
+            install_agent_hooks: sel!(installAgentHooks:),
             new_terminal_tab: sel!(termAddTab:),
             close_tab: sel!(termCloseTabOrPreview:),
         }
@@ -73,6 +75,14 @@ pub fn install_menus(
         );
         prefs.setTarget(Some(target));
         app_menu.addItem(&prefs);
+        let install_hooks = NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str("Install Agent Hooks…"),
+            Some(actions.install_agent_hooks),
+            &NSString::from_str(""),
+        );
+        install_hooks.setTarget(Some(target));
+        app_menu.addItem(&install_hooks);
         app_menu.addItem(&NSMenuItem::separatorItem(mtm));
         // Standard quit — `terminate:` hits applicationWillTerminate (session save).
         app_menu.addItem(&NSMenuItem::initWithTitle_action_keyEquivalent(

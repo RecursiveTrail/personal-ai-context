@@ -791,6 +791,9 @@ impl GhosttyPanes {
             let term_v = CString::new("xterm-256color").unwrap();
             let color_k = CString::new("COLORTERM").unwrap();
             let color_v = CString::new("truecolor").unwrap();
+            // Propagate tab id so agent hooks can associate sessions (FR2).
+            let tab_k = CString::new("PAIKU_TAB_ID").unwrap();
+            let tab_v = CString::new(session_id).unwrap_or_default();
             let mut env = [
                 ghostty_sys::ghostty_env_var_s {
                     key: term_k.as_ptr(),
@@ -799,6 +802,10 @@ impl GhosttyPanes {
                 ghostty_sys::ghostty_env_var_s {
                     key: color_k.as_ptr(),
                     value: color_v.as_ptr(),
+                },
+                ghostty_sys::ghostty_env_var_s {
+                    key: tab_k.as_ptr(),
+                    value: tab_v.as_ptr(),
                 },
             ];
             let surface = unsafe {
@@ -831,7 +838,7 @@ impl GhosttyPanes {
                 ghostty_ffi::surface_new(app, &surface_cfg)
             };
             // Keep CStrings alive through surface_new.
-            drop((cwd_c, shell_c, term_k, term_v, color_k, color_v));
+            drop((cwd_c, shell_c, term_k, term_v, color_k, color_v, tab_k, tab_v));
             if surface.is_null() {
                 host.ns().removeFromSuperview();
                 let detail = format!(

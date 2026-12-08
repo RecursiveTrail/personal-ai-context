@@ -54,6 +54,11 @@ pub struct AppState {
     /// Terminal preview tabs (workspace-relative); mirrored from TerminalController (FR5).
     pub open_previews: Mutex<Vec<String>>,
     pub active_preview: Mutex<Option<String>>,
+    /// Pending agent resume injects (`tab_id`, command with trailing newline).
+    /// Filled by schedule; drained on main thread after shell-ready delay (FR3).
+    pub pending_resumes: Mutex<Vec<(String, String)>>,
+    /// Process-lifetime resume keys (`tabId:sessionId`).
+    pub resumed_agent_keys: Mutex<std::collections::HashSet<String>>,
 }
 
 impl AppState {
@@ -172,17 +177,62 @@ impl AppState {
             auto_resume: Mutex::new(auto_resume),
             open_previews: Mutex::new(open_previews),
             active_preview: Mutex::new(active_preview),
+            pending_resumes: Mutex::new(Vec::new()),
+            resumed_agent_keys: Mutex::new(std::collections::HashSet::new()),
         })
     }
 
+    /// Queue a one-shot resume command for `tab_id` if not already resumed this process.
+    pub fn queue_agent_resume(&self, tab_id: &str, session_id: &str, command: &str) -> bool {
+        let key = format!("{tab_id}:{session_id}");
+        if !self.resumed_agent_keys.lock().insert(key) {
+            return false;
+        }
+        self.pending_resumes
+            .lock()
+            .push((tab_id.to_string(), command.to_string()));
+        true
+    }
+
+    pub fn take_pending_resumes(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut *self.pending_resumes.lock())
+    }
+
+    pub fn clear_resume_marks(&self) {
+        self.resumed_agent_keys.lock().clear();
+        self.pending_resumes.lock().clear();
+    }
+
+    pub fn note_resume_session(&self, tab_id: &str, session_id: &str) {
+        let prefix = format!("{tab_id}:");
+        let keep = format!("{tab_id}:{session_id}");
+        self.resumed_agent_keys.lock().retain(|k| {
+            if k.starts_with(&prefix) {
+                k == &keep
+            } else {
+                true
+            }
+        });
+    }
+
     /// Record an agent session for a tab (cmux-style hook store).
+    /// Live path: called from hook-file poll / activate sync (FR2).
     pub fn record_agent_session(
         &self,
         tab_id: &str,
         agent_kind: &str,
         agent_session_id: &str,
     ) {
-        if let Some(tab) = self.tabs.lock().iter_mut().find(|t| t.id == tab_id) {
+        {
+            let mut tabs = self.tabs.lock();
+            let Some(tab) = tabs.iter_mut().find(|t| t.id == tab_id) else {
+                return;
+            };
+            if tab.agent_kind.as_deref() == Some(agent_kind)
+                && tab.agent_session_id.as_deref() == Some(agent_session_id)
+            {
+                return;
+            }
             tab.agent_kind = Some(agent_kind.to_string());
             tab.agent_session_id = Some(agent_session_id.to_string());
         }
@@ -202,6 +252,27 @@ impl AppState {
             },
         );
         self.save_session();
+    }
+
+    /// Merge `~/.paiku/*-hook-sessions.json` onto matching tabs (tabId, else cwd).
+    /// Returns number of tabs updated. Debounce callers ≥250ms (PR1).
+    pub fn sync_hooks_from_disk(&self) -> usize {
+        let hints: Vec<paiku_host::agent_hooks::TabHint> = self
+            .tabs
+            .lock()
+            .iter()
+            .map(|t| paiku_host::agent_hooks::TabHint {
+                id: t.id.clone(),
+                cwd: Some(t.cwd.display().to_string()),
+                agent_session_id: t.agent_session_id.clone(),
+            })
+            .collect();
+        let associations = paiku_host::agent_hooks::associations_from_hook_files(&hints);
+        let n = associations.len();
+        for a in associations {
+            self.record_agent_session(&a.tab_id, &a.agent_kind, &a.agent_session_id);
+        }
+        n
     }
 
     pub fn status(&self) -> Status {
@@ -283,16 +354,19 @@ pub fn home_cwd() -> PathBuf {
 }
 
 fn merge_hooks_into_tabs(mut tabs: Vec<TabState>) -> Vec<TabState> {
-    for agent in ["claude", "codex", "cursor"] {
-        let hooks = paiku_host::session::load_hook_sessions(agent);
-        for entry in hooks.entries {
-            if let Some(tab_id) = &entry.tab_id {
-                if let Some(tab) = tabs.iter_mut().find(|t| &t.id == tab_id) {
-                    if tab.agent_session_id.is_none() {
-                        tab.agent_kind = Some(agent.to_string());
-                        tab.agent_session_id = Some(entry.agent_session_id.clone());
-                    }
-                }
+    let hints: Vec<paiku_host::agent_hooks::TabHint> = tabs
+        .iter()
+        .map(|t| paiku_host::agent_hooks::TabHint {
+            id: t.id.clone(),
+            cwd: Some(t.cwd.display().to_string()),
+            agent_session_id: t.agent_session_id.clone(),
+        })
+        .collect();
+    for a in paiku_host::agent_hooks::associations_from_hook_files(&hints) {
+        if let Some(tab) = tabs.iter_mut().find(|t| t.id == a.tab_id) {
+            if tab.agent_session_id.is_none() {
+                tab.agent_kind = Some(a.agent_kind);
+                tab.agent_session_id = Some(a.agent_session_id);
             }
         }
     }

@@ -1,6 +1,7 @@
 //! Paiku host library — pack I/O, localhost HTTP, skills, workspace FS.
 //! No UI / Tauri / AppKit.
 
+pub mod agent_hooks;
 pub mod clipboard;
 pub mod fs_write;
 pub mod http;
