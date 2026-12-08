@@ -5,7 +5,8 @@ use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSColor, NSEvent, NSEventModifierFlags, NSFont, NSResponder, NSStringDrawing, NSView,
+    NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSFont, NSResponder, NSStringDrawing,
+    NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use parking_lot::Mutex;
@@ -534,6 +535,12 @@ impl TermViewHost {
     }
 
     pub fn forward_key_down(&self, event: &NSEvent) -> bool {
+        self.forward_key_event(event)
+    }
+
+    /// Consume KeyDown (type) / KeyUp|FlagsChanged (no-op) so the app monitor
+    /// owns one path and preview/outline never steal releases.
+    pub fn forward_key_event(&self, event: &NSEvent) -> bool {
         let slot = self.view.lock();
         let Some(view) = slot.as_ref() else {
             return false;
@@ -541,8 +548,14 @@ impl TermViewHost {
         if view.ns().isHidden() {
             return false;
         }
-        view.claim_focus();
-        view.on_key(event);
+        match event.r#type() {
+            NSEventType::KeyDown => {
+                view.claim_focus();
+                view.on_key(event);
+            }
+            NSEventType::KeyUp | NSEventType::FlagsChanged => {}
+            _ => return false,
+        }
         true
     }
 }

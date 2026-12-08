@@ -2802,9 +2802,9 @@ for w in info {{
         }
     }
 
-    /// FR1: local KeyDown monitor always routes to Ghostty/TermView while Terminal
-    /// is front (and Quick Open is closed). Consuming here is the single typing
-    /// path — avoids preview/outline firstResponder swallowing keys.
+    /// FR1: local KeyDown|KeyUp|FlagsChanged monitor routes to Ghostty/TermView
+    /// while Terminal is front (and Quick Open is closed). Desktop parity — one
+    /// path only (host responders no-op while monitor forwards).
     fn install_terminal_key_monitor(&self) {
         let owner = self as *const AppDelegate as usize;
         let block = block2::RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
@@ -2844,7 +2844,8 @@ for w in info {{
                     return false;
                 }
                 let flags = ev.modifierFlags();
-                if flags.contains(NSEventModifierFlags::Command)
+                if matches!(ev.r#type(), NSEventType::KeyDown)
+                    && flags.contains(NSEventModifierFlags::Command)
                     && !flags.contains(NSEventModifierFlags::Control)
                 {
                     let ch = ev
@@ -2875,10 +2876,10 @@ for w in info {{
             }
         });
         unsafe {
-            let monitor = NSEvent::addLocalMonitorForEventsMatchingMask_handler(
-                NSEventMask::KeyDown,
-                &block,
-            );
+            let mask =
+                NSEventMask::KeyDown | NSEventMask::KeyUp | NSEventMask::FlagsChanged;
+            let monitor =
+                NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block);
             std::mem::forget(block);
             std::mem::forget(monitor);
         }

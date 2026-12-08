@@ -23,7 +23,8 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{msg_send, sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSButton, NSFont, NSMenu, NSMenuItem, NSScrollView, NSTextField, NSTextView, NSView,
+    NSButton, NSEventType, NSFont, NSMenu, NSMenuItem, NSScrollView, NSTextField, NSTextView,
+    NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use paiku_host::clipboard;
@@ -1023,12 +1024,14 @@ impl TerminalController {
         self.term_view.focus_active();
     }
 
-    /// Forward KeyDown to the active terminal pane while Terminal is front.
+    /// Forward KeyDown|KeyUp|FlagsChanged to the active terminal pane while
+    /// Terminal is front.
     ///
     /// Desktop Ghostty lesson: always consume while a host is armed. Passing
     /// through when preview/outline "holds" firstResponder left keys dead on a
     /// read-only `NSTextView` / outline (the FR1 P0). One path via the local
-    /// monitor — do not also rely on `keyDown:` (would double-fire).
+    /// monitor — host `keyDown:`/`keyUp:`/`flagsChanged:` no-op while the
+    /// monitor is mid-forward (would double-fire printables).
     pub fn forward_key_if_needed(&self, event: &objc2_app_kit::NSEvent) -> bool {
         if !self.route_visible {
             return false;
@@ -1039,10 +1042,17 @@ impl TerminalController {
         if !window.isKeyWindow() {
             return false;
         }
+        let ev_ty = event.r#type();
+        if !matches!(
+            ev_ty,
+            NSEventType::KeyDown | NSEventType::KeyUp | NSEventType::FlagsChanged
+        ) {
+            return false;
+        }
         let flags = event.modifierFlags();
         let cmd = flags.contains(objc2_app_kit::NSEventModifierFlags::Command)
             && !flags.contains(objc2_app_kit::NSEventModifierFlags::Control);
-        if cmd {
+        if cmd && matches!(ev_ty, NSEventType::KeyDown) {
             if let Some(fr) = window.firstResponder() {
                 let fr_ptr = Retained::as_ptr(&fr) as *const std::ffi::c_void;
                 let preview_ptr = Retained::as_ptr(&self.preview) as *const std::ffi::c_void;
@@ -1056,13 +1066,22 @@ impl TerminalController {
         }
         #[cfg(ghostty_kit)]
         if !self.pty_fallback && !Self::ghostty_runtime_disabled() {
-            if self.ghostty.forward_key_down(event) {
-                Self::note_fr1_key_evidence("ghostty");
+            if ghostty_pane::with_key_monitor_forward(|| self.ghostty.forward_key_event(event)) {
+                if matches!(ev_ty, NSEventType::KeyDown) {
+                    Self::note_fr1_key_evidence("ghostty");
+                }
                 return true;
             }
         }
-        if self.term_view.forward_key_down(event) {
-            Self::note_fr1_key_evidence("termview");
+        #[cfg(ghostty_kit)]
+        let tv_ok =
+            ghostty_pane::with_key_monitor_forward(|| self.term_view.forward_key_event(event));
+        #[cfg(not(ghostty_kit))]
+        let tv_ok = self.term_view.forward_key_event(event);
+        if tv_ok {
+            if matches!(ev_ty, NSEventType::KeyDown) {
+                Self::note_fr1_key_evidence("termview");
+            }
             true
         } else {
             false

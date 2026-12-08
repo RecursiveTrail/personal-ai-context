@@ -22,7 +22,7 @@
 
 **Status legend:** `PASS` = usable evidence exists · `FAIL` = broken / unusable on happy path · `UNKNOWN` = not proven this pass · `N/A (changed)` = prior Tauri behavior intentionally replaced (do not re-fail as missing CRUD).
 
-**Snapshot date:** 2026-12-08 (PM stabilize + typing/click gate PASS — **release lock lifted**; ship **0.4.13**) · Apps: `/Applications/Paiku.app` @ **0.4.13** after this release; prior local evidence under `/tmp/PaikuUx.app` / `/tmp/PaikuStab-*.app`.
+**Snapshot date:** 2026-12-08 (typing-crash QA AC1–AC5 PASS → ship **0.4.14**) · Apps: `/Applications/Paiku.app` @ **0.4.14** after this release; hotfix evidence `/tmp/PaikuUx.app` + `/tmp/paiku-qa-evidence/typing-crash/`.
 
 **HID bar (resize):** Live mouse/NSEvent at splitter mid that moves width ≥20pt + persist clears T5. Prefer NSEvent/`sendEvent` at measured splitter mid over CGEvent with bad screen coords (prior Δ0 FAIL superseded by `usability-stab-resize-nsevent-reverify/`). Programmatic `drag_split` alone still insufficient for Terminal HID.
 
@@ -33,7 +33,7 @@
 1. **Gate against this inventory.** QA/PM must map every touched surface to rows below; rewrite “done” requires the full list, not a single slice checklist.
 2. **Usable means wins.** A checkbox is true only when a human (or AX/HID smoke that simulates the human gesture) can complete the **Usable means** sentence with visible feedback. Code-shaped or programmatic-only proof for a mouse/HID feature = **FAIL** until HID works.
 3. **Checklist-only without usable evidence = FAIL.** Prior slice PASS notes do not override a fresh FAIL on the same row.
-4. **No release without user approval.** PM/QA may PASS a gate for *local readiness*; they must **not** tag, `gh release`, or publish until the user explicitly approves. (**0.4.13** approved and shipped 2026-12-08.)
+4. **No release without user approval.** PM/QA may PASS a gate for *local readiness*; they must **not** tag, `gh release`, or publish until the user explicitly approves. (**0.4.14** approved and shipping 2026-12-08; do not retag **0.4.13**.)
 5. **Parity defaults:** keep prior Paiku flows unless a user-approved product change is documented (Shelves/Skills explorer-first + auto-symlink is approved; in-app CRUD/Link chrome is **N/A (changed)**).
 6. **Anti-regressions that auto-FAIL the rewrite:** WKWebView UI, dual chrome, half-pane empty terminal, hide-webview Ghostty overlays, stub Shelves/Skills/MCP when claiming complete.
 
@@ -46,7 +46,7 @@
 | **P0-AC1** | Terminal explorer **HID** tree splitter: live mouse drag must change tree width ≥20pt and persist `terminalTreeFrac` | **PASS** (cleared) | QA `usability-stab-resize-nsevent-reverify/`: NSEvent tree Δ120pt, frac 0.28→0.37375, `mouseDown kind=1`, hitTest→`PaikuPaneSplitter`. |
 | **P0-AC2** | With preview open, **HID** preview\|terminal splitter must resize both columns; no crash | **PASS** (cleared) | Same QA: NSEvent preview Δ80pt; fracs persisted; `hid_preview_ok=true`. |
 | **P0-ICON-APPS** | Daily `/Applications/Paiku.app` must show brand icon (Resources + Dock/Finder) | **PASS** (cleared) | QA/PM icon-apps verify; Dock cache tip if visual lags. |
-| **P0-RELEASE** | Ship/tag/GitHub Release | **PASS** (cleared) | User approved **0.4.13**; tag `v0.4.13` + GitHub Release with native DMG. |
+| **P0-RELEASE** | Ship/tag/GitHub Release | **PASS** (cleared) | User approved **0.4.14** (typing-crash hotfix); tag `v0.4.14` + GitHub Release with native DMG; do not retag `v0.4.13`. |
 
 Non-P0 caveats (do not pretend PASS): clean Ghostty `surface ok` on Metal-wedged hosts (**UNKNOWN** / prior PASS-WITH-CAVEAT); Updates Download→Install & Restart end-to-end (**UNKNOWN** — menu wired, live modal not HID-smoked).
 

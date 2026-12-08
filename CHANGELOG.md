@@ -4,6 +4,15 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.14] - 2026-12-08
+
+### Fixed
+
+- Terminal typing abort: local key monitor covers **KeyDown|KeyUp|FlagsChanged** (desktop parity); Ghostty host responders suppress while monitor depth > 0 so printables take **one path** only.
+- Ghostty clipboard / OSC52 complete path: serialize completes, hold `CString` for the call lifetime, always complete on deny/fail; prefs `ask` on the hot path never shows an NSAlert (deny + `step=clipboard_hot`).
+
+Pack format: **unchanged**.
+
 ## [0.4.13] - 2026-12-08
 
 ### Fixed

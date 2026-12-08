@@ -143,14 +143,28 @@ define_class!(
             });
         }
 
+        // One path only (desktop lesson): AppDelegate local monitor owns KeyDown|
+        // KeyUp|FlagsChanged while Terminal is front. Host responders are fallback
+        // when the monitor does not consume (e.g. Quick Open). Suppress while the
+        // monitor is mid-forward so we never double-fire printables.
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            guard_objc("keyDown", || self.handle_key_down(event));
+            guard_objc("keyDown", || {
+                if key_monitor_owns_event() {
+                    eprintln!("paiku ghostty step=keyDown reason=suppressed_monitor_owns");
+                    append_crash_note("step=keyDown reason=suppressed_monitor_owns");
+                    return;
+                }
+                self.handle_key_down(event);
+            });
         }
 
         #[unsafe(method(performKeyEquivalent:))]
         fn perform_key_equivalent(&self, event: &NSEvent) -> objc2::runtime::Bool {
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if key_monitor_owns_event() {
+                    return false;
+                }
                 let Some(window) = self.ns().window() else {
                     return false;
                 };
@@ -182,6 +196,10 @@ define_class!(
         #[unsafe(method(keyUp:))]
         fn key_up(&self, event: &NSEvent) {
             guard_objc("keyUp", || {
+                if key_monitor_owns_event() {
+                    eprintln!("paiku ghostty step=keyUp reason=suppressed_monitor_owns");
+                    return;
+                }
                 let _ = self.send_key(
                     event,
                     ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_RELEASE,
@@ -191,7 +209,13 @@ define_class!(
 
         #[unsafe(method(flagsChanged:))]
         fn flags_changed(&self, event: &NSEvent) {
-            guard_objc("flagsChanged", || self.handle_flags_changed(event));
+            guard_objc("flagsChanged", || {
+                if key_monitor_owns_event() {
+                    eprintln!("paiku ghostty step=flagsChanged reason=suppressed_monitor_owns");
+                    return;
+                }
+                self.handle_flags_changed(event);
+            });
         }
 
         #[unsafe(method(insertText:replacementRange:))]
@@ -357,8 +381,8 @@ impl GhosttyHostView {
             self.claim_focus();
         }
         let flags = event.modifierFlags();
-        // Cmd+V must not go to Ghostty — clipboard callbacks are unset, and Ghostty
-        // aborts when paste is requested without them. Paste via OS clipboard + inject.
+        // Cmd+V: inject via OS clipboard (user path may prompt). Avoid relying on
+        // Ghostty's paste binding → clipboard cb → complete on the key hot path.
         if flags.contains(NSEventModifierFlags::Command)
             && !flags.contains(NSEventModifierFlags::Control)
         {
@@ -620,8 +644,68 @@ fn append_crash_note(detail: &str) {
     }
 }
 
+/// Depth of AppDelegate local-monitor → forward_key. Host keyDown/Up/Flags
+/// must no-op while >0 so monitor + responder never double-fire (desktop).
+static KEY_MONITOR_DEPTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn key_monitor_owns_event() -> bool {
+    KEY_MONITOR_DEPTH.load(Ordering::Acquire) > 0
+}
+
+/// Call around monitor → Ghostty/TermView forward (one path only).
+pub fn with_key_monitor_forward<R>(f: impl FnOnce() -> R) -> R {
+    KEY_MONITOR_DEPTH.fetch_add(1, Ordering::AcqRel);
+    let out = f();
+    KEY_MONITOR_DEPTH.fetch_sub(1, Ordering::AcqRel);
+    out
+}
+
+/// Hold CString until the next complete so Ghostty can copy after we return
+/// (dangling `as_ptr` → UAF → abort class). Serialize overlapping completes.
+static CLIPBOARD_HOLD: Mutex<Option<CString>> = Mutex::new(None);
+static CLIPBOARD_COMPLETE_LOCK: Mutex<()> = Mutex::new(());
+
+fn complete_clipboard_request(surface: *mut c_void, text: Option<String>, state: *mut c_void, ok: bool) {
+    let _gate = CLIPBOARD_COMPLETE_LOCK.lock();
+    if surface.is_null() {
+        eprintln!("paiku ghostty step=clipboard_complete reason=null_surface ok={ok}");
+        append_crash_note("step=clipboard_complete reason=null_surface");
+        return;
+    }
+    let ptr = if ok {
+        let cleaned = text.unwrap_or_default().replace('\0', "");
+        match CString::new(cleaned) {
+            Ok(c) => {
+                let p = c.as_ptr();
+                *CLIPBOARD_HOLD.lock() = Some(c);
+                p
+            }
+            Err(_) => {
+                eprintln!("paiku ghostty step=clipboard_complete reason=cstring_fail");
+                append_crash_note("step=clipboard_complete reason=cstring_fail");
+                // Still complete as deny — never leave Ghostty waiting.
+                unsafe {
+                    ghostty_sys::ghostty_surface_complete_clipboard_request(
+                        surface,
+                        ptr::null(),
+                        state,
+                        false,
+                    );
+                }
+                return;
+            }
+        }
+    } else {
+        ptr::null()
+    };
+    unsafe {
+        ghostty_sys::ghostty_surface_complete_clipboard_request(surface, ptr, state, ok);
+    }
+}
+
 /// Ghostty aborts when clipboard is requested without these callbacks (Cmd+V /
 /// selection write on mouse). Desktop registers them; native must too (P0 click).
+/// Never show NSAlert here — OSC52/tick reentrancy + modal aborts libghostty.
 unsafe extern "C" fn read_clipboard_cb(
     _userdata: *mut c_void,
     _loc: ghostty_sys::ghostty_clipboard_e,
@@ -630,26 +714,15 @@ unsafe extern "C" fn read_clipboard_cb(
     let surface = ACTIVE_SURFACE.load(Ordering::Acquire);
     if surface.is_null() {
         eprintln!("paiku ghostty step=read_clipboard reason=null_active_surface");
+        append_crash_note("step=read_clipboard reason=null_active_surface");
         return false;
     }
-    if !clipboard_allows_paste() {
-        unsafe {
-            ghostty_sys::ghostty_surface_complete_clipboard_request(
-                surface,
-                ptr::null(),
-                state,
-                false,
-            );
-        }
+    if !clipboard_allows_paste_hot() {
+        complete_clipboard_request(surface, None, state, false);
         return true;
     }
     let text = paiku_host::clipboard::read_text().unwrap_or_default();
-    let Ok(c) = CString::new(text.replace('\0', "")) else {
-        return false;
-    };
-    unsafe {
-        ghostty_sys::ghostty_surface_complete_clipboard_request(surface, c.as_ptr(), state, true);
-    }
+    complete_clipboard_request(surface, Some(text), state, true);
     true
 }
 
@@ -662,17 +735,11 @@ unsafe extern "C" fn confirm_read_clipboard_cb(
     let surface = ACTIVE_SURFACE.load(Ordering::Acquire);
     if surface.is_null() {
         eprintln!("paiku ghostty step=confirm_read_clipboard reason=null_active_surface");
+        append_crash_note("step=confirm_read_clipboard reason=null_active_surface");
         return;
     }
-    if !clipboard_allows_paste() {
-        unsafe {
-            ghostty_sys::ghostty_surface_complete_clipboard_request(
-                surface,
-                ptr::null(),
-                state,
-                false,
-            );
-        }
+    if !clipboard_allows_paste_hot() {
+        complete_clipboard_request(surface, None, state, false);
         return;
     }
     let text = if str_ptr.is_null() {
@@ -682,12 +749,7 @@ unsafe extern "C" fn confirm_read_clipboard_cb(
             .to_string_lossy()
             .into_owned()
     };
-    let Ok(c) = CString::new(text.replace('\0', "")) else {
-        return;
-    };
-    unsafe {
-        ghostty_sys::ghostty_surface_complete_clipboard_request(surface, c.as_ptr(), state, true);
-    }
+    complete_clipboard_request(surface, Some(text), state, true);
 }
 
 unsafe extern "C" fn write_clipboard_cb(
@@ -778,6 +840,7 @@ fn paste_payload(text: &str, bracketed: bool) -> String {
     }
 }
 
+/// User Cmd+V path — may show ask modal (not on Ghostty OSC/tick callbacks).
 fn clipboard_allows_paste() -> bool {
     let mode = paiku_host::terminal_prefs::load_prefs().clipboard_access;
     match mode.as_str() {
@@ -796,6 +859,24 @@ fn clipboard_allows_paste() -> bool {
             alert.addButtonWithTitle(&NSString::from_str("Cancel"));
             // NSAlertFirstButtonReturn == 1000
             alert.runModal() == 1000
+        }
+    }
+}
+
+/// Ghostty clipboard callbacks / OSC52 — never NSAlert (modal on tick → abort).
+/// `ask` treated as deny + log; user can Allow in Prefs or Cmd+V (prompted).
+fn clipboard_allows_paste_hot() -> bool {
+    let mode = paiku_host::terminal_prefs::load_prefs().clipboard_access;
+    match mode.as_str() {
+        "allow" => true,
+        "deny" => {
+            eprintln!("paiku ghostty step=clipboard_hot reason=deny");
+            false
+        }
+        _ => {
+            eprintln!("paiku ghostty step=clipboard_hot reason=ask_suppressed_no_modal");
+            append_crash_note("step=clipboard_hot reason=ask_suppressed_no_modal");
+            false
         }
     }
 }
@@ -1177,6 +1258,11 @@ impl GhosttyPanes {
     }
 
     pub fn forward_key_down(&self, event: &NSEvent) -> bool {
+        self.forward_key_event(event)
+    }
+
+    /// Desktop parity: KeyDown | KeyUp | FlagsChanged via one monitor path.
+    pub fn forward_key_event(&self, event: &NSEvent) -> bool {
         let Some(id) = self.active.lock().clone() else {
             return false;
         };
@@ -1187,8 +1273,27 @@ impl GhosttyPanes {
         if pane.host.ns().isHidden() {
             return false;
         }
-        pane.host.claim_focus();
-        pane.host.handle_key_down(event);
+        // Keep ACTIVE_SURFACE fresh for clipboard complete after tab switches.
+        let surface = pane.host.ivars().surface.get();
+        if !surface.is_null() {
+            ACTIVE_SURFACE.store(surface, Ordering::Release);
+        }
+        match event.r#type() {
+            NSEventType::KeyDown => {
+                pane.host.claim_focus();
+                pane.host.handle_key_down(event);
+            }
+            NSEventType::KeyUp => {
+                let _ = pane.host.send_key(
+                    event,
+                    ghostty_sys::ghostty_input_action_e_GHOSTTY_ACTION_RELEASE,
+                );
+            }
+            NSEventType::FlagsChanged => {
+                pane.host.handle_flags_changed(event);
+            }
+            _ => return false,
+        }
         true
     }
 
