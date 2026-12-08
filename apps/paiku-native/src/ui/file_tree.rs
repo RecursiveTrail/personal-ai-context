@@ -1,5 +1,10 @@
-//! Workspace file tree — Apple HIG `NSOutlineView` source-list (not row-button stopgap).
+//! Workspace file tree — Apple HIG `NSOutlineView` inset source-list look (not row-button stopgap).
+//!
+//! Uses **Inset** style (not `SourceList`): SourceList is view-based-only on modern macOS and
+//! crashes cell-based outlines on expand. Selection actions are deferred off the
+//! `selectionDidChange:` stack so reveal/expand cannot re-enter RefCell / AppKit mid-callback.
 
+use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{
@@ -91,16 +96,30 @@ define_class!(
             _ov: &NSOutlineView,
             item: Option<&AnyObject>,
         ) -> NSInteger {
-            match item {
-                None => self.ivars().roots.borrow().len() as NSInteger,
-                Some(obj) => {
-                    let Some(node) = obj.downcast_ref::<TreeItem>() else {
-                        return 0;
-                    };
-                    if !node.is_dir() {
-                        return 0;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                match item {
+                    None => self
+                        .ivars()
+                        .roots
+                        .try_borrow()
+                        .map(|r| r.len() as NSInteger)
+                        .unwrap_or(0),
+                    Some(obj) => {
+                        let Some(node) = obj.downcast_ref::<TreeItem>() else {
+                            return 0;
+                        };
+                        if !node.is_dir() {
+                            return 0;
+                        }
+                        self.ensure_children(node).len() as NSInteger
                     }
-                    self.ensure_children(node).len() as NSInteger
+                }
+            }));
+            match result {
+                Ok(n) => n,
+                Err(_) => {
+                    eprintln!("paiku outline numberOfChildren panic (suppressed)");
+                    0
                 }
             }
         }
@@ -112,18 +131,29 @@ define_class!(
             index: NSInteger,
             item: Option<&AnyObject>,
         ) -> Retained<AnyObject> {
+            let mtm = MainThreadMarker::from(self);
             let idx = index as usize;
-            let retained = match item {
-                None => self.ivars().roots.borrow().get(idx).cloned(),
-                Some(obj) => obj.downcast_ref::<TreeItem>().and_then(|node| {
-                    self.ensure_children(node).get(idx).cloned()
-                }),
-            };
-            match retained {
-                Some(t) => Retained::into_super(Retained::into_super(t)),
-                None => {
-                    // Should not happen; return a dummy.
-                    let mtm = MainThreadMarker::from(self);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                match item {
+                    None => self
+                        .ivars()
+                        .roots
+                        .try_borrow()
+                        .ok()
+                        .and_then(|r| r.get(idx).cloned()),
+                    Some(obj) => obj.downcast_ref::<TreeItem>().and_then(|node| {
+                        self.ensure_children(node).get(idx).cloned()
+                    }),
+                }
+            }));
+            match result {
+                Ok(Some(t)) => Retained::into_super(Retained::into_super(t)),
+                Ok(None) => {
+                    let dummy = TreeItem::new(mtm, String::new(), String::new(), false);
+                    Retained::into_super(Retained::into_super(dummy))
+                }
+                Err(_) => {
+                    eprintln!("paiku outline child:ofItem: panic (suppressed)");
                     let dummy = TreeItem::new(mtm, String::new(), String::new(), false);
                     Retained::into_super(Retained::into_super(dummy))
                 }
@@ -180,28 +210,48 @@ define_class!(
             if path.is_empty() {
                 return;
             }
-            *self.ivars().pending.borrow_mut() = Some((path, is_dir));
-            if let Some(target) = self.ivars().target.get() {
-                // Direct msg_send only — never `performSelector:withObject:` for void
-                // actions (ARM64 UB; selection appears to no-op → empty preview hint).
-                let action = self
-                    .ivars()
-                    .select_action
-                    .get()
-                    .unwrap_or(sel!(termOutlineSelect:));
+            if let Ok(mut pending) = self.ivars().pending.try_borrow_mut() {
+                *pending = Some((path, is_dir));
+            } else {
+                return;
+            }
+            let Some(target) = self.ivars().target.get() else {
+                return;
+            };
+            // Direct msg_send only — never `performSelector:withObject:` for void
+            // actions (ARM64 UB; selection appears to no-op → empty preview hint).
+            // Defer off the selectionDidChange stack so open/reveal/expand cannot
+            // re-enter the outline (RefCell / AppKit mid-callback crash).
+            let action = self
+                .ivars()
+                .select_action
+                .get()
+                .unwrap_or(sel!(termOutlineSelect:));
+            let target_addr = target as usize;
+            DispatchQueue::main().exec_async(move || {
+                let target = target_addr as *const AnyObject;
+                if target.is_null() {
+                    return;
+                }
                 unsafe {
                     if action == sel!(skillsOutlineSelect:) {
-                        let _: () =
-                            msg_send![target, skillsOutlineSelect: None::<&AnyObject>];
+                        let _: () = msg_send![
+                            &*target,
+                            skillsOutlineSelect: Option::<&AnyObject>::None
+                        ];
                     } else if action == sel!(shelvesOutlineSelect:) {
-                        let _: () =
-                            msg_send![target, shelvesOutlineSelect: None::<&AnyObject>];
+                        let _: () = msg_send![
+                            &*target,
+                            shelvesOutlineSelect: Option::<&AnyObject>::None
+                        ];
                     } else {
-                        let _: () =
-                            msg_send![target, termOutlineSelect: None::<&AnyObject>];
+                        let _: () = msg_send![
+                            &*target,
+                            termOutlineSelect: Option::<&AnyObject>::None
+                        ];
                     }
                 }
-            }
+            });
         }
     }
 );
@@ -223,10 +273,20 @@ impl TreeSource {
 
     fn ensure_children(&self, node: &TreeItem) -> Vec<Retained<TreeItem>> {
         let path = node.path();
-        if let Some(cached) = self.ivars().children.borrow().get(&path) {
-            return cached.clone();
+        if let Ok(children) = self.ivars().children.try_borrow() {
+            if let Some(cached) = children.get(&path) {
+                return cached.clone();
+            }
+        } else {
+            return Vec::new();
         }
-        let Some(root) = self.ivars().root.borrow().clone() else {
+        let Some(root) = self
+            .ivars()
+            .root
+            .try_borrow()
+            .ok()
+            .and_then(|r| r.clone())
+        else {
             return Vec::new();
         };
         if self.ivars().node_count.get() >= MAX_NODES {
@@ -246,19 +306,26 @@ impl TreeSource {
                 .set(self.ivars().node_count.get() + 1);
             kids.push(item);
         }
-        self.ivars()
-            .children
-            .borrow_mut()
-            .insert(path, kids.clone());
+        if let Ok(mut children) = self.ivars().children.try_borrow_mut() {
+            children.insert(path, kids.clone());
+        }
         kids
     }
 
     fn reload_root(&self, root: Option<PathBuf>) {
-        *self.ivars().root.borrow_mut() = root.clone();
-        self.ivars().children.borrow_mut().clear();
-        self.ivars().roots.borrow_mut().clear();
+        if let Ok(mut slot) = self.ivars().root.try_borrow_mut() {
+            *slot = root.clone();
+        }
+        if let Ok(mut children) = self.ivars().children.try_borrow_mut() {
+            children.clear();
+        }
+        if let Ok(mut roots) = self.ivars().roots.try_borrow_mut() {
+            roots.clear();
+        }
         self.ivars().node_count.set(0);
-        *self.ivars().pending.borrow_mut() = None;
+        if let Ok(mut pending) = self.ivars().pending.try_borrow_mut() {
+            *pending = None;
+        }
         let Some(root) = root else {
             return;
         };
@@ -276,11 +343,17 @@ impl TreeSource {
                 .set(self.ivars().node_count.get() + 1);
             roots.push(item);
         }
-        *self.ivars().roots.borrow_mut() = roots;
+        if let Ok(mut slot) = self.ivars().roots.try_borrow_mut() {
+            *slot = roots;
+        }
     }
 
     fn take_pending(&self) -> Option<(String, bool)> {
-        self.ivars().pending.borrow_mut().take()
+        self.ivars()
+            .pending
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut p| p.take())
     }
 
     fn set_target(&self, target: *const AnyObject) {
@@ -332,7 +405,9 @@ impl FileTreePanel {
             o.setHeaderView(None);
             o.addTableColumn(&column);
             o.setOutlineTableColumn(Some(&column));
-            o.setStyle(NSTableViewStyle::SourceList);
+            // Inset (not SourceList): SourceList requires view-based tables and can
+            // SIGABRT/crash cell-based outlines when expanding disclosure triangles.
+            o.setStyle(NSTableViewStyle::Inset);
             o.setRowHeight(tokens::ROW_H);
             o.setAllowsMultipleSelection(false);
             o.setAllowsEmptySelection(true);
@@ -432,10 +507,14 @@ impl FileTreePanel {
                     .source
                     .ivars()
                     .roots
-                    .borrow()
-                    .iter()
-                    .find(|n| n.path() == current_path)
-                    .cloned(),
+                    .try_borrow()
+                    .ok()
+                    .and_then(|roots| {
+                        roots
+                            .iter()
+                            .find(|n| n.path() == current_path)
+                            .cloned()
+                    }),
                 Some(p) => self
                     .source
                     .ensure_children(p)

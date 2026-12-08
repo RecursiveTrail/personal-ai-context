@@ -26,9 +26,9 @@ In-repo mini design system for **`apps/paiku-native`**. Not a third-party DS —
 
 ## Chrome rules
 
-- Soft **inline** text buttons (not stacked system pills).
+- Header route tabs + Terminal session tabs: **rounded pill / capsule** (`paint_pill` / `paint_pill_quiet`; `cornerRadius = height/2`). Selected filled with clear contrast; inactive quieter. Soft chrome language — not stacked system `NSButton` pills.
 - One cream chrome owner; dark only inside the terminal grid.
-- File tree = **`NSOutlineView`** source-list (HIG), not web-sidebar kits.
+- File tree = **`NSOutlineView` Inset** (cell-based) — **not** `SourceList` (view-based-only; expands crash).
 
 ## Related
 

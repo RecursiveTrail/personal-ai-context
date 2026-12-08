@@ -9,9 +9,9 @@ use crate::ui::shelves::ShelvesController;
 use crate::ui::skills::SkillsController;
 use crate::ui::splitter::{SPLIT_BROWSE, SPLIT_PREVIEW, SPLIT_TREE};
 use crate::ui::terminal::TerminalController;
-use crate::ui::theme::{get_preset, is_dark_preset, Rgb};
+use crate::ui::theme::{get_preset, is_dark_preset};
 use crate::ui::tokens;
-use crate::ui::widgets::{paint_cream, paint_rgb, rounded_button, tint_chrome_button};
+use crate::ui::widgets::{paint_cream, paint_rgb, pill_button, style_pill_tab};
 use paiku_host::terminal_prefs;
 use crate::updater;
 use block2::RcBlock;
@@ -22,7 +22,7 @@ use objc2::{
     define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSButton, NSFont,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSFont,
     NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSView, NSWindow,
     NSWindowDelegate, NSWindowStyleMask,
 };
@@ -642,71 +642,95 @@ define_class!(
         }
         #[unsafe(method(termSplitDragKind:delta:))]
         fn term_split_drag(&self, kind: i64, delta: f64) {
-            if kind == SPLIT_BROWSE {
-                let route = self
-                    .ivars()
-                    .state
-                    .borrow()
-                    .as_ref()
-                    .map(|s| *s.route.lock())
-                    .unwrap_or(Route::Terminal);
-                match route {
-                    Route::Skills => {
-                        if let Ok(mut slot) = self.ivars().skills.try_borrow_mut() {
-                            if let Some(s) = slot.as_mut() {
-                                s.drag_split(delta);
-                            }
-                        }
-                    }
-                    Route::Shelves => {
-                        if let Ok(mut slot) = self.ivars().shelves.try_borrow_mut() {
-                            if let Some(s) = slot.as_mut() {
-                                s.drag_split(delta);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+            // Guard layouting so windowDidResize cannot nest during drag.
+            if self.ivars().layouting.get() {
                 return;
             }
-            if kind == SPLIT_TREE || kind == SPLIT_PREVIEW {
-                if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
-                    if let Some(t) = slot.as_mut() {
-                        t.drag_split(kind, delta);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if kind == SPLIT_BROWSE {
+                    let route = self
+                        .ivars()
+                        .state
+                        .try_borrow()
+                        .ok()
+                        .and_then(|s| s.as_ref().map(|st| *st.route.lock()))
+                        .unwrap_or(Route::Terminal);
+                    match route {
+                        Route::Skills => {
+                            if let Ok(mut slot) = self.ivars().skills.try_borrow_mut() {
+                                if let Some(s) = slot.as_mut() {
+                                    s.drag_split(delta);
+                                }
+                            }
+                        }
+                        Route::Shelves => {
+                            if let Ok(mut slot) = self.ivars().shelves.try_borrow_mut() {
+                                if let Some(s) = slot.as_mut() {
+                                    s.drag_split(delta);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
+                if kind == SPLIT_TREE || kind == SPLIT_PREVIEW {
+                    if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                        if let Some(t) = slot.as_mut() {
+                            t.drag_split(kind, delta);
+                        }
                     }
                 }
+            }));
+            if let Err(err) = result {
+                let msg = panic_payload_string(err);
+                eprintln!("termSplitDrag panic: {msg}");
+                log_crash(&format!("termSplitDrag panic: {msg}"));
             }
         }
 
         #[unsafe(method(paneSplitDragEndedKind:))]
         fn pane_split_drag_ended(&self, kind: i64) {
-            if kind == SPLIT_BROWSE {
-                let route = self
-                    .ivars()
-                    .state
-                    .borrow()
-                    .as_ref()
-                    .map(|s| *s.route.lock())
-                    .unwrap_or(Route::Terminal);
-                match route {
-                    Route::Skills => {
-                        if let Some(s) = self.ivars().skills.borrow().as_ref() {
-                            s.persist_split_frac();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if kind == SPLIT_BROWSE {
+                    let route = self
+                        .ivars()
+                        .state
+                        .try_borrow()
+                        .ok()
+                        .and_then(|s| s.as_ref().map(|st| *st.route.lock()))
+                        .unwrap_or(Route::Terminal);
+                    match route {
+                        Route::Skills => {
+                            if let Ok(slot) = self.ivars().skills.try_borrow() {
+                                if let Some(s) = slot.as_ref() {
+                                    s.persist_split_frac();
+                                }
+                            }
+                        }
+                        Route::Shelves => {
+                            if let Ok(slot) = self.ivars().shelves.try_borrow() {
+                                if let Some(s) = slot.as_ref() {
+                                    s.persist_split_frac();
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
+                if kind == SPLIT_TREE || kind == SPLIT_PREVIEW {
+                    if let Ok(slot) = self.ivars().terminal.try_borrow() {
+                        if let Some(t) = slot.as_ref() {
+                            t.persist_split_fracs();
                         }
                     }
-                    Route::Shelves => {
-                        if let Some(s) = self.ivars().shelves.borrow().as_ref() {
-                            s.persist_split_frac();
-                        }
-                    }
-                    _ => {}
                 }
-                return;
-            }
-            if kind == SPLIT_TREE || kind == SPLIT_PREVIEW {
-                if let Some(t) = self.ivars().terminal.borrow().as_ref() {
-                    t.persist_split_fracs();
-                }
+            }));
+            if let Err(err) = result {
+                let msg = panic_payload_string(err);
+                eprintln!("paneSplitDragEnded panic: {msg}");
+                log_crash(&format!("paneSplitDragEnded panic: {msg}"));
             }
         }
         #[unsafe(method(termCopyPath:))]
@@ -729,8 +753,10 @@ define_class!(
         }
         #[unsafe(method(termOpenFile:))]
         fn term_open_file(&self, _sender: Option<&AnyObject>) {
-            if let Some(t) = self.ivars().terminal.borrow_mut().as_mut() {
-                t.open_selected_file();
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(t) = slot.as_mut() {
+                    t.open_selected_file();
+                }
             }
         }
         #[unsafe(method(termOutlineSelect:))]
@@ -1816,13 +1842,24 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate, route: Route) -> Ret
     let mut x = 12.0 + folder_w + 10.0;
     for (label, action, item_route) in items {
         let selected = item_route == route;
-        let w = if label.chars().count() <= 4 { 52.0 } else { 72.0 };
-        let btn = rounded_button(
+        // Slightly wider for capsule padding; circular ends via style_pill_tab.
+        let w = if label.chars().count() <= 4 {
+            56.0
+        } else {
+            78.0
+        };
+        let btn = pill_button(
             mtm,
             label,
             NSRect::new(NSPoint::new(x, 4.0), NSSize::new(w, 28.0)),
         );
-        style_nav_tab(&btn, selected, wb.workbench.ink, wb.workbench.ink_muted, wb.workbench.surface);
+        style_pill_tab(
+            &btn,
+            selected,
+            wb.workbench.ink,
+            wb.workbench.ink_muted,
+            wb.workbench.surface,
+        );
         unsafe {
             btn.setTarget(Some(delegate));
             btn.setAction(Some(action));
@@ -1831,30 +1868,6 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate, route: Route) -> Ret
         x += w + 6.0;
     }
     nav
-}
-
-/// Browser-style selected tab: bold + stronger ink + subtle filled surface.
-fn style_nav_tab(btn: &NSButton, selected: bool, ink: Rgb, muted: Rgb, surface: Rgb) {
-    let view: &NSView = btn;
-    if selected {
-        unsafe {
-            btn.setFont(Some(&NSFont::boldSystemFontOfSize(tokens::FONT_UI)));
-        }
-        tint_chrome_button(btn, ink);
-        // Slightly contrasted fill so the active route reads clearly on cream.
-        let fill = Rgb {
-            r: (surface.r * 0.72 + ink.r * 0.28).clamp(0.0, 1.0),
-            g: (surface.g * 0.72 + ink.g * 0.28).clamp(0.0, 1.0),
-            b: (surface.b * 0.72 + ink.b * 0.28).clamp(0.0, 1.0),
-        };
-        paint_rgb(view, fill);
-    } else {
-        unsafe {
-            btn.setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_UI)));
-        }
-        tint_chrome_button(btn, muted);
-        paint_rgb(view, surface);
-    }
 }
 
 fn rebuild_nav_highlight(

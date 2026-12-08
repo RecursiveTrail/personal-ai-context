@@ -42,28 +42,40 @@ define_class!(
             let x = event.locationInWindow().x;
             let dx = x - self.ivars().last_x.get();
             self.ivars().last_x.set(x);
-            if dx.abs() < 0.5 {
+            // Coalesce tiny moves to cut layout thrash during drag.
+            if dx.abs() < 1.0 {
                 return;
             }
-            if let Some(t) = self.ivars().target.get() {
+            let Some(t) = self.ivars().target.get() else {
+                return;
+            };
+            if t.is_null() {
+                return;
+            }
+            let kind = self.ivars().kind.get();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 unsafe {
-                    let _: () = msg_send![
-                        &*t,
-                        termSplitDragKind: self.ivars().kind.get(),
-                        delta: dx
-                    ];
+                    let _: () = msg_send![&*t, termSplitDragKind: kind, delta: dx];
                 }
+            }));
+            if result.is_err() {
+                eprintln!("paiku splitter mouseDragged panic (suppressed)");
             }
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, _event: &NSEvent) {
             if let Some(t) = self.ivars().target.get() {
-                unsafe {
-                    let _: () = msg_send![
-                        &*t,
-                        paneSplitDragEndedKind: self.ivars().kind.get()
-                    ];
+                if !t.is_null() {
+                    let kind = self.ivars().kind.get();
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        unsafe {
+                            let _: () = msg_send![&*t, paneSplitDragEndedKind: kind];
+                        }
+                    }));
+                    if result.is_err() {
+                        eprintln!("paiku splitter mouseUp panic (suppressed)");
+                    }
                 }
             }
             unsafe {

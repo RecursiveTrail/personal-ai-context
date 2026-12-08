@@ -2,7 +2,7 @@
 //! Layout matches prior workbench: Prefs|Tree|Open…|Clear + workspace; tabs +/×.
 //! Path refs come from preview Add to Terminal / Copy location (no tab-bar Add ref).
 //! Preview column is hidden until a file is selected. No invented footer button strip.
-//! File tree is HIG `NSOutlineView` source-list (see `file_tree`).
+//! File tree is HIG `NSOutlineView` inset list (see `file_tree`).
 
 use crate::pty_term::PtyHub;
 use crate::state::{home_cwd, AppState, TabState};
@@ -15,7 +15,8 @@ use crate::ui::theme::ThemePreset;
 use crate::ui::tokens;
 use crate::ui::widgets::{
     apply_editor_colors, apply_explorer_collapse_icon, apply_label_ink, configure_scroll_no_hscroll,
-    configure_wrapping_text_view, icon_button, paint_cream, paint_rgb, paint_term, rounded_button,
+    configure_wrapping_text_view, icon_button, paint_cream, paint_pill, paint_rgb, paint_term,
+    pill_button, rounded_button, style_pill_tab,
 };
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -182,8 +183,18 @@ impl TerminalController {
         );
         let btn_open = rounded_button(mtm, "Open…", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(72.0, 28.0)));
         let btn_clear = rounded_button(mtm, "Clear", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(64.0, 28.0)));
-        let btn_add_tab = rounded_button(mtm, "+", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 26.0)));
-        let btn_close_tab = rounded_button(mtm, "×", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 26.0)));
+        let btn_add_tab =
+            pill_button(mtm, "+", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 26.0)));
+        let btn_close_tab =
+            pill_button(mtm, "×", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(28.0, 26.0)));
+        // Soft circular chrome for + / ×.
+        let quiet = crate::ui::theme::Rgb {
+            r: tokens::CREAM_DARK_R,
+            g: tokens::CREAM_DARK_G,
+            b: tokens::CREAM_DARK_B,
+        };
+        paint_pill(btn_add_tab.as_ref(), quiet, 26.0);
+        paint_pill(btn_close_tab.as_ref(), quiet, 26.0);
         let btn_open_file = rounded_button(mtm, "Open", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(56.0, 24.0)));
         let btn_copy_path = rounded_button(mtm, "Copy Path", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(88.0, 24.0)));
         let btn_copy_abs = rounded_button(mtm, "Copy Abs", NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(80.0, 24.0)));
@@ -807,18 +818,28 @@ impl TerminalController {
         }
         let tabs = self.state.tabs.lock().clone();
         let focused = self.state.focused_tab_id.lock().clone();
+        let prefs = terminal_prefs::load_prefs();
+        let wb = crate::ui::theme::get_preset(&prefs.workbench_theme_id);
         let mut x = 40.0; // after +
         for (i, tab) in tabs.iter().enumerate() {
-            let title = if Some(&tab.id) == focused.as_ref() {
+            let selected = Some(&tab.id) == focused.as_ref();
+            let title = if selected {
                 format!("● {}", tab.title)
             } else {
                 tab.title.clone()
             };
-            let w = (title.len() as f64 * 7.5 + 24.0).clamp(72.0, 160.0);
-            let btn = rounded_button(
+            let w = (title.len() as f64 * 7.5 + 28.0).clamp(76.0, 168.0);
+            let btn = pill_button(
                 self.mtm,
                 &title,
                 NSRect::new(NSPoint::new(x, 2.0), NSSize::new(w, 26.0)),
+            );
+            style_pill_tab(
+                &btn,
+                selected,
+                wb.workbench.ink,
+                wb.workbench.ink_muted,
+                wb.workbench.surface,
             );
             unsafe {
                 btn.setTag((i as isize) + 1);
@@ -828,8 +849,16 @@ impl TerminalController {
                 }
                 self.tab_bar.addSubview(&btn);
             }
-            x += w + 4.0;
+            x += w + 6.0;
         }
+        // Keep + / × as soft pills matching the session strip.
+        let quiet = crate::ui::theme::Rgb {
+            r: (wb.workbench.surface.r * 0.88 + wb.workbench.ink.r * 0.12).clamp(0.0, 1.0),
+            g: (wb.workbench.surface.g * 0.88 + wb.workbench.ink.g * 0.12).clamp(0.0, 1.0),
+            b: (wb.workbench.surface.b * 0.88 + wb.workbench.ink.b * 0.12).clamp(0.0, 1.0),
+        };
+        paint_pill(self.btn_add_tab.as_ref(), quiet, 26.0);
+        paint_pill(self.btn_close_tab.as_ref(), quiet, 26.0);
         self.layout_tab_controls_at(x);
     }
 

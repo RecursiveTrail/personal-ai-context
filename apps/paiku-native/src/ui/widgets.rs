@@ -34,6 +34,28 @@ pub fn paint_opaque(view: &NSView, r: f64, g: f64, b: f64) {
     }
 }
 
+/// Filled capsule / pill (circular ends): `cornerRadius = height/2`.
+pub fn paint_pill(view: &NSView, rgb: Rgb, height: f64) {
+    let radius = (height * 0.5).max(1.0);
+    unsafe {
+        view.setWantsLayer(true);
+        let layer: Option<&AnyObject> = msg_send![view, layer];
+        if let Some(layer) = layer {
+            let color =
+                NSColor::colorWithCalibratedRed_green_blue_alpha(rgb.r, rgb.g, rgb.b, 1.0);
+            let cg: Option<&CgColor> = msg_send![&*color, CGColor];
+            let _: () = msg_send![layer, setBackgroundColor: cg];
+            let _: () = msg_send![layer, setCornerRadius: radius];
+            let _: () = msg_send![layer, setMasksToBounds: true];
+        }
+    }
+}
+
+/// Soft outline pill for inactive chrome tabs (subtle fill + rounded ends).
+pub fn paint_pill_quiet(view: &NSView, fill: Rgb, height: f64) {
+    paint_pill(view, fill, height);
+}
+
 pub fn paint_cream(view: &NSView) {
     paint_opaque(view, tokens::CREAM_R, tokens::CREAM_G, tokens::CREAM_B);
 }
@@ -73,6 +95,51 @@ pub fn chrome_button(mtm: MainThreadMarker, title: &str, frame: NSRect) -> Retai
 
 pub fn rounded_button(mtm: MainThreadMarker, title: &str, frame: NSRect) -> Retained<NSButton> {
     chrome_button(mtm, title, frame)
+}
+
+/// Capsule route / session tab control (circular ends via layer corner radius).
+pub fn pill_button(mtm: MainThreadMarker, title: &str, frame: NSRect) -> Retained<NSButton> {
+    let btn = chrome_button(mtm, title, frame);
+    let h = frame.size.height.max(1.0);
+    paint_pill(
+        btn.as_ref(),
+        Rgb {
+            r: tokens::CREAM_R,
+            g: tokens::CREAM_G,
+            b: tokens::CREAM_B,
+        },
+        h,
+    );
+    btn
+}
+
+/// Style a nav/session tab as a modern filled or quiet capsule.
+pub fn style_pill_tab(btn: &NSButton, selected: bool, ink: Rgb, muted: Rgb, surface: Rgb) {
+    let h = unsafe { btn.frame().size.height }.max(22.0);
+    let view: &NSView = btn;
+    if selected {
+        unsafe {
+            btn.setFont(Some(&NSFont::boldSystemFontOfSize(tokens::FONT_UI)));
+        }
+        tint_chrome_button(btn, ink);
+        let fill = Rgb {
+            r: (surface.r * 0.62 + ink.r * 0.38).clamp(0.0, 1.0),
+            g: (surface.g * 0.62 + ink.g * 0.38).clamp(0.0, 1.0),
+            b: (surface.b * 0.62 + ink.b * 0.38).clamp(0.0, 1.0),
+        };
+        paint_pill(view, fill, h);
+    } else {
+        unsafe {
+            btn.setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_UI)));
+        }
+        tint_chrome_button(btn, muted);
+        let quiet = Rgb {
+            r: (surface.r * 0.92 + ink.r * 0.08).clamp(0.0, 1.0),
+            g: (surface.g * 0.92 + ink.g * 0.08).clamp(0.0, 1.0),
+            b: (surface.b * 0.92 + ink.b * 0.08).clamp(0.0, 1.0),
+        };
+        paint_pill_quiet(view, quiet, h);
+    }
 }
 
 /// Icon-only chrome button (SF Symbol). Falls back to a short title if the symbol is missing.

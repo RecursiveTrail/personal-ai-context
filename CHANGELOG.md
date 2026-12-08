@@ -4,6 +4,19 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.11] - 2026-12-08
+
+### Fixed
+
+- Terminal file explorer expand/select no longer crashes (Inset outline style; deferred selection off the AppKit callback stack).
+- Dragging the explorer/preview splitter no longer crashes (layout reentrancy guards + unwind catch around layout).
+
+### Changed
+
+- Header route tabs (`Terminal | Shelves | Skills | MCP`) and Terminal session tabs use modern pill / circular chrome.
+
+Pack format: **unchanged**.
+
 ## [0.4.10] - 2026-12-08
 
 ### Fixed
