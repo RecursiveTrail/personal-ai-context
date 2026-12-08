@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-08  
 **Owner:** paiku-owner  
-**Status:** Shipping **0.4.13** (paiku-pm)  
+**Status:** Shipped **0.4.13** (tag `v0.4.13`)  
 **User:** Explicitly approved release after click-crash finish  
 **Prior:** `v0.4.12` already published — **do not retag**; ship **0.4.13**
 
@@ -32,12 +32,12 @@ Local work since 0.4.12 (UX stabilize, preview/typing, MD preview, last-tab, cli
 
 ## Acceptance
 
-- [ ] Version `0.4.13` in `apps/paiku-native/Cargo.toml` (+ lock).
-- [ ] `CHANGELOG.md` section dated 2026-12-08.
-- [ ] `AGENTS.md` / `docs/agent-kb/` reflect shipped behavior; inventory release lock cleared.
-- [ ] Commit + tag `v0.4.13` + push.
-- [ ] `gh release create` with native DMG + install notes.
-- [ ] `/Applications/Paiku.app` updated + `codesign --force --deep --sign -` (+ `xattr -cr`).
+- [x] Version `0.4.13` in `apps/paiku-native/Cargo.toml` (+ lock).
+- [x] `CHANGELOG.md` section dated 2026-12-08.
+- [x] `AGENTS.md` / `docs/agent-kb/` reflect shipped behavior; inventory release lock cleared.
+- [x] Commit + tag `v0.4.13` + push.
+- [x] `gh release create` with native DMG + install notes.
+- [x] `/Applications/Paiku.app` updated + `codesign --force --deep --sign -` (+ `xattr -cr`).
 
 ## Handoff
 
