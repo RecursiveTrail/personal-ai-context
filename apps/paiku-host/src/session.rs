@@ -165,6 +165,11 @@ pub fn upsert_hook_session(agent: &str, entry: HookSessionEntry) -> Result<(), S
 }
 
 /// Build the shell one-liner that resumes an agent (cmux-style).
+///
+/// Claude and Codex only (0.4.18). Cursor / `cursor-agent` auto-resume is disabled:
+/// on many Macs `cursor-agent` is Grok Build (`agent-host`), and Cursor IDE Task /
+/// chat ids from shared `~/.cursor/hooks.json` are not resumable sessions — injecting
+/// `cursor-agent --resume <id>` opened a dead Grok picker and could flip-flop with Claude.
 pub fn resume_command(agent_kind: &str, session_id: &str) -> Option<String> {
     let id = session_id.trim();
     if id.is_empty() {
@@ -173,7 +178,8 @@ pub fn resume_command(agent_kind: &str, session_id: &str) -> Option<String> {
     match agent_kind {
         "claude" => Some(format!("claude --resume {id}")),
         "codex" => Some(format!("codex resume {id}")),
-        "cursor" | "cursor-agent" => Some(format!("cursor-agent --resume {id}")),
+        // Intentionally no "cursor" | "cursor-agent" until Grok/Cursor CLI session
+        // capture is proven separate from Cursor IDE hook noise.
         _ => None,
     }
 }
@@ -230,10 +236,11 @@ mod tests {
             resume_command("codex", "x").as_deref(),
             Some("codex resume x")
         );
-        assert_eq!(
-            resume_command("cursor", "y").as_deref(),
-            Some("cursor-agent --resume y")
+        assert!(
+            resume_command("cursor", "y").is_none(),
+            "cursor/Grok auto-resume disabled (0.4.18)"
         );
+        assert!(resume_command("cursor-agent", "y").is_none());
         assert!(resume_command("vim", "z").is_none());
     }
 

@@ -102,9 +102,12 @@ pub struct HookAssociation {
 
 /// Load all supported hook session files and produce tab associations (by `tabId` only).
 /// One session id is never broadcast to every tab.
+///
+/// Cursor hook files are **not** merged onto tabs (0.4.18): Cursor IDE and Grok share
+/// hook paths / `cursor-agent` naming, so binding those ids drove false resumes.
 pub fn associations_from_hook_files(tabs: &[TabHint]) -> Vec<HookAssociation> {
     let mut out = Vec::new();
-    for agent in ["claude", "codex", "cursor"] {
+    for agent in ["claude", "codex"] {
         let file = load_hook_sessions(agent);
         // Walk newest-last: later entries overwrite earlier for the same tab.
         for entry in file.entries {
@@ -746,14 +749,11 @@ mod tests {
             resume_command("codex", "xyz").as_deref(),
             Some("codex resume xyz")
         );
-        assert_eq!(
-            resume_command("cursor", "c1").as_deref(),
-            Some("cursor-agent --resume c1")
+        assert!(
+            resume_command("cursor", "c1").is_none(),
+            "cursor auto-resume off until Grok/Cursor CLI sessions are trusted"
         );
-        assert_eq!(
-            resume_command("cursor-agent", "c2").as_deref(),
-            Some("cursor-agent --resume c2")
-        );
+        assert!(resume_command("cursor-agent", "c2").is_none());
         assert!(resume_command("vim", "z").is_none());
         assert!(resume_command("claude", "  ").is_none());
     }
@@ -1117,5 +1117,43 @@ mod tests {
         let assoc = associations_from_hook_files(&tabs);
         std::env::remove_var("HOME");
         assert!(assoc.is_empty(), "{assoc:?}");
+    }
+
+    #[test]
+    fn associations_ignore_cursor_even_with_tab_id() {
+        // 0.4.18: cursor hook merge disabled (IDE/Grok ids are not Claude-style resumes).
+        let _g = env_lock().lock().unwrap();
+        let dir = tempdir().unwrap();
+        std::env::set_var("HOME", dir.path());
+        upsert_hook_session(
+            "cursor",
+            HookSessionEntry {
+                agent_session_id: "grok-or-ide".into(),
+                tab_id: Some("t1".into()),
+                cwd: Some("/a".into()),
+                lifecycle: Some("running".into()),
+            },
+        )
+        .unwrap();
+        upsert_hook_session(
+            "claude",
+            HookSessionEntry {
+                agent_session_id: "real-claude".into(),
+                tab_id: Some("t1".into()),
+                cwd: Some("/a".into()),
+                lifecycle: Some("running".into()),
+            },
+        )
+        .unwrap();
+        let tabs = vec![TabHint {
+            id: "t1".into(),
+            cwd: Some("/a".into()),
+            agent_session_id: None,
+        }];
+        let assoc = associations_from_hook_files(&tabs);
+        std::env::remove_var("HOME");
+        assert_eq!(assoc.len(), 1, "{assoc:?}");
+        assert_eq!(assoc[0].agent_kind, "claude");
+        assert_eq!(assoc[0].agent_session_id, "real-claude");
     }
 }

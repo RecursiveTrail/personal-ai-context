@@ -4,6 +4,14 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.18] - 2026-12-09
+
+### Fixed
+
+- Agent auto-resume no longer runs for **cursor** / `cursor-agent` (on many Macs that binary is Grok Build; Cursor IDE Task/chat ids from shared hooks are not resumable). Claude and Codex resume unchanged. Cursor hook files are not merged onto tabs, so they cannot flip-flop with Claude and spam resume injects.
+
+Pack format: **unchanged**.
+
 ## [0.4.17] - 2026-12-09
 
 ### Fixed
