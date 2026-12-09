@@ -76,7 +76,7 @@ struct TreeSourceIvars {
     select_action: Cell<Option<objc2::runtime::Sel>>,
     pending: RefCell<Option<(String, bool)>>,
     quiet: Cell<bool>,
-    /// Top-level dir names omitted from the root listing (Shelves hides `skills`).
+    /// Top-level dir names omitted from the root listing (when applicable).
     hidden_top_level: Cell<&'static [&'static str]>,
 }
 
@@ -443,6 +443,15 @@ impl FileTreePanel {
 
     pub fn outline_ptr(&self) -> *const std::ffi::c_void {
         Retained::as_ptr(&self.outline) as *const std::ffi::c_void
+    }
+
+    pub fn root_names(&self) -> Vec<String> {
+        self.source
+            .ivars()
+            .roots
+            .try_borrow()
+            .map(|r| r.iter().map(|n| n.name()).collect())
+            .unwrap_or_default()
     }
 
     pub fn apply_theme(&self, bg: Rgb, _fg: Rgb) {

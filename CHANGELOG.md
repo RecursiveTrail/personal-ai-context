@@ -4,6 +4,23 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.19] - 2026-12-09
+
+### Added
+
+- Pack layout: canonical **`shelves/<shelf>/`** for notes and **`skills/<slug>/SKILL.md`** for folder skills (legacy top-level shelves and flat `skills/<slug>.md` remain dual-read). New notes write under `shelves/`.
+- First launch with no saved pack: **Choose Pack Folder…** sheet — no silent bind to `~/Paiku` or `~/.personal-os/personal-os`.
+- Skills link issues and optional legacy shelf migrate: copyable Terminal commands (**Copy command** / **Add to Terminal**).
+- Default skills seed as folders (`p-writing-skill`, `p-helper`, `p-feature-skill`); auto-link as directory symlinks.
+
+### Changed
+
+- Shelves explorer roots at `pack/shelves` (Skills already roots at `pack/skills`).
+- MCP Connect frames MCP as an optional add-on (agents can use pack files directly).
+- Folder click in Shelves/Skills does not open preview; file click does. Markdown preview skips duplicate title when body H1 matches frontmatter.
+
+Pack format: **version 1 additive** (`shelves/` preferred; legacy top-level shelves still readable).
+
 ## [0.4.18] - 2026-12-09
 
 ### Fixed

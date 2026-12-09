@@ -3,6 +3,9 @@
 use crate::state::{AppState, Route};
 use crate::ui::connect::ConnectController;
 use crate::ui::menus::{self, MenuActions};
+use crate::ui::pack_chooser::{
+    PackChooserController, PACK_RESP_CANCEL, PACK_RESP_CHOOSE_EXISTING, PACK_RESP_USE_SUGGESTED,
+};
 use crate::ui::prefs::PrefsController;
 use crate::ui::quick_open::QuickOpenController;
 use crate::ui::shelves::ShelvesController;
@@ -29,7 +32,7 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
 };
-use paiku_host::{resolve_startup_pack, Host, DEFAULT_HTTP_ADDR};
+use paiku_host::{Host, DEFAULT_HTTP_ADDR};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -53,6 +56,7 @@ struct AppIvars {
     connect: RefCell<Option<ConnectController>>,
     prefs: RefCell<Option<PrefsController>>,
     quick_open: RefCell<Option<QuickOpenController>>,
+    pack_chooser: RefCell<Option<PackChooserController>>,
     restore_menu: RefCell<Option<Retained<NSMenuItem>>>,
     runtime: RefCell<Option<tokio::runtime::Runtime>>,
     /// Prevents RefCell panic when setFrame → windowDidResize re-enters layout.
@@ -131,15 +135,36 @@ define_class!(
     impl AppDelegate {
         #[unsafe(method(changePackFolder:))]
         fn change_pack_folder(&self, _sender: Option<&AnyObject>) {
-            self.pick_directory(|this, path| {
-                if let Some(state) = this.ivars().state.borrow().clone() {
-                    let _ = state.host.set_pack_path(&path.display().to_string());
-                    let _ = paiku_host::paiku_config::set_pack_path_persisted(&path);
-                    if let Some(connect) = this.ivars().connect.borrow_mut().as_mut() {
-                        connect.reload();
-                    }
-                }
-            });
+            let initial = self
+                .ivars()
+                .state
+                .borrow()
+                .as_ref()
+                .and_then(|s| s.host.pack_path());
+            self.pick_directory_ex(
+                "Choose Pack Folder",
+                "Use Folder",
+                true,
+                initial,
+                |this, path| {
+                    this.apply_pack_folder(path);
+                },
+            );
+        }
+
+        #[unsafe(method(packChooserChooseExisting:))]
+        fn pack_chooser_choose_existing(&self, _sender: Option<&AnyObject>) {
+            self.end_pack_chooser(PACK_RESP_CHOOSE_EXISTING);
+        }
+
+        #[unsafe(method(packChooserUseSuggested:))]
+        fn pack_chooser_use_suggested(&self, _sender: Option<&AnyObject>) {
+            self.end_pack_chooser(PACK_RESP_USE_SUGGESTED);
+        }
+
+        #[unsafe(method(packChooserCancel:))]
+        fn pack_chooser_cancel(&self, _sender: Option<&AnyObject>) {
+            self.end_pack_chooser(PACK_RESP_CANCEL);
         }
 
         #[unsafe(method(openTerminalFolder:))]
@@ -168,8 +193,14 @@ define_class!(
         #[unsafe(method(openPackFolder:))]
         fn open_pack_folder(&self, _sender: Option<&AnyObject>) {
             if let Some(state) = self.ivars().state.borrow().clone() {
-                let path = state.host.pack_path();
-                let _ = std::process::Command::new("open").arg(&path).status();
+                if let Some(path) = state.host.pack_path() {
+                    let _ = std::process::Command::new("open").arg(&path).status();
+                } else {
+                    show_alert(
+                        "Pack folder",
+                        "No pack folder is selected yet.\nUse File → Change Pack Folder… to choose one.",
+                    );
+                }
             }
         }
 
@@ -625,6 +656,60 @@ define_class!(
                 }
             }
         }
+        #[unsafe(method(shelvesCopyMigrateCmd:))]
+        fn shelves_copy_migrate_cmd(&self, _sender: Option<&AnyObject>) {
+            if let Ok(slot) = self.ivars().shelves.try_borrow() {
+                if let Some(s) = slot.as_ref() {
+                    let _ = s.copy_migrate_command();
+                }
+            }
+        }
+        #[unsafe(method(shelvesAddMigrateToTerminal:))]
+        fn shelves_add_migrate_to_terminal(&self, _sender: Option<&AnyObject>) {
+            let cmd = self
+                .ivars()
+                .shelves
+                .try_borrow()
+                .ok()
+                .and_then(|slot| slot.as_ref().map(|s| s.migrate_command_text()))
+                .unwrap_or_default();
+            if cmd.trim().is_empty() {
+                return;
+            }
+            if let Ok(slot) = self.ivars().terminal.try_borrow() {
+                if let Some(t) = slot.as_ref() {
+                    t.inject_to_focused(&cmd);
+                }
+            }
+            self.show_route(Route::Terminal);
+        }
+        #[unsafe(method(skillsCopyLinkCmd:))]
+        fn skills_copy_link_cmd(&self, _sender: Option<&AnyObject>) {
+            if let Ok(slot) = self.ivars().skills.try_borrow() {
+                if let Some(s) = slot.as_ref() {
+                    let _ = s.copy_link_command();
+                }
+            }
+        }
+        #[unsafe(method(skillsAddLinkToTerminal:))]
+        fn skills_add_link_to_terminal(&self, _sender: Option<&AnyObject>) {
+            let cmd = self
+                .ivars()
+                .skills
+                .try_borrow()
+                .ok()
+                .and_then(|slot| slot.as_ref().map(|s| s.link_command_text()))
+                .unwrap_or_default();
+            if cmd.trim().is_empty() {
+                return;
+            }
+            if let Ok(slot) = self.ivars().terminal.try_borrow() {
+                if let Some(t) = slot.as_ref() {
+                    t.inject_to_focused(&cmd);
+                }
+            }
+            self.show_route(Route::Terminal);
+        }
         #[unsafe(method(termAddTab:))]
         fn term_add_tab(&self, _sender: Option<&AnyObject>) {
             if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
@@ -934,69 +1019,91 @@ impl AppDelegate {
             }
         };
 
-        let mut pack = resolve_startup_pack().unwrap_or_else(|_| {
-            paiku_host::default_pack_dir().unwrap_or_else(|_| PathBuf::from("Paiku"))
-        });
-        // External volumes (e.g. T7) can sleep; blocking `exists` on the main thread
-        // makes launchd report "Paiku can't be opened". Fall back quickly.
+        let cfg = paiku_host::paiku_config::load();
+        let configured_raw = cfg
+            .pack_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        // External volumes (e.g. T7) can sleep; check reachability off-main within 2s.
         let mut pack_warning: Option<String> = None;
-        if !path_reachable_quickly(&pack, std::time::Duration::from_secs(2)) {
-            let fallback = paiku_host::default_pack_dir()
-                .unwrap_or_else(|_| PathBuf::from("Paiku"));
-            pack_warning = Some(format!(
-                "Pack at {} did not respond in time (drive asleep or disconnected). Using {} instead. Change it via File → Change Pack Folder…",
-                pack.display(),
-                fallback.display()
-            ));
-            pack = fallback;
-        }
+        let startup_pack: Option<PathBuf> = match configured_raw {
+            None => None,
+            Some(p) => match dir_reachable_quickly(&p, std::time::Duration::from_secs(2)) {
+                Some(true) => Some(p),
+                Some(false) => {
+                    pack_warning = Some(format!(
+                        "Saved pack folder {} was not found. Please choose a pack folder.",
+                        p.display()
+                    ));
+                    None
+                }
+                None => {
+                    pack_warning = Some(format!(
+                        "Pack at {} did not respond in time (drive asleep or disconnected). Please choose a pack folder.",
+                        p.display()
+                    ));
+                    None
+                }
+            },
+        };
         let preferred: std::net::SocketAddr = DEFAULT_HTTP_ADDR
             .parse()
             .unwrap_or_else(|_| "127.0.0.1:8787".parse().expect("literal"));
         // Host::start scans the pack. Never block the AppKit main thread on that,
         // and never `runModal` during didFinishLaunching — both make Finder say
-        // "Paiku can't be opened". Time out → fall back to ~/Paiku; defer alerts.
+        // "Paiku can't be opened". Fall back to unbound host if load fails.
         let mut start_warning: Option<String> = None;
         let (host, bind_warning) = {
-            let start_with = |pack_path: PathBuf| {
+            let start_with = |pack_path: Option<PathBuf>| {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let handle = runtime.handle().clone();
                 std::thread::spawn(move || {
-                    let result = handle.block_on(Host::start_preferring(pack_path, preferred));
+                    let result =
+                        handle.block_on(Host::start_preferring_opt(pack_path, preferred));
                     let _ = tx.send(result);
                 });
                 rx.recv_timeout(std::time::Duration::from_secs(5))
             };
-            let fallback = paiku_host::default_pack_dir()
-                .unwrap_or_else(|_| PathBuf::from("Paiku"));
-            match start_with(pack.clone()) {
+            match start_with(startup_pack.clone()) {
                 Ok(Ok(pair)) => pair,
                 first_err => {
-                    let why = match first_err {
-                        Ok(Err(err)) => format!("error: {err}"),
-                        Err(_) => "timed out (drive asleep?)".into(),
-                        Ok(Ok(_)) => unreachable!(),
-                    };
-                    start_warning = Some(format!(
-                        "Could not load pack {} ({why}). Falling back to {}.",
-                        pack.display(),
-                        fallback.display()
-                    ));
-                    match start_with(fallback.clone()) {
-                        Ok(Ok(pair)) => pair,
-                        Ok(Err(err)) => {
-                            // Last resort: still abort, but do not modal-alert here.
-                            eprintln!("Paiku host start failed: {err}");
-                            log_crash(&format!("host start failed: {err}"));
-                            self.ivars().bootstrapping.set(false);
-                            return;
+                    if let Some(failed_pack) = startup_pack {
+                        let why = match first_err {
+                            Ok(Err(err)) => format!("error: {err}"),
+                            Err(_) => "timed out (drive asleep?)".into(),
+                            Ok(Ok(_)) => unreachable!(),
+                        };
+                        start_warning = Some(format!(
+                            "Could not load pack {} ({why}). Choose a pack folder to continue.",
+                            failed_pack.display(),
+                        ));
+                        match start_with(None) {
+                            Ok(Ok(pair)) => pair,
+                            Ok(Err(err)) => {
+                                eprintln!("Paiku host start failed: {err}");
+                                log_crash(&format!("host start failed: {err}"));
+                                self.ivars().bootstrapping.set(false);
+                                return;
+                            }
+                            Err(_) => {
+                                eprintln!("Paiku host start timed out");
+                                log_crash("host start timed out");
+                                self.ivars().bootstrapping.set(false);
+                                return;
+                            }
                         }
-                        Err(_) => {
-                            eprintln!("Paiku host start timed out on fallback {}", fallback.display());
-                            log_crash("host start timed out on fallback pack");
-                            self.ivars().bootstrapping.set(false);
-                            return;
-                        }
+                    } else {
+                        let why = match first_err {
+                            Ok(Err(err)) => err,
+                            Err(_) => "timed out".into(),
+                            Ok(Ok(_)) => unreachable!(),
+                        };
+                        eprintln!("Paiku host start failed: {why}");
+                        log_crash(&format!("host start failed: {why}"));
+                        self.ivars().bootstrapping.set(false);
+                        return;
                     }
                 }
             }
@@ -1072,6 +1179,7 @@ impl AppDelegate {
 
         let prefs = PrefsController::new(mtm);
         let quick_open = QuickOpenController::new(mtm);
+        let pack_chooser = PackChooserController::new(mtm);
 
         *self.ivars().runtime.borrow_mut() = Some(runtime);
         *self.ivars().state.borrow_mut() = Some(state.clone());
@@ -1084,6 +1192,7 @@ impl AppDelegate {
         *self.ivars().connect.borrow_mut() = Some(connect);
         *self.ivars().prefs.borrow_mut() = Some(prefs);
         *self.ivars().quick_open.borrow_mut() = Some(quick_open);
+        *self.ivars().pack_chooser.borrow_mut() = Some(pack_chooser);
 
         // Wire button targets to this delegate
         let this = self as *const AppDelegate as *const AnyObject;
@@ -1107,14 +1216,19 @@ impl AppDelegate {
             if let Some(qo) = self.ivars().quick_open.borrow().as_ref() {
                 qo.wire_actions(target);
             }
+            if let Some(pc) = self.ivars().pack_chooser.borrow().as_ref() {
+                pc.wire_actions(target);
+            }
         }
 
-        // Auto-link pack skills into Claude/Cursor/Agents dirs off the UI hot path.
-        let host = state.host.clone();
-        let ws = state.workspace_cwd.lock().clone();
-        std::thread::spawn(move || {
-            let _ = host.auto_link_skills_to_agents(ws.as_deref());
-        });
+        // Auto-link pack skills into Claude/Cursor/Agents dirs off the UI hot path when pack bound.
+        if state.host.pack_path().is_some() {
+            let host = state.host.clone();
+            let ws = state.workspace_cwd.lock().clone();
+            std::thread::spawn(move || {
+                let _ = host.auto_link_skills_to_agents(ws.as_deref());
+            });
+        }
 
         let theme_prefs = terminal_prefs::load_prefs();
         self.apply_theme_prefs(&theme_prefs);
@@ -1248,24 +1362,61 @@ impl AppDelegate {
             selection_smoke_after(1100, move || selection_smoke_step(this, 0));
         }
 
-        // Alerts only after the window is up — modal alerts during launch break open(1).
-        // Skip modals during automated smokes (would block main until dismissed).
-        let smoke_mode = std::env::var_os("PAIKU_DEV_SMOKE_SELECTION").is_some()
+        if std::env::var_os("PAIKU_DEV_SMOKE_FOLDER_SKILLS").is_some() {
+            let this = self as *const AppDelegate as usize;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1100));
+                DispatchQueue::main().exec_async(move || {
+                    let app = this as *const AppDelegate;
+                    unsafe {
+                        (*app).run_dev_folder_skills_smoke();
+                    }
+                });
+            });
+        }
+
+        if std::env::var_os("PAIKU_DEV_SMOKE_PACK_ONBOARDING").is_some() {
+            let this = self as *const AppDelegate as usize;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1100));
+                DispatchQueue::main().exec_async(move || {
+                    let app = this as *const AppDelegate;
+                    unsafe {
+                        (*app).run_dev_pack_onboarding_smoke();
+                    }
+                });
+            });
+        }
+
+        let other_smoke = std::env::var_os("PAIKU_DEV_SMOKE_SELECTION").is_some()
             || std::env::var_os("PAIKU_DEV_SMOKE_QUICK_OPEN").is_some()
             || std::env::var_os("PAIKU_DEV_SMOKE_BROWSE_GUTTER").is_some()
             || std::env::var_os("PAIKU_DEV_SMOKE_AGENT_RESTORE").is_some()
             || std::env::var_os("PAIKU_DEV_SMOKE_MODULES").is_some()
             || std::env::var_os("PAIKU_DEV_SMOKE_RESIZE").is_some()
-            || std::env::var_os("PAIKU_DEV_SMOKE_TERMINAL_INPUT").is_some();
+            || std::env::var_os("PAIKU_DEV_SMOKE_TERMINAL_INPUT").is_some()
+            || std::env::var_os("PAIKU_DEV_SMOKE_FOLDER_SKILLS").is_some();
+        let smoke_mode =
+            other_smoke || std::env::var_os("PAIKU_DEV_SMOKE_PACK_ONBOARDING").is_some();
+
+        // First launch / no usable packPath: present non-blocking Choose Pack Folder sheet.
+        if state.host.pack_path().is_none() && !other_smoke {
+            self.show_pack_chooser_sheet();
+        }
+
+        // Alerts only after the window is up — modal alerts during launch break open(1).
+        // Skip modals during automated smokes (would block main until dismissed).
         if !smoke_mode {
-            if let Some(warning) = pack_warning {
-                show_alert("Pack folder", &warning);
-            }
-            if let Some(warning) = start_warning {
-                show_alert("Pack folder", &warning);
-            }
             if let Some(warning) = bind_warning {
                 show_alert("Capture sync", &warning);
+            }
+            if state.host.pack_path().is_some() {
+                if let Some(warning) = pack_warning {
+                    show_alert("Pack folder", &warning);
+                }
+                if let Some(warning) = start_warning {
+                    show_alert("Pack folder", &warning);
+                }
             }
         }
     }
@@ -2014,7 +2165,7 @@ for w in info {{
             .state
             .borrow()
             .as_ref()
-            .map(|s| s.host.pack_path())
+            .and_then(|s| s.host.pack_path())
             .unwrap_or_else(|| PathBuf::from("/Users/abhisheksingh/.personal-os/personal-os"));
         log.push_str(&format!("pack={}\n", pack.display()));
 
@@ -2342,7 +2493,7 @@ for w in info {{
             .state
             .borrow()
             .as_ref()
-            .map(|s| s.host.pack_path())
+            .and_then(|s| s.host.pack_path())
             .unwrap_or_else(|| PathBuf::from("/Users/abhisheksingh/.personal-os/personal-os"));
         let workspace = PathBuf::from(
             std::env::var("PAIKU_DEV_SMOKE_WORKSPACE")
@@ -2669,6 +2820,541 @@ for w in info {{
         }
     }
 
+    /// Folder skills + pack sync + Skills setup prompt + MCP optional smoke (AC1–AC7, AC9).
+    fn run_dev_folder_skills_smoke(&self) {
+        use std::fs;
+        let evidence = PathBuf::from(
+            std::env::var("PAIKU_DEV_SMOKE_EVIDENCE")
+                .unwrap_or_else(|_| "/tmp/paiku-dev-evidence/folder-skills".into()),
+        );
+        let _ = fs::create_dir_all(&evidence);
+        let mut log = String::new();
+
+        let Some(state) = self.ivars().state.borrow().clone() else {
+            let _ = fs::write(evidence.join("SUMMARY.txt"), "FAIL no AppState\n");
+            return;
+        };
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let pack1 = match state.host.pack_path() {
+            Some(p) => p,
+            None => {
+                let p = home.join("Paiku");
+                let _ = state.host.set_pack_path(&p.display().to_string());
+                p
+            }
+        };
+
+        // AC1: Fresh seed folders
+        let ac1_ok = ["p-writing-skill", "p-helper", "p-feature-skill"]
+            .iter()
+            .all(|slug| pack1.join("skills").join(slug).join("SKILL.md").is_file());
+        log.push_str(&format!("AC1_seed_folders_ok={ac1_ok} pack={}\n", pack1.display()));
+
+        // AC2: Legacy-only pack
+        let legacy_pack = home.join("legacy-pack");
+        let _ = fs::create_dir_all(legacy_pack.join("skills"));
+        let _ = fs::write(
+            legacy_pack.join("skills/old.md"),
+            "---\nid: skill_old_legacy\ntitle: \"old\"\ntags: []\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# Old Legacy Skill\nStill works.\n",
+        );
+        let _ = state.host.set_pack_path(&legacy_pack.display().to_string());
+        self.show_route(Route::Skills);
+        let ac2_ok = if let Ok(mut slot) = self.ivars().skills.try_borrow_mut() {
+            if let Some(s) = slot.as_mut() {
+                let names = s.tree_root_names();
+                s.open_file(&legacy_pack.join("skills/old.md"));
+                let dump = s.preview_text_dump();
+                names.iter().any(|n| n == "old.md") && dump.contains("Old Legacy Skill")
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        log.push_str(&format!("AC2_legacy_flat_ok={ac2_ok}\n"));
+
+        // AC3 + AC4: Existing pack with folder skill foo/SKILL.md + kb/note.md + custom p-helper
+        let pack2 = home.join("existing-pack");
+        let _ = fs::create_dir_all(pack2.join("skills/foo/kb"));
+        let _ = fs::write(
+            pack2.join("skills/foo/SKILL.md"),
+            "---\nname: foo\ndescription: Foo skill\n---\n\n# foo\nSee kb/note.md.\n",
+        );
+        let _ = fs::write(
+            pack2.join("skills/foo/kb/note.md"),
+            "# KB Note\nCo-located detail.\n",
+        );
+        let _ = fs::create_dir_all(pack2.join("skills/p-helper"));
+        let _ = fs::write(
+            pack2.join("skills/p-helper/SKILL.md"),
+            "---\nid: skill_custom_helper\ntitle: \"p-helper\"\ntags: [\"custom\"]\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# p-helper\nCustom user helper.\n",
+        );
+        let _ = fs::create_dir_all(pack2.join("shelves/preferences"));
+        let _ = fs::write(
+            pack2.join("shelves/preferences/pref.md"),
+            "---\nid: note_pref_1\ntitle: \"Pref\"\nshelf: preferences\ntags: []\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\nKeep it concise.\n",
+        );
+
+        let _ = state.host.set_pack_path(&pack2.display().to_string());
+        let custom_kept = fs::read_to_string(pack2.join("skills/p-helper/SKILL.md"))
+            .map(|s| s.contains("Custom user helper"))
+            .unwrap_or(false);
+        let missing_seeded = pack2.join("skills/p-writing-skill/SKILL.md").is_file()
+            && pack2.join("skills/p-feature-skill/SKILL.md").is_file();
+
+        // AC5: Force non-symlink collision before showing Skills
+        let cursor_dir = home.join(".cursor/skills");
+        let _ = fs::create_dir_all(&cursor_dir);
+        let _ = fs::remove_file(cursor_dir.join("p-helper"));
+        let _ = fs::remove_dir_all(cursor_dir.join("p-helper"));
+        let _ = fs::write(cursor_dir.join("p-helper"), "colliding file\n");
+
+        self.show_route(Route::Skills);
+        self.layout_chrome();
+
+        let (ac3_ok, ac4_ok, ac5_ok) = if let Ok(mut slot) = self.ivars().skills.try_borrow_mut() {
+            if let Some(s) = slot.as_mut() {
+                let names = s.tree_root_names();
+                let listed_foo = names.iter().any(|n| n == "foo");
+                s.open_file(&pack2.join("skills/foo/SKILL.md"));
+                let dump_skill = s.preview_text_dump();
+                s.open_file(&pack2.join("skills/foo/kb/note.md"));
+                let dump_kb = s.preview_text_dump();
+                let ac3 = listed_foo
+                    && dump_skill.contains("See kb/note.md")
+                    && !dump_skill.contains("1 │ ")
+                    && dump_kb.contains("Co-located detail")
+                    && !dump_kb.contains("1 │ ");
+                let ac4 = custom_kept && missing_seeded && listed_foo;
+
+                let linked_foo = home
+                    .join(".claude/skills/foo")
+                    .symlink_metadata()
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false)
+                    && home.join(".claude/skills/foo/SKILL.md").is_file();
+                let banner_shown = s.banner_is_visible();
+                let cmd = s.link_command_text();
+                let copied = s.copy_link_command();
+                let status = s.copy_status_text();
+                let clip = paiku_host::clipboard::read_text().unwrap_or_default();
+                let ac5 = linked_foo
+                    && banner_shown
+                    && cmd.contains("ln -s")
+                    && copied
+                    && status.contains("Copied")
+                    && clip.contains("ln -s");
+                log.push_str(&format!(
+                    "skills_tree={names:?} linked_foo={linked_foo} banner_shown={banner_shown} copied={copied} status={status:?}\n"
+                ));
+                (ac3, ac4, ac5)
+            } else {
+                (false, false, false)
+            }
+        } else {
+            (false, false, false)
+        };
+        log.push_str(&format!("AC3_folder_kb_md_ok={ac3_ok}\nAC4_change_pack_ok={ac4_ok}\nAC5_autolink_collision_copy_ok={ac5_ok}\n"));
+
+        let window = self.ivars().window.borrow().clone();
+        if let Some(ref w) = window {
+            unsafe {
+                w.displayIfNeeded();
+                let _: () = msg_send![&**w, display];
+                let date = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.15);
+                objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(&date);
+            }
+            let wid = w.windowNumber();
+            let _ = std::process::Command::new("screencapture")
+                .args(["-x", "-l", &wid.to_string(), evidence.join("01-skills-collision.png").to_str().unwrap_or("")])
+                .status();
+        }
+
+        // AC6: Clear collision → re-enter Skills → banner hidden
+        let _ = fs::remove_file(cursor_dir.join("p-helper"));
+        self.show_route(Route::Shelves);
+        self.show_route(Route::Skills);
+        self.layout_chrome();
+        let ac6_ok = self
+            .ivars()
+            .skills
+            .try_borrow()
+            .ok()
+            .and_then(|s| s.as_ref().map(|s| !s.banner_is_visible()))
+            .unwrap_or(false);
+        log.push_str(&format!("AC6_healthy_banner_hidden_ok={ac6_ok}\n"));
+        if let Some(ref w) = window {
+            unsafe {
+                w.displayIfNeeded();
+                let _: () = msg_send![&**w, display];
+                let date = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.15);
+                objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(&date);
+            }
+            let wid = w.windowNumber();
+            let _ = std::process::Command::new("screencapture")
+                .args(["-x", "-l", &wid.to_string(), evidence.join("02-skills-healthy.png").to_str().unwrap_or("")])
+                .status();
+        }
+
+        // AC7: Shelves hides skills/ and _meta/
+        self.show_route(Route::Shelves);
+        self.layout_chrome();
+        let ac7_ok = self
+            .ivars()
+            .shelves
+            .try_borrow()
+            .ok()
+            .and_then(|s| {
+                s.as_ref().map(|s| {
+                    let names = s.tree_root_names();
+                    log.push_str(&format!("shelves_tree={names:?}\n"));
+                    // Shelves roots directly at pack/shelves (no virtual club root; skills/_meta excluded).
+                    names.iter().any(|n| n == "preferences")
+                        && !names.iter().any(|n| n == "skills" || n == "_meta" || n == "shelves")
+                })
+            })
+            .unwrap_or(false);
+        log.push_str(&format!("AC7_shelves_hides_skills_ok={ac7_ok}\n"));
+
+        // AC9: MCP Connect optional framing
+        self.show_route(Route::Connect);
+        self.layout_chrome();
+        let ac9_ok = self
+            .ivars()
+            .connect
+            .try_borrow()
+            .ok()
+            .and_then(|c| {
+                c.as_ref().map(|c| {
+                    let blurb = c.blurb_text();
+                    let prompt = c.prompt_text();
+                    c.copy_prompt();
+                    let st = c.status_text();
+                    blurb.contains("Optional add-on")
+                        && prompt.contains("MCP is optional")
+                        && st.contains("Copied")
+                })
+            })
+            .unwrap_or(false);
+        log.push_str(&format!("AC9_mcp_optional_ok={ac9_ok}\n"));
+        if let Some(ref w) = window {
+            unsafe {
+                w.displayIfNeeded();
+                let _: () = msg_send![&**w, display];
+                let date = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.15);
+                objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(&date);
+            }
+            let wid = w.windowNumber();
+            let _ = std::process::Command::new("screencapture")
+                .args(["-x", "-l", &wid.to_string(), evidence.join("03-mcp.png").to_str().unwrap_or("")])
+                .status();
+        }
+
+        let pass = ac1_ok && ac2_ok && ac3_ok && ac4_ok && ac5_ok && ac6_ok && ac7_ok && ac9_ok;
+        log.push_str(&format!("RESULT pass={pass}\n"));
+        let _ = fs::write(evidence.join("SUMMARY.txt"), &log);
+        let _ = fs::write(
+            evidence.join("READY.txt"),
+            format!("ready_for_paiku_qa folder_skills_ok={pass}\n"),
+        );
+        eprintln!("paiku folder-skills smoke RESULT pass={pass}");
+
+        let mtm = MainThreadMarker::from(self);
+        let nsapp = NSApplication::sharedApplication(mtm);
+        unsafe {
+            nsapp.terminate(None);
+        }
+    }
+
+    /// Pack layout `shelves/` + `skills/` + first-launch chooser smoke (AC1–AC8).
+    fn run_dev_pack_onboarding_smoke(&self) {
+        use std::fs;
+        let evidence = PathBuf::from(
+            std::env::var("PAIKU_DEV_SMOKE_EVIDENCE")
+                .unwrap_or_else(|_| "/tmp/paiku-dev-evidence/pack-onboarding".into()),
+        );
+        let _ = fs::create_dir_all(&evidence);
+        let mut log = String::new();
+
+        let Some(state) = self.ivars().state.borrow().clone() else {
+            let _ = fs::write(evidence.join("SUMMARY.txt"), "FAIL no AppState\n");
+            return;
+        };
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+
+        let pump = |secs: f64| unsafe {
+            if let Some(w) = self.ivars().window.borrow().as_ref() {
+                w.displayIfNeeded();
+                let _: () = msg_send![&**w, display];
+            }
+            let date = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(secs);
+            objc2_foundation::NSRunLoop::mainRunLoop().runUntilDate(&date);
+        };
+
+        let capture = |name: &str| {
+            pump(0.15);
+            if let Some(w) = self.ivars().window.borrow().as_ref() {
+                let wid = w.windowNumber();
+                let _ = std::process::Command::new("screencapture")
+                    .args([
+                        "-x",
+                        "-l",
+                        &wid.to_string(),
+                        evidence.join(name).to_str().unwrap_or(""),
+                    ])
+                    .status();
+            }
+        };
+
+        // AC1: Fresh ~/.paiku -> chooser sheet visible, NO silent bind to ~/Paiku or ~/.personal-os/personal-os
+        pump(0.25);
+        let chooser_visible = self
+            .ivars()
+            .pack_chooser
+            .borrow()
+            .as_ref()
+            .map(|c| c.is_visible())
+            .unwrap_or(false);
+        let ac1_unbound = state.host.pack_path().is_none()
+            && !home.join("Paiku").exists()
+            && !paiku_host::paiku_config::config_path()
+                .map(|p| p.exists())
+                .unwrap_or(false);
+        let ac1_ok = chooser_visible && ac1_unbound;
+        log.push_str(&format!(
+            "AC1_chooser_no_silent_bind_ok={ac1_ok} chooser_visible={chooser_visible} ac1_unbound={ac1_unbound}\n"
+        ));
+        capture("01-first-launch-chooser.png");
+
+        // AC7: Cancel chooser -> app runs, Shelves/Skills show choose-pack empty state, no ~/Paiku created
+        let _: () = unsafe { msg_send![self, packChooserCancel: Option::<&AnyObject>::None] };
+        pump(0.2);
+        let chooser_after_cancel = self
+            .ivars()
+            .pack_chooser
+            .borrow()
+            .as_ref()
+            .map(|c| c.is_visible())
+            .unwrap_or(false);
+        self.show_route(Route::Shelves);
+        let shelves_unbound_hint = self
+            .ivars()
+            .shelves
+            .try_borrow()
+            .ok()
+            .and_then(|s| s.as_ref().map(|s| s.empty_hint_text()))
+            .unwrap_or_default();
+        self.show_route(Route::Skills);
+        let skills_unbound_hint = self
+            .ivars()
+            .skills
+            .try_borrow()
+            .ok()
+            .and_then(|s| s.as_ref().map(|s| s.empty_hint_text()))
+            .unwrap_or_default();
+        let ac7_ok = !chooser_after_cancel
+            && state.host.pack_path().is_none()
+            && !home.join("Paiku").exists()
+            && shelves_unbound_hint.contains("Choose a pack folder")
+            && skills_unbound_hint.contains("Choose a pack folder");
+        log.push_str(&format!(
+            "AC7_cancel_empty_state_ok={ac7_ok} shelves_hint={shelves_unbound_hint:?} skills_hint={skills_unbound_hint:?}\n"
+        ));
+        capture("02-unbound-skills.png");
+
+        // AC2: Choose empty folder -> creates shelves/, skills/ (default folders), _meta/; Shelves rooted at shelves/
+        let empty_pack = home.join("chosen-empty-pack");
+        let _ = fs::create_dir_all(&empty_pack);
+        self.apply_pack_folder(empty_pack.clone());
+        let defaults_seeded = ["p-writing-skill", "p-helper", "p-feature-skill"]
+            .iter()
+            .all(|slug| empty_pack.join("skills").join(slug).join("SKILL.md").is_file());
+        let persisted = paiku_host::paiku_config::load().pack_path
+            == Some(empty_pack.display().to_string());
+        self.show_route(Route::Shelves);
+        let empty_shelves_tree = self
+            .ivars()
+            .shelves
+            .try_borrow()
+            .ok()
+            .and_then(|s| s.as_ref().map(|s| s.tree_root_names()))
+            .unwrap_or_default();
+        let empty_shelves_hint = self
+            .ivars()
+            .shelves
+            .try_borrow()
+            .ok()
+            .and_then(|s| s.as_ref().map(|s| s.empty_hint_text()))
+            .unwrap_or_default();
+        self.show_route(Route::Skills);
+        let default_skills_tree = self
+            .ivars()
+            .skills
+            .try_borrow()
+            .ok()
+            .and_then(|s| s.as_ref().map(|s| s.tree_root_names()))
+            .unwrap_or_default();
+        let ac2_ok = empty_pack.join("shelves").is_dir()
+            && empty_pack.join("_meta").is_dir()
+            && defaults_seeded
+            && persisted
+            && empty_shelves_tree.is_empty()
+            && empty_shelves_hint.contains("shelves/")
+            && default_skills_tree.iter().any(|n| n == "p-helper");
+        log.push_str(&format!(
+            "AC2_empty_pack_ok={ac2_ok} defaults={defaults_seeded} persisted={persisted} empty_shelves_tree={empty_shelves_tree:?} skills_tree={default_skills_tree:?}\n"
+        ));
+
+        // AC3 + AC5: Existing pack with shelves/ + skills/ -> both appear, notes open, new note lands under shelves/<shelf>/
+        let existing_pack = home.join("existing-pack-shelves");
+        let _ = fs::create_dir_all(existing_pack.join("shelves/work"));
+        let _ = fs::write(
+            existing_pack.join("shelves/work/plan.md"),
+            "---\nid: note_plan_1\ntitle: \"Q1 Plan\"\nshelf: work\ntags: []\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\n# Q1 Plan\nShip real shelves.\n",
+        );
+        let _ = fs::create_dir_all(existing_pack.join("skills/custom-skill"));
+        let _ = fs::write(
+            existing_pack.join("skills/custom-skill/SKILL.md"),
+            "---\nname: custom-skill\n---\n\n# custom-skill\nReal folder skill.\n",
+        );
+        self.apply_pack_folder(existing_pack.clone());
+        self.show_route(Route::Shelves);
+        let (ac3_shelves_ok, ac3_note_open_ok) = if let Ok(mut slot) = self.ivars().shelves.try_borrow_mut() {
+            if let Some(s) = slot.as_mut() {
+                let names = s.tree_root_names();
+                s.open_file(&existing_pack.join("shelves/work/plan.md"));
+                let dump = s.preview_text_dump();
+                log.push_str(&format!("AC3_shelves_tree={names:?}\n"));
+                (
+                    names == vec!["work".to_string()],
+                    dump.contains("Ship real shelves.") && !dump.contains("1 │ "),
+                )
+            } else {
+                (false, false)
+            }
+        } else {
+            (false, false)
+        };
+        capture("03-shelves-real.png");
+
+        let created_note = state
+            .host
+            .upsert_note(paiku_host::NoteInput {
+                id: None,
+                title: "Added Via Host".into(),
+                shelf: "goals".into(),
+                body: "Under shelves/goals".into(),
+                tags: None,
+            })
+            .ok();
+        let ac5_ok = created_note
+            .as_ref()
+            .is_some_and(|n| n.path == "shelves/goals/added-via-host.md")
+            && existing_pack.join("shelves/goals/added-via-host.md").is_file();
+        log.push_str(&format!(
+            "AC3_ok={} AC5_new_note_under_shelves_ok={ac5_ok} created_path={:?}\n",
+            ac3_shelves_ok && ac3_note_open_ok,
+            created_note.as_ref().map(|n| &n.path)
+        ));
+
+        // AC4 + AC6: Legacy top-level shelves dual-read + copyable migrate prompt + skill link collision
+        let legacy_pack = home.join("legacy-top-level-pack");
+        let _ = fs::create_dir_all(legacy_pack.join("preferences"));
+        let _ = fs::write(
+            legacy_pack.join("preferences/short.md"),
+            "---\nid: note_leg_1\ntitle: \"Short\"\nshelf: preferences\ntags: []\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n\nBe concise.\n",
+        );
+        let cursor_skills = home.join(".cursor/skills");
+        let _ = fs::create_dir_all(&cursor_skills);
+        let _ = fs::remove_file(cursor_skills.join("p-helper"));
+        let _ = fs::remove_dir_all(cursor_skills.join("p-helper"));
+        let _ = fs::write(cursor_skills.join("p-helper"), "blocking file\n");
+
+        self.apply_pack_folder(legacy_pack.clone());
+        let legacy_shelves = state.host.list_shelves();
+        let legacy_note = state.host.get_note("note_leg_1");
+        self.show_route(Route::Shelves);
+        let ac4_ok = if let Ok(slot) = self.ivars().shelves.try_borrow() {
+            if let Some(s) = slot.as_ref() {
+                let banner = s.banner_is_visible();
+                let cmd = s.migrate_command_text();
+                let copied = s.copy_migrate_command();
+                let clip = paiku_host::clipboard::read_text().unwrap_or_default();
+                log.push_str(&format!(
+                    "AC4_legacy_shelves={legacy_shelves:?} banner={banner} copied={copied} cmd={cmd:?}\n"
+                ));
+                legacy_shelves.contains(&"preferences".to_string())
+                    && legacy_note.is_some()
+                    && banner
+                    && cmd.contains("mkdir -p shelves && mv")
+                    && copied
+                    && clip.contains("mkdir -p shelves && mv")
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        capture("04-shelves-legacy-migrate.png");
+
+        self.show_route(Route::Skills);
+        let ac6_ok = if let Ok(slot) = self.ivars().skills.try_borrow() {
+            if let Some(s) = slot.as_ref() {
+                let banner = s.banner_is_visible();
+                let cmd = s.link_command_text();
+                let copied = s.copy_link_command();
+                let clip = paiku_host::clipboard::read_text().unwrap_or_default();
+                log.push_str(&format!(
+                    "AC6_skills_banner={banner} copied={copied} cmd={cmd:?}\n"
+                ));
+                banner && cmd.contains("ln -s") && copied && clip.contains("ln -s")
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        capture("05-skills-collision.png");
+
+        let health_port = state.host.status().http_addr;
+        let health = std::process::Command::new("curl")
+            .args(["-s", "-m", "2", &format!("http://{health_port}/health")])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .unwrap_or_default();
+        let ac8_health_ok = health.contains("\"ok\":true");
+
+        let pass = ac1_ok
+            && ac7_ok
+            && ac2_ok
+            && ac3_shelves_ok
+            && ac3_note_open_ok
+            && ac5_ok
+            && ac4_ok
+            && ac6_ok
+            && ac8_health_ok;
+        log.push_str(&format!(
+            "AC8_health_ok={ac8_health_ok} health={health:?}\nRESULT pass={pass}\n"
+        ));
+        let _ = fs::write(evidence.join("SUMMARY.txt"), &log);
+        let _ = fs::write(
+            evidence.join("READY.txt"),
+            format!("ready_for_paiku_qa pack_onboarding_ok={pass}\n"),
+        );
+        eprintln!("paiku pack-onboarding smoke RESULT pass={pass}");
+
+        let mtm = MainThreadMarker::from(self);
+        let nsapp = NSApplication::sharedApplication(mtm);
+        unsafe {
+            nsapp.terminate(None);
+        }
+    }
+
     fn apply_theme_prefs(&self, prefs: &terminal_prefs::TerminalPrefs) {
         let workbench = get_preset(&prefs.workbench_theme_id);
         let editor = get_preset(&prefs.editor_theme_id);
@@ -2691,6 +3377,11 @@ for w in info {{
         if let Ok(mut slot) = self.ivars().connect.try_borrow_mut() {
             if let Some(c) = slot.as_mut() {
                 c.apply_theme(workbench, editor);
+            }
+        }
+        if let Ok(mut slot) = self.ivars().pack_chooser.try_borrow_mut() {
+            if let Some(pc) = slot.as_mut() {
+                pc.apply_theme(workbench);
             }
         }
         if let Some(content) = self.ivars().content.borrow().as_ref() {
@@ -2847,7 +3538,14 @@ for w in info {{
             .as_ref()
             .map(|q| q.is_visible())
             .unwrap_or(false);
-        if qo_open {
+        let chooser_open = self
+            .ivars()
+            .pack_chooser
+            .borrow()
+            .as_ref()
+            .map(|c| c.is_visible())
+            .unwrap_or(false);
+        if qo_open || chooser_open {
             return;
         }
         if let Ok(slot) = self.ivars().terminal.try_borrow() {
@@ -2885,7 +3583,14 @@ for w in info {{
                     .ok()
                     .and_then(|slot| slot.as_ref().map(|q| q.is_visible()))
                     .unwrap_or(false);
-                if qo_open {
+                let chooser_open = this
+                    .ivars()
+                    .pack_chooser
+                    .try_borrow()
+                    .ok()
+                    .and_then(|slot| slot.as_ref().map(|c| c.is_visible()))
+                    .unwrap_or(false);
+                if qo_open || chooser_open {
                     return false;
                 }
                 let is_term = this
@@ -3047,7 +3752,121 @@ for w in info {{
         }
     }
 
+    fn apply_pack_folder(&self, path: PathBuf) {
+        let Some(state) = self.ivars().state.borrow().clone() else {
+            return;
+        };
+        match state.host.set_pack_path(&path.display().to_string()) {
+            Ok(_) => {
+                let _ = paiku_host::paiku_config::set_pack_path_persisted(&path);
+                let ws = state.workspace_cwd.lock().clone();
+                let report = state.host.auto_link_skills_to_agents(ws.as_deref());
+                if let Ok(mut slot) = self.ivars().skills.try_borrow_mut() {
+                    if let Some(skills) = slot.as_mut() {
+                        skills.refresh_pack_with_report(report);
+                    }
+                }
+                if let Ok(mut slot) = self.ivars().shelves.try_borrow_mut() {
+                    if let Some(shelves) = slot.as_mut() {
+                        shelves.on_shown();
+                    }
+                }
+                if let Ok(mut slot) = self.ivars().connect.try_borrow_mut() {
+                    if let Some(connect) = slot.as_mut() {
+                        connect.reload();
+                    }
+                }
+            }
+            Err(err) => {
+                show_alert("Pack folder", &format!("Could not open pack: {err}"));
+            }
+        }
+    }
+
+    fn show_pack_chooser_sheet(&self) {
+        let Some(window) = self.ivars().window.borrow().clone() else {
+            return;
+        };
+        let Some(chooser) = self.ivars().pack_chooser.borrow().as_ref().map(|_| ()) else {
+            return;
+        };
+        let _ = chooser;
+        let this = self as *const AppDelegate as usize;
+        let handler = RcBlock::new(move |response: NSModalResponse| {
+            DispatchQueue::main().exec_async(move || {
+                let app = unsafe { &*(this as *const AppDelegate) };
+                if response == PACK_RESP_CHOOSE_EXISTING {
+                    app.pick_directory_ex(
+                        "Choose Pack Folder",
+                        "Choose",
+                        true,
+                        None,
+                        |this, path| {
+                            this.apply_pack_folder(path);
+                        },
+                    );
+                } else if response == PACK_RESP_USE_SUGGESTED {
+                    match paiku_host::default_pack_dir() {
+                        Ok(default) => app.apply_pack_folder(default),
+                        Err(err) => show_alert("Pack folder", &err),
+                    }
+                } else {
+                    if let Ok(mut slot) = app.ivars().shelves.try_borrow_mut() {
+                        if let Some(shelves) = slot.as_mut() {
+                            shelves.on_shown();
+                        }
+                    }
+                    if let Ok(mut slot) = app.ivars().skills.try_borrow_mut() {
+                        if let Some(skills) = slot.as_mut() {
+                            skills.on_shown();
+                        }
+                    }
+                    if let Ok(mut slot) = app.ivars().connect.try_borrow_mut() {
+                        if let Some(connect) = slot.as_mut() {
+                            connect.reload();
+                        }
+                    }
+                }
+            });
+        });
+        if let Some(pc) = self.ivars().pack_chooser.borrow().as_ref() {
+            pc.show(&window, &handler);
+        }
+    }
+
+    fn end_pack_chooser(&self, response: NSModalResponse) {
+        let Some(window) = self.ivars().window.borrow().clone() else {
+            return;
+        };
+        if let Some(pc) = self.ivars().pack_chooser.borrow().as_ref() {
+            pc.end_with(&window, response);
+        }
+    }
+
     fn pick_directory(&self, then: impl FnOnce(&AppDelegate, PathBuf) + 'static) {
+        let initial = self
+            .ivars()
+            .state
+            .borrow()
+            .as_ref()
+            .and_then(|s| s.workspace_cwd.lock().clone());
+        self.pick_directory_ex(
+            "Open Terminal Folder",
+            "Open",
+            false,
+            initial,
+            then,
+        );
+    }
+
+    fn pick_directory_ex(
+        &self,
+        title: &str,
+        prompt: &str,
+        can_create: bool,
+        initial_dir: Option<PathBuf>,
+        then: impl FnOnce(&AppDelegate, PathBuf) + 'static,
+    ) {
         let mtm = MainThreadMarker::from(self);
         let Some(window) = self.ivars().window.borrow().clone() else {
             show_alert("Workspace", "Window not ready.");
@@ -3058,15 +3877,13 @@ for w in info {{
             panel.setCanChooseFiles(false);
             panel.setCanChooseDirectories(true);
             panel.setAllowsMultipleSelection(false);
-            panel.setCanCreateDirectories(false);
-            panel.setTitle(Some(&NSString::from_str("Open Terminal Folder")));
-            panel.setPrompt(Some(&NSString::from_str("Open")));
-            if let Some(state) = self.ivars().state.borrow().as_ref() {
-                if let Some(cwd) = state.workspace_cwd.lock().clone() {
-                    let url =
-                        NSURL::fileURLWithPath(&NSString::from_str(&cwd.display().to_string()));
-                    let _: () = msg_send![&*panel, setDirectoryURL: &*url];
-                }
+            panel.setCanCreateDirectories(can_create);
+            panel.setTitle(Some(&NSString::from_str(title)));
+            panel.setPrompt(Some(&NSString::from_str(prompt)));
+            if let Some(cwd) = initial_dir {
+                let url =
+                    NSURL::fileURLWithPath(&NSString::from_str(&cwd.display().to_string()));
+                let _: () = msg_send![&*panel, setDirectoryURL: &*url];
             }
         }
 
@@ -3272,14 +4089,14 @@ fn show_alert(title: &str, message: &str) {
     alert.runModal();
 }
 
-/// True if `path.exists()` returns within `timeout` (avoids sleeping USB volumes blocking launch).
-fn path_reachable_quickly(path: &std::path::Path, timeout: std::time::Duration) -> bool {
+/// Check `path.is_dir()` within `timeout` (`None` = timed out, avoids sleeping USB volumes blocking launch).
+fn dir_reachable_quickly(path: &std::path::Path, timeout: std::time::Duration) -> Option<bool> {
     let path = path.to_path_buf();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(path.exists());
+        let _ = tx.send(path.is_dir());
     });
-    rx.recv_timeout(timeout).unwrap_or(false)
+    rx.recv_timeout(timeout).ok()
 }
 
 fn crash_log_path() -> PathBuf {
@@ -3617,6 +4434,7 @@ pub fn run() {
         connect: RefCell::new(None),
         prefs: RefCell::new(None),
         quick_open: RefCell::new(None),
+        pack_chooser: RefCell::new(None),
         restore_menu: RefCell::new(None),
         runtime: RefCell::new(None),
         layouting: Cell::new(false),

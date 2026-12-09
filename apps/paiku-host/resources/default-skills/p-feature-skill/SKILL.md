@@ -5,10 +5,7 @@ Use when the user starts building a feature and wants a dedicated skill that kee
 ## Scaffold
 
 1. Pick a kebab-case feature name, e.g. `checkout-retry`.
-2. Create the package in the current project (use the folder your agent reads skills from):
-   - Cursor: `.cursor/skills/<feature>/`
-   - Antigravity: `.agent/skills/<feature>/`
-   - Claude Code: `.claude/skills/<feature>/`
+2. Create the package in `<pack>/skills/<feature>/` (or the current project's `.cursor/skills/<feature>/`, `.agent/skills/<feature>/`, `.claude/skills/<feature>/`):
 
 ```text
 <feature>/

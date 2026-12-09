@@ -11,9 +11,10 @@ use thiserror::Error;
 
 const META_DIR: &str = "_meta";
 const SKILLS_DIR: &str = "skills";
+const SHELVES_DIR: &str = "shelves";
 
 fn is_reserved_shelf(name: &str) -> bool {
-    name == META_DIR || name == SKILLS_DIR
+    name == META_DIR || name == SKILLS_DIR || name == SHELVES_DIR
 }
 
 #[derive(Debug, Error)]
@@ -73,14 +74,43 @@ fn validate_shelf(shelf: &str) -> Result<()> {
     Ok(())
 }
 
-/// Scan `pack_root` like Node `loadPackFromDir`: immediate non-hidden, non-reserved
-/// directories may hold notes. Shelves appear only when they contain at least one
-/// parseable note. Bad notes are logged and skipped.
+fn scan_shelf_dir(
+    shelf_path: &Path,
+    name: &str,
+    rel_prefix: &str,
+    notes: &mut HashMap<String, Note>,
+) {
+    let files = match std::fs::read_dir(shelf_path) {
+        Ok(files) => files,
+        Err(error) => {
+            eprintln!("{name}: {error}");
+            return;
+        }
+    };
+    for file in files.flatten() {
+        let file_name = file.file_name().to_string_lossy().into_owned();
+        // Match the Node loader: every immediate Markdown file is a note candidate.
+        if !file_name.ends_with(".md") {
+            continue;
+        }
+        let rel = format!("{rel_prefix}/{file_name}");
+        let parsed = std::fs::read_to_string(file.path())
+            .map_err(|e| e.to_string())
+            .and_then(|raw| parse_note(&raw, &rel).map_err(|e| e.to_string()));
+        match parsed {
+            Ok(note) => {
+                notes.insert(note.id.clone(), note);
+            }
+            Err(error) => eprintln!("{rel}: {error}"),
+        }
+    }
+}
+
+/// Dual-read `pack_root`: legacy top-level `<shelf>/<note>.md` + canonical `shelves/<shelf>/<note>.md`.
 fn scan(pack_root: &Path) -> Result<(HashMap<String, Note>, BTreeSet<String>)> {
     let entries = std::fs::read_dir(pack_root)
         .map_err(|e| StoreError::PackUnreadable(format!("{} ({e})", pack_root.display())))?;
     let mut notes = HashMap::new();
-    let mut shelves = BTreeSet::new();
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -91,32 +121,26 @@ fn scan(pack_root: &Path) -> Result<(HashMap<String, Note>, BTreeSet<String>)> {
         if !shelf_path.is_dir() {
             continue;
         }
-        let files = match std::fs::read_dir(&shelf_path) {
-            Ok(files) => files,
-            Err(error) => {
-                eprintln!("{name}: {error}");
-                continue;
-            }
-        };
-        for file in files.flatten() {
-            let file_name = file.file_name().to_string_lossy().into_owned();
-            // Match the Node loader: every immediate Markdown file is a note candidate.
-            if !file_name.ends_with(".md") {
-                continue;
-            }
-            let rel = format!("{name}/{file_name}");
-            let parsed = std::fs::read_to_string(file.path())
-                .map_err(|e| e.to_string())
-                .and_then(|raw| parse_note(&raw, &rel).map_err(|e| e.to_string()));
-            match parsed {
-                Ok(note) => {
-                    shelves.insert(note.shelf.clone());
-                    notes.insert(note.id.clone(), note);
+        scan_shelf_dir(&shelf_path, &name, &name, &mut notes);
+    }
+    let shelves_root = pack_root.join(SHELVES_DIR);
+    if shelves_root.is_dir() {
+        if let Ok(shelf_entries) = std::fs::read_dir(&shelves_root) {
+            for entry in shelf_entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') || is_reserved_shelf(&name) {
+                    continue;
                 }
-                Err(error) => eprintln!("{rel}: {error}"),
+                let shelf_path = entry.path();
+                if !shelf_path.is_dir() {
+                    continue;
+                }
+                let rel_prefix = format!("{SHELVES_DIR}/{name}");
+                scan_shelf_dir(&shelf_path, &rel_prefix, &rel_prefix, &mut notes);
             }
         }
     }
+    let shelves = notes.values().map(|n| n.shelf.clone()).collect();
     Ok((notes, shelves))
 }
 
@@ -182,10 +206,10 @@ impl Store {
                         .and_then(|id| self.notes.get(id))
                         .is_some_and(|note| note.path == path)
         };
-        let mut candidate = format!("{shelf}/{slug}.md");
+        let mut candidate = format!("{SHELVES_DIR}/{shelf}/{slug}.md");
         let mut counter = 2;
         while taken(&candidate) {
-            candidate = format!("{shelf}/{slug}-{counter}.md");
+            candidate = format!("{SHELVES_DIR}/{shelf}/{slug}-{counter}.md");
             counter += 1;
         }
         candidate
@@ -333,7 +357,7 @@ mod tests {
         let (_dir, pack) = empty_pack();
         let mut store = Store::load(pack.clone()).unwrap();
         let note = store.upsert_note(input("New Pref", "preferences")).unwrap();
-        assert_eq!(note.path, "preferences/new-pref.md");
+        assert_eq!(note.path, "shelves/preferences/new-pref.md");
         assert!(pack.join(&note.path).is_file());
         assert!(pack.join("_meta/manifest.json").is_file());
         assert!(store.delete_note(&note.id).unwrap());
@@ -353,9 +377,9 @@ mod tests {
         let a = store.upsert_note(input("Same", "preferences")).unwrap();
         let b = store.upsert_note(input("Same", "preferences")).unwrap();
         let c = store.upsert_note(input("Same", "preferences")).unwrap();
-        assert_eq!(a.path, "preferences/same.md");
-        assert_eq!(b.path, "preferences/same-2.md");
-        assert_eq!(c.path, "preferences/same-3.md");
+        assert_eq!(a.path, "shelves/preferences/same.md");
+        assert_eq!(b.path, "shelves/preferences/same-2.md");
+        assert_eq!(c.path, "shelves/preferences/same-3.md");
     }
 
     #[test]
@@ -370,9 +394,9 @@ mod tests {
         assert_eq!(moved.id, first.id);
         assert_eq!(moved.created, first.created);
         assert_eq!(moved.updated, "2030-01-01T00:00:00.000Z");
-        assert_eq!(moved.path, "goals/newer.md");
+        assert_eq!(moved.path, "shelves/goals/newer.md");
         assert!(!pack.join(&first.path).exists());
-        assert!(pack.join("goals/newer.md").is_file());
+        assert!(pack.join("shelves/goals/newer.md").is_file());
         assert_eq!(store.note_count(), 1);
         assert!(store.list_shelves().contains(&"goals".to_string()));
         // reload from disk matches memory

@@ -161,6 +161,45 @@ pub fn set_plain_preview(tv: &NSTextView, message: &str) {
     apply_highlighted(tv, &doc, bg, fg);
 }
 
+/// If Markdown has YAML `title:` and the body already opens with the same `#` heading,
+/// skip injecting the frontmatter title (skills often have both → duplicate name in preview).
+pub(crate) fn frontmatter_title_for_preview(content: &str) -> Option<String> {
+    let mut lines = content.lines().peekable();
+    if !lines.peek().map(|l| l.trim() == "---").unwrap_or(false) {
+        return None;
+    }
+    lines.next();
+    let mut title: Option<String> = None;
+    for l in lines.by_ref() {
+        let trimmed = l.trim();
+        if trimmed == "---" {
+            break;
+        }
+        if let Some(rest) = trimmed.strip_prefix("title:") {
+            let t = rest.trim().trim_matches('"').trim_matches('\'');
+            if !t.is_empty() {
+                title = Some(t.to_string());
+            }
+        }
+    }
+    let Some(t) = title else {
+        return None;
+    };
+    for l in lines {
+        let trimmed = l.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(h) = trimmed.strip_prefix("# ") {
+            if h.trim().eq_ignore_ascii_case(t.trim()) {
+                return None;
+            }
+        }
+        break;
+    }
+    Some(t)
+}
+
 /// Render Markdown in clean read-only preview mode (FR3: wrapping prose, headings, code).
 pub fn set_markdown_preview(tv: &NSTextView, content: &str) {
     let palette = current_editor_palette();
@@ -193,30 +232,25 @@ pub fn set_markdown_preview(tv: &NSTextView, content: &str) {
     }
     let mut spans: Vec<MdSpan> = Vec::new();
     let mut lines_iter = content.lines().peekable();
+    let inject_title = frontmatter_title_for_preview(content);
 
     // Strip YAML frontmatter cleanly into a subtle metadata line if present.
     if lines_iter.peek().map(|l| l.trim() == "---").unwrap_or(false) {
         lines_iter.next();
-        let mut title: Option<String> = None;
         let mut meta_parts: Vec<String> = Vec::new();
         for l in lines_iter.by_ref() {
             let trimmed = l.trim();
             if trimmed == "---" {
                 break;
             }
-            if let Some(rest) = trimmed.strip_prefix("title:") {
-                let t = rest.trim().trim_matches('"').trim_matches('\'');
-                if !t.is_empty() {
-                    title = Some(t.to_string());
-                }
-            } else if let Some(rest) = trimmed.strip_prefix("shelf:") {
+            if let Some(rest) = trimmed.strip_prefix("shelf:") {
                 let s = rest.trim().trim_matches('"');
                 if !s.is_empty() {
                     meta_parts.push(s.to_string());
                 }
             }
         }
-        if let Some(t) = title {
+        if let Some(t) = inject_title {
             spans.push(MdSpan {
                 text: format!("{t}\n"),
                 color: palette.foreground,
@@ -418,7 +452,7 @@ pub fn enable_preview_hscroll(scroll: &objc2_app_kit::NSScrollView) {
 
 #[cfg(test)]
 mod tests {
-    use super::is_markdown_path;
+    use super::{frontmatter_title_for_preview, is_markdown_path};
 
     #[test]
     fn markdown_extensions_open_markdown_preview() {
@@ -428,5 +462,20 @@ mod tests {
         for p in ["main.rs", "notes.txt", "md", "readme.md.bak", "skill.json"] {
             assert!(!is_markdown_path(p), "{p}");
         }
+    }
+
+    #[test]
+    fn skips_frontmatter_title_when_body_h1_matches() {
+        let raw = "---\ntitle: \"p-helper\"\n---\n\n# p-helper\n\nBody.\n";
+        assert_eq!(frontmatter_title_for_preview(raw), None);
+    }
+
+    #[test]
+    fn keeps_frontmatter_title_when_body_h1_differs() {
+        let raw = "---\ntitle: \"My note\"\n---\n\n# Different\n\nBody.\n";
+        assert_eq!(
+            frontmatter_title_for_preview(raw).as_deref(),
+            Some("My note")
+        );
     }
 }

@@ -42,11 +42,6 @@ pub fn config_path() -> Result<PathBuf, String> {
     Ok(config_dir()?.join("paiku.json"))
 }
 
-/// Legacy Paiku config: `~/.personal-os/chit.json`
-fn legacy_chit_config_path() -> Result<PathBuf, String> {
-    Ok(home_dir()?.join(".personal-os").join("chit.json"))
-}
-
 /// Default pack root: `~/Paiku`
 pub fn default_pack_dir() -> Result<PathBuf, String> {
     Ok(home_dir()?.join("Paiku"))
@@ -78,14 +73,6 @@ pub fn load() -> PaikuConfig {
             return load_from(&p);
         }
     }
-    // Migrate settings from Paiku if present.
-    if let Ok(legacy) = legacy_chit_config_path() {
-        if legacy.is_file() {
-            let cfg = load_from(&legacy);
-            let _ = save(&cfg);
-            return cfg;
-        }
-    }
     PaikuConfig::default()
 }
 
@@ -100,28 +87,23 @@ pub fn set_pack_path_persisted(pack: &Path) -> Result<(), String> {
 }
 
 /// Resolve which pack to use before Host starts.
-/// 1. Saved `pack_path`
-/// 2. Existing legacy Paiku pack `~/.personal-os/personal-os`
-/// 3. Existing `~/Paiku`
-/// 4. Else `None` (caller should create `default_pack_dir()`)
+/// Returns `Some(path)` only when `config.pack_path` is non-empty and exists as a directory.
+/// Never silently binds `legacy_chit_pack` or `default_pack` when `pack_path` is unset/missing.
 pub fn resolve_pack_path(
     config: &PaikuConfig,
-    legacy_chit_pack: &Path,
-    default_pack: &Path,
+    _legacy_chit_pack: &Path,
+    _default_pack: &Path,
 ) -> Option<PathBuf> {
-    if let Some(raw) = config.pack_path.as_ref() {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed));
-        }
+    let raw = config.pack_path.as_ref()?.trim();
+    if raw.is_empty() {
+        return None;
     }
-    if legacy_chit_pack.is_dir() {
-        return Some(legacy_chit_pack.to_path_buf());
+    let path = PathBuf::from(raw);
+    if path.is_dir() {
+        Some(path)
+    } else {
+        None
     }
-    if default_pack.is_dir() {
-        return Some(default_pack.to_path_buf());
-    }
-    None
 }
 
 #[cfg(test)]
@@ -142,45 +124,57 @@ mod tests {
     }
 
     #[test]
-    fn resolve_prefers_saved_path() {
+    fn resolve_returns_saved_existing_dir() {
         let dir = tempdir().unwrap();
         let legacy = dir.path().join("legacy");
         let default = dir.path().join("Paiku");
+        let chosen = dir.path().join("chosen");
         std::fs::create_dir_all(&legacy).unwrap();
         std::fs::create_dir_all(&default).unwrap();
+        std::fs::create_dir_all(&chosen).unwrap();
         let cfg = PaikuConfig {
-            pack_path: Some(dir.path().join("chosen").to_string_lossy().into_owned()),
+            pack_path: Some(chosen.to_string_lossy().into_owned()),
             skill_links: HashMap::new(),
         };
         let resolved = resolve_pack_path(&cfg, &legacy, &default).unwrap();
-        assert_eq!(resolved, dir.path().join("chosen"));
+        assert_eq!(resolved, chosen);
     }
 
     #[test]
-    fn resolve_falls_back_to_legacy_chit_pack() {
+    fn resolve_none_when_saved_path_missing_on_disk() {
         let dir = tempdir().unwrap();
         let legacy = dir.path().join("personal-os");
         let default = dir.path().join("Paiku");
         std::fs::create_dir_all(&legacy).unwrap();
-        let resolved = resolve_pack_path(&PaikuConfig::default(), &legacy, &default).unwrap();
-        assert_eq!(resolved, legacy);
-    }
-
-    #[test]
-    fn resolve_falls_back_to_existing_paiku_home() {
-        let dir = tempdir().unwrap();
-        let legacy = dir.path().join("missing");
-        let default = dir.path().join("Paiku");
         std::fs::create_dir_all(&default).unwrap();
-        let resolved = resolve_pack_path(&PaikuConfig::default(), &legacy, &default).unwrap();
-        assert_eq!(resolved, default);
+        let cfg = PaikuConfig {
+            pack_path: Some(dir.path().join("deleted-pack").to_string_lossy().into_owned()),
+            skill_links: HashMap::new(),
+        };
+        assert!(resolve_pack_path(&cfg, &legacy, &default).is_none());
     }
 
     #[test]
-    fn resolve_none_when_nothing_exists() {
+    fn resolve_none_when_config_empty_even_if_legacy_and_default_exist() {
         let dir = tempdir().unwrap();
-        let legacy = dir.path().join("missing");
+        let legacy = dir.path().join("personal-os");
         let default = dir.path().join("Paiku");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::create_dir_all(&default).unwrap();
         assert!(resolve_pack_path(&PaikuConfig::default(), &legacy, &default).is_none());
+    }
+
+    #[test]
+    fn resolve_none_when_saved_path_blank() {
+        let dir = tempdir().unwrap();
+        let legacy = dir.path().join("personal-os");
+        let default = dir.path().join("Paiku");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::create_dir_all(&default).unwrap();
+        let cfg = PaikuConfig {
+            pack_path: Some("   ".into()),
+            skill_links: HashMap::new(),
+        };
+        assert!(resolve_pack_path(&cfg, &legacy, &default).is_none());
     }
 }

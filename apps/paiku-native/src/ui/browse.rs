@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 const COLLAPSED_W: f64 = 44.0;
 const SPLIT_W: f64 = SPLIT_HIT_W;
+const NO_PACK_COPY: &str = "Choose a pack folder (File → Change Pack Folder…)";
 
 pub struct PackBrowseController {
     pub root: Retained<NSView>,
@@ -34,8 +35,9 @@ pub struct PackBrowseController {
     collapsed: bool,
     /// Explorer width fraction of the browse surface (persisted in terminal prefs).
     explorer_frac: f64,
-    root_path: PathBuf,
+    root_path: Option<PathBuf>,
     empty_copy: String,
+    empty_dir_copy: String,
     /// Last absolute path shown in preview (for theme re-apply).
     preview_abs: Option<PathBuf>,
 }
@@ -44,9 +46,10 @@ impl PackBrowseController {
     pub fn new(
         mtm: MainThreadMarker,
         frame: NSRect,
-        root_path: PathBuf,
+        root_path: Option<PathBuf>,
         header: &str,
         empty_copy: &str,
+        empty_dir_copy: &str,
     ) -> Self {
         let root = unsafe {
             let v = NSView::alloc(mtm);
@@ -134,10 +137,11 @@ impl PackBrowseController {
             explorer_frac,
             root_path,
             empty_copy: empty_copy.to_string(),
+            empty_dir_copy: empty_dir_copy.to_string(),
             preview_abs: None,
         };
-        me.show_empty();
         me.reload_tree();
+        me.show_empty();
         me.relayout();
         me
     }
@@ -166,20 +170,30 @@ impl PackBrowseController {
         self.split.set_target(target);
     }
 
-    /// Hide top-level directories from the explorer (UI filter only; files stay on disk).
-    pub fn set_hidden_top_level(&self, names: &'static [&'static str]) {
-        self.file_tree.set_hidden_top_level(names);
-        self.reload_tree();
-    }
-
-    pub fn set_root_path(&mut self, path: PathBuf) {
+    pub fn set_root_path(&mut self, path: Option<PathBuf>) {
+        let changed = self.root_path != path;
         self.root_path = path;
         self.reload_tree();
+        if changed
+            || self
+                .preview_abs
+                .as_ref()
+                .is_none_or(|abs| !abs.is_file())
+        {
+            self.show_empty();
+        }
     }
 
     pub fn reload_tree(&self) {
-        let _ = std::fs::create_dir_all(&self.root_path);
-        self.file_tree.reload(Some(self.root_path.as_path()));
+        match self.root_path.as_deref() {
+            Some(root) => {
+                let _ = std::fs::create_dir_all(root);
+                self.file_tree.reload(Some(root));
+            }
+            None => {
+                self.file_tree.reload(None);
+            }
+        }
     }
 
     pub fn apply_theme(&mut self, workbench: &ThemePreset, editor: &ThemePreset) {
@@ -245,28 +259,24 @@ impl PackBrowseController {
     }
 
     /// Resolve tree-relative paths against the browse root.
-    pub fn resolve_path(&self, path: &str) -> PathBuf {
+    pub fn resolve_path(&self, path: &str) -> Option<PathBuf> {
         let p = Path::new(path);
         if p.is_absolute() {
-            p.to_path_buf()
+            Some(p.to_path_buf())
         } else {
-            self.root_path.join(p)
+            self.root_path.as_ref().map(|root| root.join(p))
         }
     }
 
     pub fn open_selection(&mut self, path: &str, is_dir: bool) {
-        let abs = self.resolve_path(path);
+        // Folder click expands/selects only — preview opens on file click (e.g. SKILL.md).
         if is_dir {
-            // Prefer SKILL.md inside skill folders; otherwise leave empty hint.
-            let skill_md = abs.join("SKILL.md");
-            if skill_md.is_file() {
-                self.open_file(&skill_md);
-            }
             return;
         }
-        // Preview markdown (and other text) — AC4 is `.md` click → body.
-        if abs.is_file() {
-            self.open_file(&abs);
+        if let Some(abs) = self.resolve_path(path) {
+            if abs.is_file() {
+                self.open_file(&abs);
+            }
         }
     }
 
@@ -304,11 +314,25 @@ impl PackBrowseController {
         self.preview_abs.clone()
     }
 
+    pub fn tree_root_names(&self) -> Vec<String> {
+        self.file_tree.root_names()
+    }
+
+    pub fn empty_hint_text(&self) -> String {
+        self.empty_hint.stringValue().to_string()
+    }
+
     pub fn show_empty(&mut self) {
         self.preview_abs = None;
         preview_text::set_plain_preview(&self.preview, "");
-        self.empty_hint
-            .setStringValue(&NSString::from_str(&self.empty_copy));
+        let copy = if self.root_path.is_none() {
+            NO_PACK_COPY
+        } else if self.file_tree.root_names().is_empty() {
+            self.empty_dir_copy.as_str()
+        } else {
+            self.empty_copy.as_str()
+        };
+        self.empty_hint.setStringValue(&NSString::from_str(copy));
         unsafe {
             self.empty_hint.setHidden(false);
             self.preview_scroll.setHidden(true);

@@ -4,7 +4,7 @@ Use when the user asks you to remember, save, look up, or organize personal cont
 
 ## Retrieve relevant info
 
-1. Call the Personal OS MCP tools (server `personal-os`):
+1. Read shelves and skills directly from the pack folder (`packPath` in `~/.paiku/paiku.json`, default `~/Paiku`), or call the optional Personal OS MCP tools (server `personal-os`):
    - `list_shelves` — see what shelves exist.
    - `search_context` with `{ "query": "...", "shelf": "<optional>" }` — find notes.
    - `get_note` with `{ "idOrPath": "..." }` — read the full note.
@@ -14,7 +14,7 @@ Use when the user asks you to remember, save, look up, or organize personal cont
 
 ## Save knowledge (notes)
 
-The MCP tools are read-only. Save through Paiku's local API when Paiku is running:
+Save through Paiku's local API when Paiku is running:
 
 ```sh
 curl -s -X PUT "http://127.0.0.1:8787/notes/note_<12-hex>" \
@@ -48,7 +48,7 @@ A shelf is a top-level folder in the pack (`<pack>/<shelf-name>/`, lowercase-keb
 
 ## Create a skill
 
-Pack skills live in `<pack>/skills/<kebab-name>.md` with frontmatter `id` (`skill_<12-hex>`), `title`, `tags`, `created`, `updated`, then the skill body. Paiku symlinks pack skills into `~/.claude/skills`, `~/.cursor/skills`, `~/.agents/skills`, and the workspace `.cursor/skills`. Follow `p-writing-skill` for the body.
+Pack skills live as folders at `<pack>/skills/<kebab-name>/SKILL.md` (with optional co-located docs like `kb/`). Legacy flat `<pack>/skills/<kebab-name>.md` files are also supported for reading. Paiku symlinks pack skills into `~/.claude/skills`, `~/.cursor/skills`, `~/.agents/skills`, and the workspace `.cursor/skills`. Follow `p-writing-skill` for the body.
 
 ## Rules
 

@@ -51,8 +51,8 @@ impl ConnectController {
         }
         let blurb = label(
             mtm,
-            "Connect Claude Code, Cursor CLI, or Antigravity to your local Personal OS pack.",
-            NSRect::new(NSPoint::new(tokens::SPACE_4, 0.0), NSSize::new(600.0, 20.0)),
+            "Optional add-on. Agents can already read and write shelves and skills as files in your pack. MCP adds search and structured tools; Capture still syncs over localhost when Paiku is running.",
+            NSRect::new(NSPoint::new(tokens::SPACE_4, 0.0), NSSize::new(720.0, 36.0)),
         );
         let status = label(
             mtm,
@@ -237,7 +237,7 @@ impl ConnectController {
         let h = bounds.size.height;
         let pad = tokens::SPACE_5;
         let content_w = (w - pad * 2.0).max(200.0);
-        let body_top = h - 122.0;
+        let body_top = h - 140.0;
         let avail_h = (body_top - pad).max(160.0);
         let card_gap = 28.0;
         let card_h = ((avail_h - card_gap - 38.0) * 0.5).max(70.0);
@@ -246,19 +246,19 @@ impl ConnectController {
             self.heading
                 .setFrame(NSRect::new(NSPoint::new(pad, h - 42.0), NSSize::new(200.0, 26.0)));
             self.blurb.setFrame(NSRect::new(
-                NSPoint::new(pad, h - 66.0),
-                NSSize::new(content_w, 18.0),
+                NSPoint::new(pad, h - 88.0),
+                NSSize::new(content_w, 40.0),
             ));
             self.btn_copy_prompt.setFrame(NSRect::new(
-                NSPoint::new(pad, h - 106.0),
+                NSPoint::new(pad, h - 124.0),
                 NSSize::new(160.0, tokens::CHROME_BTN_H),
             ));
             self.btn_copy_json.setFrame(NSRect::new(
-                NSPoint::new(pad + 170.0, h - 106.0),
+                NSPoint::new(pad + 170.0, h - 124.0),
                 NSSize::new(152.0, tokens::CHROME_BTN_H),
             ));
             self.status.setFrame(NSRect::new(
-                NSPoint::new(pad + 336.0, h - 101.0),
+                NSPoint::new(pad + 336.0, h - 119.0),
                 NSSize::new((content_w - 336.0).max(120.0), 18.0),
             ));
             self.prompt_label.setFrame(NSRect::new(
@@ -300,6 +300,15 @@ impl ConnectController {
 
     pub fn reload(&mut self) {
         let info = self.resolve_info();
+        if info.pack_path.trim().is_empty() {
+            self.prompt.setString(&NSString::from_str(
+                "Choose a pack folder first (File → Change Pack Folder…) to generate your agent setup prompt.\n\nMCP is optional. Once a pack folder is chosen, agents can read and write shelves and skills directly in that folder.",
+            ));
+            self.json.setString(&NSString::from_str(
+                "// Choose a pack folder first (File → Change Pack Folder…)",
+            ));
+            return;
+        }
         self.prompt
             .setString(&NSString::from_str(&mcp_setup_prompt(&info)));
         self.json
@@ -308,6 +317,14 @@ impl ConnectController {
 
     pub fn status_text(&self) -> String {
         self.status.stringValue().to_string()
+    }
+
+    pub fn prompt_text(&self) -> String {
+        self.prompt.string().to_string()
+    }
+
+    pub fn blurb_text(&self) -> String {
+        self.blurb.stringValue().to_string()
     }
 
     pub fn copy_prompt_title(&self) -> String {
@@ -320,6 +337,12 @@ impl ConnectController {
 
     pub fn copy_prompt(&self) {
         let info = self.resolve_info();
+        if info.pack_path.trim().is_empty() {
+            self.status.setStringValue(&NSString::from_str(
+                "Choose a pack folder first (File → Change Pack Folder…)",
+            ));
+            return;
+        }
         match clipboard::write_text(mcp_setup_prompt(&info)) {
             Ok(()) => {
                 self.status
@@ -334,6 +357,12 @@ impl ConnectController {
 
     pub fn copy_json(&self) {
         let info = self.resolve_info();
+        if info.pack_path.trim().is_empty() {
+            self.status.setStringValue(&NSString::from_str(
+                "Choose a pack folder first (File → Change Pack Folder…)",
+            ));
+            return;
+        }
         match clipboard::write_text(cursor_mcp_json(&info)) {
             Ok(()) => {
                 self.status
@@ -349,9 +378,9 @@ impl ConnectController {
 
 fn mcp_setup_prompt(info: &McpConnectInfo) -> String {
     [
-        "Configure Personal OS as a local MCP server for this machine.",
+        "MCP is optional. You can already read and write Paiku shelves and skills as Markdown files in the pack folder without MCP.",
         "",
-        "Add an MCP server named \"personal-os\" that runs:",
+        "If you want the optional Personal OS MCP add-on (keyword search / structured note tools), configure a local MCP server named \"personal-os\" that runs:",
         &format!("  command: {}", info.mcp_binary),
         &format!("  args: [\"--pack\", \"{}\"]", info.pack_path),
         "",
@@ -366,4 +395,32 @@ fn cursor_mcp_json(info: &McpConnectInfo) -> String {
         info.mcp_binary.replace('\\', "\\\\").replace('"', "\\\""),
         info.pack_path.replace('\\', "\\\\").replace('"', "\\\"")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_copy_states_mcp_is_optional_addon() {
+        let info = McpConnectInfo {
+            mcp_binary: "/Applications/Paiku.app/Contents/MacOS/personal-os-mcp".into(),
+            pack_path: "/Users/test/Paiku".into(),
+        };
+        let prompt = mcp_setup_prompt(&info);
+        assert!(prompt.contains("MCP is optional"));
+        assert!(prompt.contains("read and write Paiku shelves and skills"));
+        assert!(prompt.contains("optional Personal OS MCP add-on"));
+
+        let json = cursor_mcp_json(&info);
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["mcpServers"]["personal-os"]["command"],
+            info.mcp_binary
+        );
+        assert_eq!(
+            parsed["mcpServers"]["personal-os"]["args"],
+            serde_json::json!(["--pack", "/Users/test/Paiku"])
+        );
+    }
 }

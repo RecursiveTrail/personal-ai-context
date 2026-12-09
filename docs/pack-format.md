@@ -4,6 +4,26 @@ The pack is the portable contract between capture, storage or sync mechanisms, a
 
 ## Layout
 
+Canonical Paiku pack layout puts shelf notes under `shelves/` and agent skills under `skills/`:
+
+```text
+Paiku/
+├── shelves/
+│   ├── preferences/
+│   │   └── prefer-short-answers.md
+│   ├── routines/
+│   │   └── morning-routine.md
+│   └── ...
+├── skills/
+│   └── p-helper/
+│       └── SKILL.md
+└── _meta/
+    ├── manifest.json
+    └── default-skills.json
+```
+
+Legacy top-level shelf directories (for example `personal-os/preferences/prefer-short-answers.md`) remain readable as a backward-compatible version 1 layout:
+
 ```text
 personal-os/
 ├── preferences/
@@ -22,7 +42,8 @@ personal-os/
     └── manifest.json
 ```
 
-The Node loader scans only immediate, non-hidden top-level directories other than `_meta`, and only immediate files ending in `.md` within each directory. Nested shelf directories are not scanned. Note paths use forward slashes and are relative to `personal-os/`.
+- **Paiku host / HTTP / `personal-os-mcp`:** Dual-reads the union of `shelves/<shelf>/*.md` and legacy top-level `<shelf>/*.md` (ignoring `_meta`, `skills`, `shelves`, and dot-prefixed directories). If the same note `id` appears in both places, the `shelves/` entry wins. New notes written by the host or API land under `shelves/<shelf>/`.
+- **Node loader (`@personal-os/pack-core` / Capture export-import):** Scans immediate, non-hidden top-level directories other than `_meta` (follow-up: update Capture zip export/import when moving browser-exported packs to `shelves/` by default). Note paths use forward slashes and are relative to the pack root.
 
 ## Note contract
 
@@ -102,8 +123,8 @@ Each shelf has a `slug`, `name`, `description`, a `color` written as `#` plus si
 
 ## Adding a custom shelf
 
-1. Choose a lowercase, filesystem-safe name such as `reading-notes`; do not use `_meta`, a dot-prefixed name, or a slash.
-2. Create `personal-os/reading-notes/`.
+1. Choose a lowercase, filesystem-safe name such as `reading-notes`; do not use `_meta`, `skills`, `shelves`, a dot-prefixed name, or a slash.
+2. Create `<pack>/shelves/reading-notes/` (legacy top-level `<pack>/reading-notes/` also remains readable).
 3. Place `.md` notes directly inside it and set each note's `shelf: reading-notes`.
 4. Add matching entries to `_meta/manifest.json` if hand-authoring. Capture exports regenerate the manifest.
 5. Validate by starting the context server and checking `list_shelves` or `GET /shelves`.
@@ -115,6 +136,8 @@ The loader supports custom shelves without code changes. The capture desk can al
 The manifest `version` identifies the pack contract, not an application release.
 
 - Keep `version: 1` for additive custom shelves, new notes, reordered manifest entries, new tags, changed bodies, or optional metadata that version 1 readers can safely ignore.
+- Keep `version: 1` for the backward-compatible `shelves/` addition: `shelves/<shelf>/<note>.md` is preferred for new writes, while legacy top-level `<shelf>/<note>.md` remains dual-read by Paiku host/MCP/HTTP without a breaking version bump.
+- Keep `version: 1` for the backward-compatible `skills/` addition: folder skills (`skills/<slug>/SKILL.md`, plus optional co-located docs such as `kb/`) are preferred, while legacy flat `skills/<slug>.md` files remain readable without a breaking version bump.
 - Keep stable IDs when renaming, moving, or editing a note; update `path`, `shelf`, `title`, and `updated` in the manifest as applicable.
 - Bump the version only for a breaking contract change, such as removing or changing the meaning/type of a required field, changing path/layout rules, or requiring readers to interpret note bodies differently.
 - Before introducing version 2, update types, parser/serializer, exporter, loader, fixtures, MCP behavior if affected, and this document. Decide explicitly whether readers reject, migrate, or support both versions.
