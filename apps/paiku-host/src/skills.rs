@@ -36,16 +36,51 @@ pub const DEFAULT_SKILLS: &[DefaultSkill] = &[
     DefaultSkill {
         slug: "p-helper",
         version: 1,
-        description: "Use to save or retrieve personal context via Personal OS MCP and create notes, shelves, or skills in the Paiku pack.",
+        description: "Save/retrieve pack context; research for p-ceo/p-pm; write post-feature maintenance notes.",
         tags: &["paiku", "mcp"],
         body: include_str!("../resources/default-skills/p-helper/SKILL.md"),
     },
     DefaultSkill {
         slug: "p-feature-skill",
         version: 1,
-        description: "Use when starting a feature: scaffold a feature skill with kb/ (research, decisions, status) and run paiku-pm, paiku-dev, paiku-qa.",
+        description: "Use when starting a feature: scaffold a feature skill with kb/ and run p-ceo / p-pm / p-dev / p-qa.",
         tags: &["paiku", "workflow"],
         body: include_str!("../resources/default-skills/p-feature-skill/SKILL.md"),
+    },
+    DefaultSkill {
+        slug: "p-ceo",
+        version: 1,
+        description: "CEO / Product Owner: prioritize, write requirements, spawn PM→Dev→QA teams. Project-agnostic; read AGENTS.md/CLAUDE.md first.",
+        tags: &["paiku", "team", "ceo"],
+        body: include_str!("../resources/default-skills/p-ceo/SKILL.md"),
+    },
+    DefaultSkill {
+        slug: "p-grill",
+        version: 1,
+        description: "Clarify vague work with pointed questions until goals, non-goals, and done-when are unambiguous.",
+        tags: &["paiku", "team", "clarify"],
+        body: include_str!("../resources/default-skills/p-grill/SKILL.md"),
+    },
+    DefaultSkill {
+        slug: "p-pm",
+        version: 1,
+        description: "Feature manager: drive slice to usable PASS; spawn Dev→QA task teams. Project-agnostic; read AGENTS.md/CLAUDE.md first.",
+        tags: &["paiku", "team", "pm"],
+        body: include_str!("../resources/default-skills/p-pm/SKILL.md"),
+    },
+    DefaultSkill {
+        slug: "p-dev",
+        version: 1,
+        description: "Developer: implement against requirements; hand off to p-qa. Project-agnostic; follow repo coding practices.",
+        tags: &["paiku", "team", "dev"],
+        body: include_str!("../resources/default-skills/p-dev/SKILL.md"),
+    },
+    DefaultSkill {
+        slug: "p-qa",
+        version: 1,
+        description: "QA: evidence-backed PASS/FAIL vs acceptance; block false done. Project-agnostic; use repo test commands.",
+        tags: &["paiku", "team", "qa"],
+        body: include_str!("../resources/default-skills/p-qa/SKILL.md"),
     },
 ];
 
@@ -655,7 +690,17 @@ fn parse_scalar(value: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    const DEFAULT_SLUGS: [&str; 3] = ["p-feature-skill", "p-helper", "p-writing-skill"];
+    // Sorted title order (list_skills sorts by title).
+    const DEFAULT_SLUGS: [&str; 8] = [
+        "p-ceo",
+        "p-dev",
+        "p-feature-skill",
+        "p-grill",
+        "p-helper",
+        "p-pm",
+        "p-qa",
+        "p-writing-skill",
+    ];
 
     #[test]
     fn bootstrap_seeds_default_p_skills_as_folders() {
@@ -683,14 +728,26 @@ mod tests {
             assert!(skill.tags.contains(&"paiku".to_string()));
         }
         let raw = fs::read_to_string(skills_dir.join("p-helper/SKILL.md")).unwrap();
-        assert!(raw.starts_with("---\nname: p-helper\ndescription: \"Use "), "{raw}");
+        assert!(raw.starts_with("---\nname: p-helper\ndescription: \"Save/retrieve "), "{raw}");
         let feature = store.get_skill("skills/p-feature-skill/SKILL.md").unwrap().unwrap();
-        for needle in ["kb/", "research.md", "decisions.md", "status.md", "paiku-pm", "paiku-dev", "paiku-qa", "Antigravity"] {
+        for needle in ["kb/", "research.md", "decisions.md", "status.md", "p-pm", "p-dev", "p-qa", "p-ceo", "p-grill", "p-helper", "Antigravity"] {
             assert!(feature.body.contains(needle), "p-feature-skill missing {needle}");
         }
+        let ceo = store.get_skill("skills/p-ceo/SKILL.md").unwrap().unwrap();
+        for needle in ["AGENTS.md", "CLAUDE.md", "spawn", "p-pm", "p-grill", "p-helper"] {
+            assert!(ceo.body.contains(needle), "p-ceo missing {needle}");
+        }
+        let grill = store.get_skill("skills/p-grill/SKILL.md").unwrap().unwrap();
+        for needle in ["clarify", "p-ceo", "p-pm", "done when"] {
+            assert!(grill.body.contains(needle), "p-grill missing {needle}");
+        }
         let helper = store.get_skill("skills/p-helper/SKILL.md").unwrap().unwrap();
-        for needle in ["search_context", "get_note", "list_shelves", "127.0.0.1:8787"] {
+        for needle in ["search_context", "get_note", "list_shelves", "127.0.0.1:8787", "maintenance", "p-ceo"] {
             assert!(helper.body.contains(needle), "p-helper missing {needle}");
+        }
+        let pm = store.get_skill("skills/p-pm/SKILL.md").unwrap().unwrap();
+        for needle in ["p-grill", "p-helper", "maintenance notes"] {
+            assert!(pm.body.contains(needle), "p-pm missing {needle}");
         }
     }
 
@@ -698,7 +755,7 @@ mod tests {
     fn default_seed_is_idempotent_and_keeps_user_edits() {
         let dir = tempfile::tempdir().unwrap();
         let store = SkillsStore::new(dir.path().to_path_buf());
-        assert_eq!(store.seed_default_skills().unwrap().len(), 3);
+        assert_eq!(store.seed_default_skills().unwrap().len(), 8);
         assert!(dir.path().join("_meta/default-skills.json").is_file());
 
         let helper = store.get_skill("skills/p-helper/SKILL.md").unwrap().unwrap();
@@ -715,7 +772,7 @@ mod tests {
         let after = store.get_skill(&helper.id).unwrap().unwrap();
         assert_eq!(after.body.trim(), "my custom helper");
         assert_eq!(after.path, "skills/p-helper/SKILL.md");
-        assert_eq!(store.list_skills().unwrap().len(), 3);
+        assert_eq!(store.list_skills().unwrap().len(), 8);
     }
 
     #[test]
@@ -726,7 +783,7 @@ mod tests {
         assert!(store.delete_skill("skills/p-writing-skill/SKILL.md").unwrap());
         store.ensure_skills_dir().unwrap();
         assert!(!store.skills_dir().join("p-writing-skill").exists());
-        assert_eq!(store.list_skills().unwrap().len(), 2);
+        assert_eq!(store.list_skills().unwrap().len(), 7);
     }
 
     #[test]
@@ -743,7 +800,10 @@ mod tests {
         fs::write(mine_dir.join("SKILL.md"), "# mine\n").unwrap();
 
         let written = store.seed_default_skills().unwrap();
-        assert_eq!(written, vec!["p-feature-skill"]);
+        assert_eq!(
+            written,
+            vec!["p-feature-skill", "p-ceo", "p-grill", "p-pm", "p-dev", "p-qa"]
+        );
         assert_eq!(fs::read_to_string(&mine_flat).unwrap(), "hand-written\n");
         assert!(!store.skills_dir().join("p-helper").exists());
         assert_eq!(fs::read_to_string(mine_dir.join("SKILL.md")).unwrap(), "# mine\n");

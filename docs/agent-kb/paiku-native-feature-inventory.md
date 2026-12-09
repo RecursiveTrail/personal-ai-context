@@ -135,7 +135,7 @@ Non-P0 caveats (do not pretend PASS): clean Ghostty `surface ok` on Metal-wedged
 | K3 | Pack skills **auto-symlink** into agent skill dirs | After pack load / Skills show, symlinks exist under `~/.claude/skills`, `~/.cursor/skills`, workspace `.cursor/skills`, `~/.agents/skills` (skip collisions) | **PASS** | 0.4.17 QA AC9 fresh HOME (all four dirs); real Mac `~/.claude/skills/p-helper.md` → pack |
 | K4 | In-app Link to… / Unlink CRUD chrome | — | **N/A (changed)** | Replaced by auto-symlink; no Link/Unlink UI |
 | K5 | Browse splitter (shared with Shelves) | Same as S3 | **PASS** | Shared `ui/browse.rs`; same AC3 evidence as S3 |
-| K6 | Default pack skills `p-writing-skill` / `p-helper` / `p-feature-skill` (0.4.17) | Fresh/ensured pack lists all three in Skills; user edits/deletes are not overwritten | **PASS** | QA AC9 fresh HOME + `_meta/default-skills.json`; host seed/idempotency tests; real pack seeded |
+| K6 | Default pack skills `p-writing-skill` / `p-helper` / `p-feature-skill` (0.4.17) + team `p-ceo` / `p-grill` / `p-pm` / `p-dev` / `p-qa` (0.4.20) | Fresh/ensured pack lists all eight in Skills; user edits/deletes are not overwritten | **PASS** | Host seed/idempotency tests (8 defaults); 0.4.17 QA for original three; 0.4.20 ships team skills |
 
 ---
 

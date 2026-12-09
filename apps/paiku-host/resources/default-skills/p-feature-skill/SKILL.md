@@ -38,12 +38,13 @@ Goal: <one sentence>.
 
 ## Pipeline
 
-1. **paiku-pm first:** write user stories with priority and "done when" acceptance in `kb/status.md` (table: ID | Priority | Story | Done when). Agree on them with the user before coding.
-2. **paiku-dev:** implement one story at a time; tests first when a contract changes; log decisions.
-3. **paiku-qa:** verify each story's "done when" with evidence (commands, screenshots); record PASS/FAIL in `kb/status.md`.
-4. Loop dev → qa until every story is PASS, then paiku-pm signs off.
+1. **p-grill** if the ask is vague — clarify goals / non-goals / done-when before locking stories.
+2. **p-ceo / p-pm:** write user stories with priority and "done when" acceptance in `kb/status.md` (table: ID | Priority | Story | Done when). Agree on them with the user before coding. `p-ceo` owns the brief; `p-pm` drives completion. Use **`p-helper`** for research into the pack and for **maintenance notes** after a large feature PASSes.
+3. **p-dev:** implement one story at a time; tests first when a contract changes; log decisions.
+4. **p-qa:** verify each story's "done when" with evidence (commands, screenshots); record PASS/FAIL in `kb/status.md`.
+5. Loop dev → qa until every story is PASS, then `p-pm` signs off (+ `p-helper` maintenance notes when the feature is large).
 
-Invoke the role skills by name (`paiku-pm`, `paiku-dev`, `paiku-qa`) in Cursor or Antigravity; if they are not installed, follow the same steps yourself.
+Invoke the role skills by name (`p-ceo`, `p-grill`, `p-pm`, `p-dev`, `p-qa`, `p-helper`) in Cursor or Antigravity; if they are not installed, follow the same steps yourself.
 
 ## Rules
 

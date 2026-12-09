@@ -4,6 +4,18 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.20] - 2026-12-09
+
+### Added
+
+- Bundled software-dev team skills (project-agnostic): **`p-ceo`**, **`p-grill`**, **`p-pm`**, **`p-dev`**, **`p-qa`** seeded as folder skills with the app.
+- **`p-grill`**: clarify vague work until goals / non-goals / done-when are clear.
+- **`p-ceo` / `p-pm`**: use **`p-helper`** for research and for **maintenance notes** after large features; invoke **`p-grill`** when the ask is vague.
+- **`p-helper`**: research-for-team and post-feature maintenance-notes guidance; pack notes prefer `shelves/`.
+- **`p-feature-skill`**: pipeline points at the `p-*` team (including grill/helper).
+
+Pack format: **unchanged** (seed list growth only).
+
 ## [0.4.19] - 2026-12-09
 
 ### Added

@@ -1,6 +1,8 @@
 # p-helper
 
-Use when the user asks you to remember, save, look up, or organize personal context — notes, shelves, preferences, or skills — in their Paiku / Personal OS pack.
+Use when the user — or **`p-ceo` / `p-pm`** — asks you to remember, save, look up, or organize context in their Paiku / Personal OS pack: preferences, research, feature knowledge, and **post-feature maintenance notes**.
+
+Also invoke when a feature/task needs **research** (search shelves first, then save durable findings) or when a **large feature** finishes and the team must leave notes so future change/maintenance is easy.
 
 ## Retrieve relevant info
 
@@ -38,13 +40,31 @@ updated: <ISO 8601 now>
 One durable fact, preference, or rule per note.
 ```
 
-- File goes in `<pack>/<shelf>/<kebab-title>.md`; `shelf` must match the folder.
+- File goes in `<pack>/shelves/<shelf>/<kebab-title>.md` (preferred); `shelf` must match the folder.
 - Keep notes atomic: one preference/routine/goal/rule per file. Update `updated` on every edit.
 - Search first; update an existing note instead of creating a duplicate.
 
+## Research for p-ceo / p-pm
+
+1. `search_context` / read shelves for anything already known about the topic.
+2. If the answer is in-repo only, summarize paths + facts; offer to **save** a note (shelf e.g. `work` or `ai-collaboration`) so the next session does not re-discover it.
+3. Quote note titles / paths you relied on.
+
+## Maintenance notes (after large features)
+
+When `p-ceo` or `p-pm` asks for lasting notes, save one atomic note (or a small set) covering:
+
+- What shipped (one paragraph)
+- Where it lives (paths / modules)
+- How to change or extend safely
+- How to verify (tests / smoke)
+- Pitfalls / non-obvious constraints
+
+Prefer shelf `work` (or the project’s equivalent). Tag e.g. `maintenance`, `feature:<slug>`.
+
 ## Create a shelf
 
-A shelf is a top-level folder in the pack (`<pack>/<shelf-name>/`, lowercase-kebab). Create it by saving the first note into it. Never use `_meta` or `skills` as a shelf.
+A shelf is a folder under `<pack>/shelves/<shelf-name>/` (lowercase-kebab; legacy top-level shelf folders may still exist). Create it by saving the first note into it. Never use `_meta` or `skills` as a shelf.
 
 ## Create a skill
 

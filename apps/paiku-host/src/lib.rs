@@ -358,14 +358,23 @@ mod tests {
         assert!(pack.join("shelves").is_dir());
         assert!(pack.join("_meta").is_dir());
         assert!(pack.join("skills").is_dir());
-        for slug in ["p-writing-skill", "p-helper", "p-feature-skill"] {
+        for slug in [
+            "p-writing-skill",
+            "p-helper",
+            "p-feature-skill",
+            "p-ceo",
+            "p-grill",
+            "p-pm",
+            "p-dev",
+            "p-qa",
+        ] {
             assert!(
                 pack.join("skills").join(slug).join("SKILL.md").is_file(),
                 "{slug}/SKILL.md"
             );
         }
         ensure_pack_layout(&pack).unwrap();
-        assert_eq!(SkillsStore::new(pack).list_skills().unwrap().len(), 3);
+        assert_eq!(SkillsStore::new(pack).list_skills().unwrap().len(), 8);
     }
 
     #[tokio::test]
@@ -390,8 +399,10 @@ mod tests {
         assert_eq!(host.pack_path().as_deref(), Some(pack.as_path()));
         assert!(pack.join("shelves").is_dir());
         assert!(pack.join("skills/p-helper/SKILL.md").is_file());
+        assert!(pack.join("skills/p-ceo/SKILL.md").is_file());
+        assert!(pack.join("skills/p-grill/SKILL.md").is_file());
         assert!(pack.join("_meta").is_dir());
-        assert_eq!(host.list_skills().unwrap().len(), 3);
+        assert_eq!(host.list_skills().unwrap().len(), 8);
     }
 
     #[tokio::test]
@@ -418,6 +429,11 @@ mod tests {
         assert!(titles.contains(&"p-helper"), "{titles:?}");
         assert!(titles.contains(&"p-writing-skill"), "{titles:?}");
         assert!(titles.contains(&"p-feature-skill"), "{titles:?}");
+        assert!(titles.contains(&"p-ceo"), "{titles:?}");
+        assert!(titles.contains(&"p-grill"), "{titles:?}");
+        assert!(titles.contains(&"p-pm"), "{titles:?}");
+        assert!(titles.contains(&"p-dev"), "{titles:?}");
+        assert!(titles.contains(&"p-qa"), "{titles:?}");
         // Existing user p-helper is untouched.
         assert_eq!(
             std::fs::read_to_string(pack2.join("skills/p-helper/SKILL.md")).unwrap(),
