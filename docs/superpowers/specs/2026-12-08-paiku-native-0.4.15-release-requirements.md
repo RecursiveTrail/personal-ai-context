@@ -22,6 +22,6 @@ Ship product Terminal = **PtyHub + libghostty-vt + AppKit** with **working scrol
 
 ## Acceptance
 
-- [ ] Release URL + DMG
-- [ ] Applications = 0.4.15
-- [ ] Gate PASS / ship lock lifted
+- [x] Release URL + DMG — https://github.com/RecursiveTrail/personal-ai-context/releases/tag/v0.4.15 (`Paiku_native_aarch64.dmg`)
+- [x] Applications = 0.4.15 — `/Applications/Paiku.app` codesign verify PASS
+- [x] Gate PASS / ship lock lifted — scroll QA AC1–AC4 PASS; user pre-approved; P0-RELEASE cleared
