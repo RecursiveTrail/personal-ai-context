@@ -4,6 +4,24 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.21] - 2026-12-09
+
+### Added
+
+- Terminal grid right-click / control-click context menu: **Copy** (when selection) + **Paste** (same path as ⌘V).
+- Preview file pills: **equal width**, truncated titles that do not overlap ×; tooltip shows full name.
+- Explorer context menu: Copy Path / Copy Relative Path, Add to Terminal, Reveal in Finder, Rename…, Delete…, **Open in Browser** (HTML / Markdown).
+- Preview context menu: **Open in Browser** for HTML / Markdown.
+- Explorer collapse control uses **dock-to-left / dock-to-right** style icons (not chevrons).
+- Chrome UI font: bundled **IBM Plex Sans** (TermView mono unchanged).
+
+### Known gaps
+
+- Shelves/Skills explorer menus share Terminal workspace handlers for some path ops (pack-root follow-up).
+- TermView still has no clickable http(s) / OSC 8 links.
+
+Pack format: **unchanged**.
+
 ## [0.4.20] - 2026-12-09
 
 ### Added

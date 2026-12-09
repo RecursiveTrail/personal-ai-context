@@ -48,6 +48,16 @@ if [[ ! -f "$ICON_SRC" ]]; then
 fi
 cp "$ICON_SRC" "$OUT/Contents/Resources/${ICON_NAME}.icns"
 
+# Chrome fonts (IBM Plex Sans) + icon license notes.
+if [[ -d "$ROOT/apps/paiku-native/resources/fonts" ]]; then
+  mkdir -p "$OUT/Contents/Resources/fonts"
+  cp -R "$ROOT/apps/paiku-native/resources/fonts/." "$OUT/Contents/Resources/fonts/"
+fi
+if [[ -d "$ROOT/apps/paiku-native/resources/icons" ]]; then
+  mkdir -p "$OUT/Contents/Resources/icons"
+  cp -R "$ROOT/apps/paiku-native/resources/icons/." "$OUT/Contents/Resources/icons/"
+fi
+
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/apps/paiku-native/Cargo.toml" | head -1)"
 cat > "$OUT/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

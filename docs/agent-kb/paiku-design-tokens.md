@@ -20,6 +20,8 @@ In-repo mini design system for **`apps/paiku-native`**. Not a third-party DS —
 
 `FONT_UI` 13 · `FONT_TREE` 12 · `FONT_SMALL` 11
 
+**UI face (0.4.21):** **IBM Plex Sans** (Regular / SemiBold / Bold OTFs under `apps/paiku-native/resources/fonts/`, OFL). Registered at launch via Core Text; chrome labels use `ui::fonts::ui_font` / `ui_font_bold`. TermView / code preview mono stay on Menlo / fixed-pitch prefs.
+
 ## Metrics
 
 `ROW_H` 22 · `CHROME_BTN_H` 28 · `TAB_H` 30 · `TREE_WIDTH` 260 · `PREVIEW_WIDTH` 280 · `TREE_INDENT` 14

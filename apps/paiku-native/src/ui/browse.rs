@@ -167,6 +167,9 @@ impl PackBrowseController {
         // Dedicated select selector per surface (Skills/Shelves/Terminal) — avoids
         // route-dispatch misses and never uses performSelector for void actions.
         self.file_tree.wire_target_action(target, select_sel);
+        if let Some(mtm) = MainThreadMarker::new() {
+            self.file_tree.install_context_menu(mtm, target);
+        }
         self.split.set_target(target);
     }
 

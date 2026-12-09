@@ -46,7 +46,7 @@ const RESUME_SHELL_MAX_WAIT: Duration = Duration::from_secs(8);
 pub struct TerminalController {
     pub root: Retained<NSView>,
     panes: Retained<NSView>,
-    file_tree: FileTreePanel,
+    pub(crate) file_tree: FileTreePanel,
     preview_scroll: Retained<NSScrollView>,
     preview: Retained<NSTextView>,
     toolbar: Retained<NSView>,
@@ -346,6 +346,7 @@ impl TerminalController {
         self.split_preview.set_target(target);
         self.install_preview_context_menu(target);
         self.file_tree.wire_target(target);
+        self.file_tree.install_context_menu(self.mtm, target);
         self.rebuild_tabs();
         self.reload_tree();
     }
@@ -375,6 +376,15 @@ impl TerminalController {
             copy.setTarget(Some(target));
             self.preview_menu.addItem(&copy);
 
+            let browser = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Open in Browser"),
+                Some(sel!(termPreviewOpenBrowser:)),
+                &NSString::from_str(""),
+            );
+            browser.setTarget(Some(target));
+            self.preview_menu.addItem(&browser);
+
             self.preview_menu.addItem(&NSMenuItem::separatorItem(mtm));
 
             let close = NSMenuItem::initWithTitle_action_keyEquivalent(
@@ -386,6 +396,7 @@ impl TerminalController {
             close.setTarget(Some(target));
             self.preview_menu.addItem(&close);
 
+            self.preview_menu.setAutoenablesItems(true);
             self.preview.setMenu(Some(&self.preview_menu));
         }
     }
@@ -1385,13 +1396,17 @@ impl TerminalController {
         let prefs = terminal_prefs::load_prefs();
         let wb = crate::ui::theme::get_preset(&prefs.workbench_theme_id);
         let mut x = 6.0;
+        let w = tokens::PREVIEW_TAB_W;
+        let close_w = tokens::PREVIEW_TAB_CLOSE_W;
         for (i, path) in self.open_previews.iter().enumerate() {
             let base = path.rsplit('/').next().unwrap_or(path);
             let selected = Some(path) == active.as_ref();
-            let w = (base.len() as f64 * 7.2 + 40.0).clamp(76.0, 168.0);
+            // Reserve trailing × column so the title never paints under the close control.
+            let title_max_chars = ((w - close_w - 16.0) / 7.2).floor().max(4.0) as usize;
+            let label = truncate_ellipsis(base, title_max_chars);
             let btn = pill_button(
                 self.mtm,
-                base,
+                &label,
                 NSRect::new(NSPoint::new(x, 3.0), NSSize::new(w, 24.0)),
             );
             style_session_pill(
@@ -1404,7 +1419,10 @@ impl TerminalController {
             let close_btn = chrome_button(
                 self.mtm,
                 "×",
-                NSRect::new(NSPoint::new(x + w - 21.0, 6.0), NSSize::new(18.0, 18.0)),
+                NSRect::new(
+                    NSPoint::new(x + w - close_w - 3.0, 6.0),
+                    NSSize::new(close_w, 18.0),
+                ),
             );
             tint_chrome_button(
                 &close_btn,
@@ -1417,6 +1435,12 @@ impl TerminalController {
             unsafe {
                 btn.setTag((i as isize) + 1);
                 close_btn.setTag((i as isize) + 1);
+                let tip = if base != label.as_str() {
+                    format!("{base}\n{path}")
+                } else {
+                    path.clone()
+                };
+                let _: () = msg_send![&*btn, setToolTip: &*NSString::from_str(&tip)];
                 let _: () = msg_send![&*close_btn, setToolTip: &*NSString::from_str("Close preview tab")];
                 if let Some(target) = self.tab_target {
                     btn.setTarget(Some(&*target));
@@ -1544,7 +1568,11 @@ impl TerminalController {
     }
 
     pub fn copy_selected_path(&self, absolute: bool) {
-        let Some(rel) = self.selected_tree_path() else {
+        let Some((rel, _)) = self
+            .file_tree
+            .context_target()
+            .or_else(|| self.selected_rel.clone().map(|r| (r, false)))
+        else {
             return;
         };
         let text = if absolute {
@@ -1559,7 +1587,11 @@ impl TerminalController {
     }
 
     pub fn reveal_selected(&self) {
-        let Some(rel) = self.selected_tree_path() else {
+        let Some((rel, _)) = self
+            .file_tree
+            .context_target()
+            .or_else(|| self.selected_rel.clone().map(|r| (r, false)))
+        else {
             return;
         };
         let Some(root) = self.state.workspace_cwd.lock().clone() else {
@@ -1569,6 +1601,165 @@ impl TerminalController {
         let _ = std::process::Command::new("open")
             .args(["-R", &path.display().to_string()])
             .status();
+    }
+
+    pub fn tree_add_to_terminal(&self) {
+        let Some((rel, is_dir)) = self.file_tree.context_target() else {
+            return;
+        };
+        let Some(root) = self.state.workspace_cwd.lock().clone() else {
+            return;
+        };
+        if is_dir {
+            let abs = root.join(&rel);
+            self.inject_to_focused(&format!("cd {}\n", shell_single_quote(&abs.display().to_string())));
+        } else {
+            self.inject_to_focused(&format!(" {rel} "));
+        }
+    }
+
+    /// True when the tree context target is an HTML/Markdown file.
+    pub fn tree_browser_openable(&self) -> bool {
+        self.file_tree
+            .context_target()
+            .is_some_and(|(rel, is_dir)| !is_dir && is_browser_openable_path(&rel))
+    }
+
+    pub fn preview_browser_openable(&self) -> bool {
+        self.selected_rel
+            .as_ref()
+            .is_some_and(|p| is_browser_openable_path(p))
+    }
+
+    /// Open tree context file in the user's default browser / OS handler.
+    pub fn tree_open_in_browser(&self) -> Result<(), String> {
+        let (rel, is_dir) = self
+            .file_tree
+            .context_target()
+            .ok_or_else(|| "No file selected".to_string())?;
+        if is_dir {
+            return Err("Folders cannot be opened in a browser".into());
+        }
+        if !is_browser_openable_path(&rel) {
+            return Err("Only HTML and Markdown files can be opened in a browser".into());
+        }
+        let root = self
+            .state
+            .workspace_cwd
+            .lock()
+            .clone()
+            .ok_or_else(|| "No workspace folder".to_string())?;
+        let abs = confine_under(&root, &rel)?;
+        if !abs.is_file() {
+            return Err(format!("File not found: {}", abs.display()));
+        }
+        open_path_default(&abs)
+    }
+
+    pub fn preview_open_in_browser(&self) -> Result<(), String> {
+        let rel = self
+            .selected_rel
+            .clone()
+            .ok_or_else(|| "No preview file".to_string())?;
+        if !is_browser_openable_path(&rel) {
+            return Err("Only HTML and Markdown files can be opened in a browser".into());
+        }
+        let root = self
+            .state
+            .workspace_cwd
+            .lock()
+            .clone()
+            .ok_or_else(|| "No workspace folder".to_string())?;
+        let abs = confine_under(&root, &rel)?;
+        if !abs.is_file() {
+            return Err(format!("File not found: {}", abs.display()));
+        }
+        open_path_default(&abs)
+    }
+
+    /// Rename outline target; returns Err for UI alert.
+    pub fn tree_rename(&mut self, new_name: &str) -> Result<(), String> {
+        let (rel, _) = self
+            .file_tree
+            .context_target()
+            .ok_or_else(|| "No file selected".to_string())?;
+        let root = self
+            .state
+            .workspace_cwd
+            .lock()
+            .clone()
+            .ok_or_else(|| "No workspace folder".to_string())?;
+        let new_name = new_name.trim();
+        if new_name.is_empty() || new_name.contains('/') || new_name.contains('\\') || new_name == "." || new_name == ".." {
+            return Err("Invalid name".into());
+        }
+        let from = confine_under(&root, &rel)?;
+        let parent = from
+            .parent()
+            .ok_or_else(|| "No parent directory".to_string())?
+            .to_path_buf();
+        let to = parent.join(new_name);
+        if to.exists() {
+            return Err(format!("{} already exists", new_name));
+        }
+        std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+        // Update open preview paths if needed.
+        let new_rel = to
+            .strip_prefix(&root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| new_name.to_string());
+        for p in self.open_previews.iter_mut() {
+            if p == &rel {
+                *p = new_rel.clone();
+            } else if let Some(rest) = p.strip_prefix(&(rel.clone() + "/")) {
+                *p = format!("{new_rel}/{rest}");
+            }
+        }
+        if self.selected_rel.as_deref() == Some(rel.as_str()) {
+            self.selected_rel = Some(new_rel.clone());
+        }
+        self.reload_tree();
+        self.rebuild_preview_tabs();
+        self.sync_preview_session();
+        Ok(())
+    }
+
+    pub fn tree_delete(&mut self) -> Result<(), String> {
+        let (rel, is_dir) = self
+            .file_tree
+            .context_target()
+            .ok_or_else(|| "No file selected".to_string())?;
+        let root = self
+            .state
+            .workspace_cwd
+            .lock()
+            .clone()
+            .ok_or_else(|| "No workspace folder".to_string())?;
+        let path = confine_under(&root, &rel)?;
+        if is_dir {
+            std::fs::remove_dir_all(&path).map_err(|e| e.to_string())?;
+        } else {
+            std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+        }
+        self.open_previews
+            .retain(|p| p != &rel && !p.starts_with(&(rel.clone() + "/")));
+        if self
+            .selected_rel
+            .as_ref()
+            .is_some_and(|s| s == &rel || s.starts_with(&(rel.clone() + "/")))
+        {
+            self.selected_rel = self.open_previews.last().cloned();
+            if let Some(next) = self.selected_rel.clone() {
+                self.preview_file(&next);
+            } else {
+                preview_text::set_plain_preview(&self.preview, "");
+            }
+        }
+        self.reload_tree();
+        self.rebuild_preview_tabs();
+        self.sync_preview_session();
+        self.relayout();
+        Ok(())
     }
 
     fn line_ref_from_preview(&self) -> Option<String> {
@@ -1677,8 +1868,88 @@ impl TerminalController {
     }
 }
 
+/// Extensions that may be opened with the OS default browser / handler.
+pub fn is_browser_openable_path(path: &str) -> bool {
+    let ext = path
+        .rsplit('/')
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "html" | "htm" | "md" | "markdown" | "mdx"
+    )
+}
+
+fn open_path_default(path: &std::path::Path) -> Result<(), String> {
+    std::process::Command::new("open")
+        .arg(path)
+        .status()
+        .map_err(|e| e.to_string())
+        .and_then(|st| {
+            if st.success() {
+                Ok(())
+            } else {
+                Err(format!("open failed with status {st}"))
+            }
+        })
+}
+
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn confine_under(root: &std::path::Path, rel: &str) -> Result<std::path::PathBuf, String> {
+    let rel = rel.replace('\\', "/");
+    if rel.is_empty()
+        || rel.starts_with('/')
+        || rel.split('/').any(|p| p.is_empty() || p == "." || p == "..")
+    {
+        return Err("Invalid path".into());
+    }
+    let joined = root.join(&rel);
+    let root_c = root
+        .canonicalize()
+        .unwrap_or_else(|_| root.to_path_buf());
+    let joined_c = joined
+        .canonicalize()
+        .unwrap_or_else(|_| joined.clone());
+    if !joined_c.starts_with(&root_c) {
+        return Err("Path escapes workspace".into());
+    }
+    Ok(joined)
+}
+
+fn truncate_ellipsis(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if max_chars == 0 {
+        return String::new();
+    }
+    if count <= max_chars {
+        return s.to_string();
+    }
+    let keep = max_chars.saturating_sub(1).max(1);
+    let mut out: String = s.chars().take(keep).collect();
+    out.push('…');
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{is_browser_openable_path, truncate_ellipsis};
+
+    #[test]
+    fn browser_openable_extensions() {
+        assert!(is_browser_openable_path("docs/index.HTML"));
+        assert!(is_browser_openable_path("readme.md"));
+        assert!(is_browser_openable_path("x.markdown"));
+        assert!(is_browser_openable_path("a/b/c.mdx"));
+        assert!(!is_browser_openable_path("src/main.rs"));
+        assert!(!is_browser_openable_path("folder"));
+        assert!(!is_browser_openable_path("notes.txt"));
+    }
+
     #[test]
     fn terminal_chrome_has_no_engine_brand_status() {
         let src = include_str!("terminal.rs");
@@ -1686,5 +1957,15 @@ mod tests {
         assert!(!src.contains(&brand_status));
         let brand_ident = ["is_", "engine"].concat();
         assert!(!src.contains(&brand_ident));
+    }
+
+    #[test]
+    fn preview_pill_label_truncates_without_exceeding_budget() {
+        assert_eq!(truncate_ellipsis("short.rs", 20), "short.rs");
+        let long = "very-long-file-name-that-overlaps.rs";
+        let t = truncate_ellipsis(long, 12);
+        assert!(t.ends_with('…'));
+        assert!(t.chars().count() <= 12);
+        assert_ne!(t, long);
     }
 }

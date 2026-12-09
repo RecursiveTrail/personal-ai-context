@@ -1,0 +1,5 @@
+Material Symbols icons (dock_to_left / dock_to_right derived outlines)
+Copyright Google LLC
+Licensed under the Apache License, Version 2.0
+https://www.apache.org/licenses/LICENSE-2.0
+https://fonts.google.com/icons

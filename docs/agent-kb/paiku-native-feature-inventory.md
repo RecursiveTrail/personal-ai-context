@@ -136,6 +136,7 @@ Non-P0 caveats (do not pretend PASS): clean Ghostty `surface ok` on Metal-wedged
 | K4 | In-app Link to… / Unlink CRUD chrome | — | **N/A (changed)** | Replaced by auto-symlink; no Link/Unlink UI |
 | K5 | Browse splitter (shared with Shelves) | Same as S3 | **PASS** | Shared `ui/browse.rs`; same AC3 evidence as S3 |
 | K6 | Default pack skills `p-writing-skill` / `p-helper` / `p-feature-skill` (0.4.17) + team `p-ceo` / `p-grill` / `p-pm` / `p-dev` / `p-qa` (0.4.20) | Fresh/ensured pack lists all eight in Skills; user edits/deletes are not overwritten | **PASS** | Host seed/idempotency tests (8 defaults); 0.4.17 QA for original three; 0.4.20 ships team skills |
+| T17 | TermView right-click Copy/Paste; equal preview pills; explorer context menu + Open in Browser; dock icons; IBM Plex (0.4.21) | Paste/copy from menu; pills don’t overlap ×; tree Open in Browser for html/md; collapse dock icons; chrome Plex | **PASS** | Unit tests (truncate, browser ext); host/native cargo test; known gap: Shelves/Skills path ops still Terminal-rooted |
 
 ---
 

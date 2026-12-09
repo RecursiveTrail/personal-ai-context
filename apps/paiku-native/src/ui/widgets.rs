@@ -2,10 +2,12 @@ use objc2::encode::{Encoding, RefEncode};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send, MainThreadMarker, MainThreadOnly};
+// `class!` / `AnyObject` used by dock template NSImage alloc.
 use objc2_app_kit::{
-    NSBezelStyle, NSButton, NSColor, NSFont, NSImage, NSScrollView, NSTextField, NSTextView, NSView,
+    NSBezelStyle, NSBezierPath, NSButton, NSColor, NSFont, NSImage, NSScrollView, NSTextField,
+    NSTextView, NSView,
 };
-use objc2_foundation::{NSRect, NSSize, NSString};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use super::colors;
 use super::theme::Rgb;
@@ -117,7 +119,7 @@ pub fn label(mtm: MainThreadMarker, text: &str, frame: NSRect) -> Retained<NSTex
         field.setDrawsBackground(false);
         field.setEditable(false);
         field.setSelectable(false);
-        field.setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_UI)));
+        field.setFont(Some(&super::fonts::ui_font(tokens::FONT_UI)));
         field.setTextColor(Some(&colors::ink()));
     }
     field
@@ -131,7 +133,7 @@ pub fn chrome_button(mtm: MainThreadMarker, title: &str, frame: NSRect) -> Retai
         btn.setTitle(&NSString::from_str(title));
         btn.setBezelStyle(NSBezelStyle::Inline);
         btn.setBordered(false);
-        btn.setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_UI)));
+        btn.setFont(Some(&super::fonts::ui_font(tokens::FONT_UI)));
         btn.setContentTintColor(Some(&colors::ink()));
     }
     btn
@@ -163,13 +165,13 @@ pub fn style_pill_tab(btn: &NSButton, selected: bool, ink: Rgb, muted: Rgb, surf
     let view: &NSView = btn;
     if selected {
         unsafe {
-            btn.setFont(Some(&NSFont::boldSystemFontOfSize(tokens::FONT_UI)));
+            btn.setFont(Some(&super::fonts::ui_font_bold(tokens::FONT_UI)));
         }
         tint_chrome_button(btn, surface);
         paint_pill_styled(view, ink, None, h);
     } else {
         unsafe {
-            btn.setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_UI)));
+            btn.setFont(Some(&super::fonts::ui_font(tokens::FONT_UI)));
         }
         tint_chrome_button(btn, muted);
         let quiet = Rgb {
@@ -188,7 +190,7 @@ pub fn style_session_pill(btn: &NSButton, selected: bool, ink: Rgb, muted: Rgb, 
     let view: &NSView = btn;
     if selected {
         unsafe {
-            btn.setFont(Some(&NSFont::boldSystemFontOfSize(tokens::FONT_TREE)));
+            btn.setFont(Some(&super::fonts::ui_font_bold(tokens::FONT_TREE)));
         }
         tint_chrome_button(btn, ink);
         let fill = Rgb {
@@ -204,7 +206,7 @@ pub fn style_session_pill(btn: &NSButton, selected: bool, ink: Rgb, muted: Rgb, 
         paint_pill_styled(view, fill, Some(border), h);
     } else {
         unsafe {
-            btn.setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_TREE)));
+            btn.setFont(Some(&super::fonts::ui_font(tokens::FONT_TREE)));
         }
         tint_chrome_button(btn, muted);
         let quiet = Rgb {
@@ -243,13 +245,54 @@ pub fn apply_symbol_icon(btn: &NSButton, symbol: &str, accessibility: &str) {
     }
 }
 
-/// Explorer Collapse (◀) vs Expand (▶) icons.
+/// Explorer Collapse (`dock_to_left`) vs Expand (`dock_to_right`) — Material-style templates.
 pub fn apply_explorer_collapse_icon(btn: &NSButton, collapsed: bool) {
-    if collapsed {
-        apply_symbol_icon(btn, "chevron.right", "Expand explorer");
+    let (img, tip) = if collapsed {
+        (dock_template_image(false), "Expand explorer")
     } else {
-        apply_symbol_icon(btn, "chevron.left", "Collapse explorer");
+        (dock_template_image(true), "Collapse explorer")
+    };
+    unsafe {
+        btn.setTitle(&NSString::from_str(""));
+        btn.setImage(Some(&img));
+        let _: () = msg_send![btn, setImagePosition: 2u64]; // NSImageOnly
+        let _: () = msg_send![btn, setToolTip: &*NSString::from_str(tip)];
     }
+}
+
+/// Drawn Material-like dock_to_left (`to_left=true`) / dock_to_right template (18×18).
+fn dock_template_image(to_left: bool) -> Retained<NSImage> {
+    let size = NSSize::new(18.0, 18.0);
+    let img = unsafe {
+        let alloc: *mut AnyObject = msg_send![class!(NSImage), alloc];
+        let init: *mut AnyObject = msg_send![alloc, initWithSize: size];
+        Retained::<NSImage>::from_raw(init as *mut NSImage).expect("NSImage initWithSize")
+    };
+    unsafe {
+        let _: bool = msg_send![&*img, lockFocus];
+    }
+    // Outer rounded rect (panel)
+    let frame = NSRect::new(NSPoint::new(1.5, 1.5), NSSize::new(15.0, 15.0));
+    let path = unsafe { NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(frame, 2.0, 2.0) };
+    unsafe {
+        NSColor::blackColor().setStroke();
+        path.setLineWidth(1.25);
+        path.stroke();
+    }
+    // Docked strip on left or right
+    let strip = if to_left {
+        NSRect::new(NSPoint::new(2.5, 2.5), NSSize::new(4.5, 13.0))
+    } else {
+        NSRect::new(NSPoint::new(11.0, 2.5), NSSize::new(4.5, 13.0))
+    };
+    unsafe {
+        NSColor::blackColor().setFill();
+        let fill = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(strip, 1.0, 1.0);
+        fill.fill();
+        let _: () = msg_send![&*img, unlockFocus];
+        let _: () = msg_send![&*img, setTemplate: true];
+    }
+    img
 }
 
 /// Primary action control — clearer bezel for Copy / Save / Create.

@@ -57,6 +57,9 @@ pub const TAB_H: f64 = 30.0;
 pub const TREE_WIDTH: f64 = 260.0;
 pub const PREVIEW_WIDTH: f64 = 280.0;
 pub const TREE_INDENT: f64 = 14.0;
+/// Fixed preview-file pill width (title truncates; × reserved at trailing edge).
+pub const PREVIEW_TAB_W: f64 = 128.0;
+pub const PREVIEW_TAB_CLOSE_W: f64 = 18.0;
 
 pub fn cream() -> Retained<NSColor> {
     unsafe { NSColor::colorWithCalibratedRed_green_blue_alpha(CREAM_R, CREAM_G, CREAM_B, 1.0) }

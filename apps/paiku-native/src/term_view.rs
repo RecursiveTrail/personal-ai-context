@@ -8,10 +8,13 @@
 use crate::pty_term::PtyHub;
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
-use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{
+    class, define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly,
+};
+use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSBezierPath, NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSFont, NSResponder,
-    NSStringDrawing, NSView,
+    NSBezierPath, NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSFont, NSMenu, NSMenuItem,
+    NSResponder, NSStringDrawing, NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use parking_lot::Mutex;
@@ -1010,6 +1013,15 @@ define_class!(
                     eprintln!("paiku termview step=mouseDown reason=no_window");
                     return;
                 }
+                // Control-click is the trackpad secondary-click → context menu, not a drag.
+                let flags = event.modifierFlags();
+                if flags.contains(NSEventModifierFlags::Control)
+                    && !flags.contains(NSEventModifierFlags::Command)
+                {
+                    self.claim_focus();
+                    self.popup_edit_menu(event);
+                    return;
+                }
                 self.claim_focus();
                 self.clear_selection();
                 self.ivars().drag_origin.set(Some(self.grid_pos(event)));
@@ -1019,6 +1031,32 @@ define_class!(
             {
                 eprintln!("paiku termview step=mouseDown reason=panic_suppressed");
             }
+        }
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, event: &NSEvent) {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if self.ns().isHidden() || self.ns().window().is_none() {
+                    return;
+                }
+                // Do not clear selection — Copy needs it.
+                self.claim_focus();
+                self.popup_edit_menu(event);
+            }))
+            .is_err()
+            {
+                eprintln!("paiku termview step=rightMouseDown reason=panic_suppressed");
+            }
+        }
+
+        #[unsafe(method(termCopySelection:))]
+        fn term_copy_selection_action(&self, _sender: Option<&AnyObject>) {
+            self.copy_selection();
+        }
+
+        #[unsafe(method(termPasteFromMenu:))]
+        fn term_paste_from_menu_action(&self, _sender: Option<&AnyObject>) {
+            self.paste();
         }
 
         #[unsafe(method(mouseDragged:))]
@@ -1215,6 +1253,62 @@ impl TermView {
             if let Err(err) = paiku_host::clipboard::write_text(text) {
                 eprintln!("paiku term_view copy failed err={err}");
             }
+        }
+    }
+
+    /// Right-click / control-click: Copy (if selection) + Paste (same path as ⌘V).
+    fn popup_edit_menu(&self, event: &NSEvent) {
+        let mtm = MainThreadMarker::from(self);
+        let menu = NSMenu::new(mtm);
+        unsafe {
+            menu.setAutoenablesItems(false);
+        }
+        let has_sel = self.ivars().selection.get().is_some_and(|s| {
+            let Some(id) = self.ivars().active.borrow().clone() else {
+                return false;
+            };
+            let Ok(grids) = self.ivars().grids.try_borrow() else {
+                return false;
+            };
+            let Some(vt) = grids.get(&id) else {
+                return false;
+            };
+            !selection_text(&vt.snapshot(), &s).is_empty()
+        });
+        let paste_ok = {
+            let mode = paiku_host::terminal_prefs::load_prefs().clipboard_access;
+            mode != "deny"
+                && paiku_host::clipboard::read_text()
+                    .map(|t| !t.is_empty())
+                    .unwrap_or(false)
+        };
+        unsafe {
+            let copy = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Copy"),
+                Some(sel!(termCopySelection:)),
+                &NSString::from_str(""),
+            );
+            copy.setTarget(Some(self));
+            copy.setEnabled(has_sel);
+            menu.addItem(&copy);
+
+            let paste = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Paste"),
+                Some(sel!(termPasteFromMenu:)),
+                &NSString::from_str(""),
+            );
+            paste.setTarget(Some(self));
+            paste.setEnabled(paste_ok);
+            menu.addItem(&paste);
+
+            let _: bool = msg_send![
+                class!(NSMenu),
+                popUpContextMenu: &*menu,
+                withEvent: event,
+                forView: self.ns()
+            ];
         }
     }
 

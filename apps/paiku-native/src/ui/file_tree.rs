@@ -11,8 +11,8 @@ use objc2::{
     define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
-    NSControlTextEditingDelegate, NSOutlineView, NSOutlineViewDataSource, NSOutlineViewDelegate,
-    NSScrollView, NSTableColumn, NSTableViewStyle, NSView,
+    NSControlTextEditingDelegate, NSMenu, NSMenuItem, NSOutlineView, NSOutlineViewDataSource,
+    NSOutlineViewDelegate, NSScrollView, NSTableColumn, NSTableViewStyle, NSView,
 };
 use objc2_foundation::{
     NSIndexSet, NSInteger, NSNotification, NSPoint, NSRect, NSSize, NSString,
@@ -489,6 +489,72 @@ impl FileTreePanel {
 
     pub fn take_pending_selection(&self) -> Option<(String, bool)> {
         self.source.take_pending()
+    }
+
+    /// Path for the outline clicked row (context menu) or selected row.
+    pub fn context_target(&self) -> Option<(String, bool)> {
+        unsafe {
+            let clicked: NSInteger = msg_send![&*self.outline, clickedRow];
+            let row = if clicked >= 0 {
+                clicked
+            } else {
+                self.outline.selectedRow()
+            };
+            self.path_at_row(row)
+        }
+    }
+
+    pub fn path_at_row(&self, row: NSInteger) -> Option<(String, bool)> {
+        if row < 0 {
+            return None;
+        }
+        unsafe {
+            let item: Option<&AnyObject> = msg_send![&*self.outline, itemAtRow: row];
+            let item = item?;
+            let ti = &*(item as *const AnyObject as *const TreeItem);
+            Some((ti.path(), ti.is_dir()))
+        }
+    }
+
+    /// Install explorer context menu (Copy Path / Rename / Delete / …).
+    pub fn install_context_menu(&self, mtm: MainThreadMarker, target: &AnyObject) {
+        let menu = NSMenu::new(mtm);
+        unsafe {
+            // Auto-enable so AppDelegate validateMenuItem can gate Open in Browser.
+            menu.setAutoenablesItems(true);
+            let items = [
+                ("Copy Path", sel!(termTreeCopyAbs:)),
+                ("Copy Relative Path", sel!(termTreeCopyRel:)),
+                ("Add to Terminal", sel!(termTreeAddToTerminal:)),
+                ("Reveal in Finder", sel!(termTreeReveal:)),
+                ("Open in Browser", sel!(termTreeOpenBrowser:)),
+            ];
+            for (title, action) in items {
+                let item = NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &NSString::from_str(title),
+                    Some(action),
+                    &NSString::from_str(""),
+                );
+                item.setTarget(Some(target));
+                menu.addItem(&item);
+            }
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+            for (title, action) in [
+                ("Rename…", sel!(termTreeRename:)),
+                ("Delete…", sel!(termTreeDelete:)),
+            ] {
+                let item = NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &NSString::from_str(title),
+                    Some(action),
+                    &NSString::from_str(""),
+                );
+                item.setTarget(Some(target));
+                menu.addItem(&item);
+            }
+            self.outline.setMenu(Some(&menu));
+        }
     }
 
     pub fn clear_selection(&self) {

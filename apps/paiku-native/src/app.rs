@@ -542,6 +542,26 @@ define_class!(
                 item.setEnabled(enabled);
                 return enabled.into();
             }
+            if action == Some(sel!(termTreeOpenBrowser:)) {
+                let enabled = self
+                    .ivars()
+                    .terminal
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|t| t.tree_browser_openable());
+                item.setEnabled(enabled);
+                return enabled.into();
+            }
+            if action == Some(sel!(termPreviewOpenBrowser:)) {
+                let enabled = self
+                    .ivars()
+                    .terminal
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|t| t.preview_browser_openable());
+                item.setEnabled(enabled);
+                return enabled.into();
+            }
             true.into()
         }
 
@@ -917,6 +937,54 @@ define_class!(
                 t.reveal_selected();
             }
         }
+        #[unsafe(method(termTreeCopyAbs:))]
+        fn term_tree_copy_abs(&self, _sender: Option<&AnyObject>) {
+            if let Some(t) = self.ivars().terminal.borrow().as_ref() {
+                t.copy_selected_path(true);
+            }
+        }
+        #[unsafe(method(termTreeCopyRel:))]
+        fn term_tree_copy_rel(&self, _sender: Option<&AnyObject>) {
+            if let Some(t) = self.ivars().terminal.borrow().as_ref() {
+                t.copy_selected_path(false);
+            }
+        }
+        #[unsafe(method(termTreeReveal:))]
+        fn term_tree_reveal(&self, _sender: Option<&AnyObject>) {
+            if let Some(t) = self.ivars().terminal.borrow().as_ref() {
+                t.reveal_selected();
+            }
+        }
+        #[unsafe(method(termTreeAddToTerminal:))]
+        fn term_tree_add_to_terminal(&self, _sender: Option<&AnyObject>) {
+            if let Some(t) = self.ivars().terminal.borrow().as_ref() {
+                t.tree_add_to_terminal();
+            }
+        }
+        #[unsafe(method(termTreeRename:))]
+        fn term_tree_rename(&self, _sender: Option<&AnyObject>) {
+            self.prompt_tree_rename();
+        }
+        #[unsafe(method(termTreeDelete:))]
+        fn term_tree_delete(&self, _sender: Option<&AnyObject>) {
+            self.confirm_tree_delete();
+        }
+        #[unsafe(method(termTreeOpenBrowser:))]
+        fn term_tree_open_browser(&self, _sender: Option<&AnyObject>) {
+            if let Some(t) = self.ivars().terminal.borrow().as_ref() {
+                if let Err(err) = t.tree_open_in_browser() {
+                    show_alert("Open in Browser", &err);
+                }
+            }
+        }
+        #[unsafe(method(termPreviewOpenBrowser:))]
+        fn term_preview_open_browser(&self, _sender: Option<&AnyObject>) {
+            if let Some(t) = self.ivars().terminal.borrow().as_ref() {
+                if let Err(err) = t.preview_open_in_browser() {
+                    show_alert("Open in Browser", &err);
+                }
+            }
+        }
         #[unsafe(method(termOpenFile:))]
         fn term_open_file(&self, _sender: Option<&AnyObject>) {
             if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
@@ -1007,6 +1075,7 @@ impl AppDelegate {
     fn bootstrap(&self) {
         self.ivars().bootstrapping.set(true);
         let mtm = MainThreadMarker::from(self);
+        crate::ui::fonts::register_paiku_fonts();
         let runtime = match tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -4087,6 +4156,97 @@ fn show_alert(title: &str, message: &str) {
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(message));
     alert.runModal();
+}
+
+impl AppDelegate {
+    fn prompt_tree_rename(&self) {
+        let mtm = MainThreadMarker::from(self);
+        let current = self
+            .ivars()
+            .terminal
+            .borrow()
+            .as_ref()
+            .and_then(|t| t.file_tree.context_target())
+            .map(|(rel, _)| {
+                rel.rsplit('/')
+                    .next()
+                    .unwrap_or(rel.as_str())
+                    .to_string()
+            })
+            .unwrap_or_default();
+        if current.is_empty() {
+            show_alert("Rename", "Select a file or folder first.");
+            return;
+        }
+        let alert = objc2_app_kit::NSAlert::new(mtm);
+        alert.setMessageText(&NSString::from_str("Rename"));
+        alert.setInformativeText(&NSString::from_str("Enter a new name (same folder)."));
+        alert.addButtonWithTitle(&NSString::from_str("Rename"));
+        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        let field = unsafe {
+            let f = objc2_app_kit::NSTextField::alloc(mtm);
+            let f: Retained<objc2_app_kit::NSTextField> = msg_send![
+                f,
+                initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(280.0, 24.0))
+            ];
+            f.setStringValue(&NSString::from_str(&current));
+            f
+        };
+        alert.setAccessoryView(Some(&field));
+        let response = alert.runModal();
+        if response != NSModalResponseOK && response != 1000 {
+            // 1000 = first button typically
+            if response != 1000 {
+                return;
+            }
+        }
+        // First button is Rename (NSAlertFirstButtonReturn = 1000).
+        if response != 1000 {
+            return;
+        }
+        let new_name = field.stringValue().to_string();
+        if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+            if let Some(t) = slot.as_mut() {
+                if let Err(err) = t.tree_rename(&new_name) {
+                    show_alert("Rename", &err);
+                }
+            }
+        }
+    }
+
+    fn confirm_tree_delete(&self) {
+        let target = self
+            .ivars()
+            .terminal
+            .borrow()
+            .as_ref()
+            .and_then(|t| t.file_tree.context_target());
+        let Some((rel, is_dir)) = target else {
+            show_alert("Delete", "Select a file or folder first.");
+            return;
+        };
+        let mtm = MainThreadMarker::from(self);
+        let alert = objc2_app_kit::NSAlert::new(mtm);
+        alert.setMessageText(&NSString::from_str("Delete"));
+        let msg = if is_dir {
+            format!("Delete folder “{rel}” and its contents? This cannot be undone.")
+        } else {
+            format!("Delete “{rel}”? This cannot be undone.")
+        };
+        alert.setInformativeText(&NSString::from_str(&msg));
+        alert.addButtonWithTitle(&NSString::from_str("Delete"));
+        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        if alert.runModal() != 1000 {
+            return;
+        }
+        if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+            if let Some(t) = slot.as_mut() {
+                if let Err(err) = t.tree_delete() {
+                    show_alert("Delete", &err);
+                }
+            }
+        }
+    }
 }
 
 /// Check `path.is_dir()` within `timeout` (`None` = timed out, avoids sleeping USB volumes blocking launch).
