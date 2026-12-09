@@ -1,6 +1,6 @@
 # Paiku native — feature inventory / acceptance list
 
-**Role:** Source of truth for judging whether `apps/paiku-native` is **usable** and feature-complete vs prior Paiku (`apps/desktop` parity reference), under the user-approved product shape (explorer-first Shelves/Skills, Ghostty-first Terminal, no WKWebView).
+**Role:** Source of truth for judging whether `apps/paiku-native` is **usable** and feature-complete vs prior Paiku (`apps/desktop` parity reference), under the user-approved product shape (explorer-first Shelves/Skills, `libghostty-vt` + `TermView` Terminal, no WKWebView).
 
 **Audience:** `paiku-qa` and `paiku-pm` gate every slice against this list. Owner ships only after PM PASS **and** explicit user release approval.
 
@@ -22,7 +22,7 @@
 
 **Status legend:** `PASS` = usable evidence exists · `FAIL` = broken / unusable on happy path · `UNKNOWN` = not proven this pass · `N/A (changed)` = prior Tauri behavior intentionally replaced (do not re-fail as missing CRUD).
 
-**Snapshot date:** 2026-12-09 · Daily apps `/Applications/Paiku.app` @ **0.4.15** (libghostty-vt default + scroll shipped). Specs: [`2026-12-08-paiku-native-libghostty-vt-terminal-requirements.md`](../superpowers/specs/2026-12-08-paiku-native-libghostty-vt-terminal-requirements.md), [`2026-12-08-paiku-native-vt-terminal-scroll-requirements.md`](../superpowers/specs/2026-12-08-paiku-native-vt-terminal-scroll-requirements.md), [`2026-12-08-paiku-native-0.4.15-release-requirements.md`](../superpowers/specs/2026-12-08-paiku-native-0.4.15-release-requirements.md).
+**Snapshot date:** 2026-12-09 · Daily apps `/Applications/Paiku.app` @ **0.4.16** (blank-tab/typing fix + Ghostty Metal removed). Specs: [`2026-12-09-paiku-native-vt-blank-typing-requirements.md`](../superpowers/specs/2026-12-09-paiku-native-vt-blank-typing-requirements.md), [`2026-12-09-paiku-native-remove-ghostty-metal-requirements.md`](../superpowers/specs/2026-12-09-paiku-native-remove-ghostty-metal-requirements.md), prior [`2026-12-08-paiku-native-0.4.15-release-requirements.md`](../superpowers/specs/2026-12-08-paiku-native-0.4.15-release-requirements.md).
 
 **HID bar (resize):** Live mouse/NSEvent at splitter mid that moves width ≥20pt + persist clears T5. Prefer NSEvent/`sendEvent` at measured splitter mid over CGEvent with bad screen coords (prior Δ0 FAIL superseded by `usability-stab-resize-nsevent-reverify/`). Programmatic `drag_split` alone still insufficient for Terminal HID.
 
@@ -33,7 +33,7 @@
 1. **Gate against this inventory.** QA/PM must map every touched surface to rows below; rewrite “done” requires the full list, not a single slice checklist.
 2. **Usable means wins.** A checkbox is true only when a human (or AX/HID smoke that simulates the human gesture) can complete the **Usable means** sentence with visible feedback. Code-shaped or programmatic-only proof for a mouse/HID feature = **FAIL** until HID works.
 3. **Checklist-only without usable evidence = FAIL.** Prior slice PASS notes do not override a fresh FAIL on the same row.
-4. **No release without user approval.** PM/QA may PASS a gate for *local readiness*; they must **not** tag, `gh release`, or publish until the user explicitly approves. (**0.4.15** shipped 2026-12-09 — do not retag **0.4.14**/**0.4.15**.)
+4. **No release without user approval.** PM/QA may PASS a gate for *local readiness*; they must **not** tag, `gh release`, or publish until the user explicitly approves. (**0.4.16** shipped 2026-12-09 — do not retag **0.4.14**/**0.4.15**/**0.4.16**.)
 5. **Parity defaults:** keep prior Paiku flows unless a user-approved product change is documented (Shelves/Skills explorer-first + auto-symlink is approved; in-app CRUD/Link chrome is **N/A (changed)**).
 6. **Anti-regressions that auto-FAIL the rewrite:** WKWebView UI, dual chrome, half-pane empty terminal, hide-webview Ghostty overlays, stub Shelves/Skills/MCP when claiming complete.
 
@@ -46,7 +46,7 @@
 | **P0-AC1** | Terminal explorer **HID** tree splitter: live mouse drag must change tree width ≥20pt and persist `terminalTreeFrac` | **PASS** (cleared) | QA `usability-stab-resize-nsevent-reverify/`: NSEvent tree Δ120pt, frac 0.28→0.37375, `mouseDown kind=1`, hitTest→`PaikuPaneSplitter`. |
 | **P0-AC2** | With preview open, **HID** preview\|terminal splitter must resize both columns; no crash | **PASS** (cleared) | Same QA: NSEvent preview Δ80pt; fracs persisted; `hid_preview_ok=true`. |
 | **P0-ICON-APPS** | Daily `/Applications/Paiku.app` must show brand icon (Resources + Dock/Finder) | **PASS** (cleared) | QA/PM icon-apps verify; Dock cache tip if visual lags. |
-| **P0-RELEASE** | Ship/tag/GitHub Release | **PASS** (cleared — `v0.4.15`) | User pre-approved after scroll QA AC1–AC4 PASS (`/tmp/paiku-qa-evidence/vt-scroll/`). Shipped tag `v0.4.15` + DMG; `/Applications/Paiku.app` @ 0.4.15. |
+| **P0-RELEASE** | Ship/tag/GitHub Release | **PASS** (cleared — `v0.4.16`) | User pre-approved after blank-typing QA AC1–AC5 + Metal AC3 PASS (`/tmp/paiku-qa-evidence/vt-blank-typing-0.4.16-hid/`). Shipped tag `v0.4.16` + DMG; `/Applications/Paiku.app` @ 0.4.16. |
 
 Non-P0 caveats (do not pretend PASS): clean Ghostty `surface ok` on Metal-wedged hosts (**UNKNOWN** / prior PASS-WITH-CAVEAT); Updates Download→Install & Restart end-to-end (**UNKNOWN** — menu wired, live modal not HID-smoked).
 
@@ -81,7 +81,7 @@ Non-P0 caveats (do not pretend PASS): clean Ghostty `surface ok` on Metal-wedged
 | ID | Item | Usable means | Status | Evidence / notes |
 |----|------|--------------|--------|------------------|
 | T1 | Multi-tab sessions; add/close tabs | ⌘T / UI + adds a tab; close removes it; focus switches | **PASS** | Prior Ghostty/work-experience QA (⌘T); agent-restore multi-tab |
-| T2 | Product pane fills panes box (libghostty-vt + AppKit) | Launch → TermView fills grid; status `libghostty-vt + AppKit`; Metal only if `PAIKU_GHOSTTY=1` | **PASS** (product vt path) | QA `/tmp/paiku-qa-evidence/vt-scroll/` + engine log; Metal surface remains experimental/UNKNOWN |
+| T2 | Product pane fills panes box (libghostty-vt + AppKit) | Launch → TermView fills grid; status `libghostty-vt + AppKit`; **no** Metal / `PAIKU_GHOSTTY` path | **PASS** (vt-only) | QA `/tmp/paiku-qa-evidence/vt-scroll/`; Metal surface **deleted** (0.4.16) |
 | T3 | Workspace Open / Clear + active-tab `cd` | **File → Open Terminal Folder…** sets workspace, refreshes tree, shows Terminal; Clear clears | **PASS** | Modules: workspace open + preview; menus wired `openTerminalFolder:` |
 | T4 | File tree + preview (gutters + syntect) | Expand folder → open file → preview body with line gutter | **PASS** | `terminal-preview-prefix.txt` + QA shot `01-terminal.png` |
 | T5 | Draggable splitters tree \| preview \| terminal (**HID**) | Grab splitter → live width change ≥20pt → quit/relaunch keeps frac | **PASS** | Independent QA NSEvent reverify: tree Δ120 / preview Δ80; content-view splitters above Ghostty (`usability-stab-resize-nsevent-reverify/`) |
@@ -151,7 +151,7 @@ Non-P0 caveats (do not pretend PASS): clean Ghostty `surface ok` on Metal-wedged
 |----|------|--------------|--------|------------------|
 | U1 | **Paiku → Check for Updates…** | Menu runs check and shows result (up-to-date / available / error) | **UNKNOWN** | Selector wired (`checkForUpdates:`); live modal **not** HID-clicked in smoke |
 | U2 | Download → Install & Restart (arch-matching DMG when packaged) | From update UI, download and restart into new build | **UNKNOWN** | Code exists (`updater.rs`); no end-to-end evidence this pass |
-| U3 | No publish without approval | Agents do not tag/`gh release` unless user says so | **PASS** (process) | Process lock holds; **0.4.15** shipped after user pre-approval + scroll QA PASS |
+| U3 | No publish without approval | Agents do not tag/`gh release` unless user says so | **PASS** (process) | Process lock holds; **0.4.16** shipped after user pre-approval + blank-typing QA PASS |
 
 ---
 
@@ -181,13 +181,13 @@ Non-P0 caveats (do not pretend PASS): clean Ghostty `surface ok` on Metal-wedged
 | Status | Count | Notes |
 |--------|------:|-------|
 | **PASS** | **40** | +T5 HID NSEvent QA + T6 persist; modules AC3/5/6/7; B1/B2 icon; U3 process lock; prior ⌘P/⌘T/⌘W |
-| **FAIL** | **0** | Stabilize + libghostty-vt/scroll P0s cleared; **0.4.15** shipped |
+| **FAIL** | **0** | Stabilize + libghostty-vt/scroll/blank-typing P0s cleared; **0.4.16** shipped |
 | **UNKNOWN** | **11** | H2/H4, Ghostty-clean T2, T7–T8/T15, K3, U1/U2 |
 | **N/A (changed)** | **3** | S4, S5, K4 (old Shelves/Skills CRUD / Link UI) |
 
 *Counting rule:* primary row statuses in sections 1–10. Recompute when evidence changes.
 
-**Stabilize / rewrite usable-complete (local): PASS** — AC1–AC7 + inventory P0s cleared. **P0-RELEASE cleared** with user-approved **0.4.15** (libghostty-vt default + scroll).
+**Stabilize / rewrite usable-complete (local): PASS** — AC1–AC7 + inventory P0s cleared. **P0-RELEASE cleared** with user-approved **0.4.16** (blank-tab/typing fix + Ghostty Metal removed).
 
 ---
 

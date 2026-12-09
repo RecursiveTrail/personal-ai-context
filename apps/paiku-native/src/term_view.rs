@@ -84,6 +84,29 @@ pub trait VtTerminalApi {
     fn scroll_bottom(&mut self);
     /// True when viewport follows the active area.
     fn viewport_active(&self) -> bool;
+    /// Rows retained above the active area (0 ⇒ cannot meaningfully scroll up).
+    fn scrollback_rows(&self) -> usize;
+}
+
+/// If the viewport is unpinned into empty history / blank cells, re-pin to live bottom.
+fn clamp_viewport_if_blank(vt: &mut dyn VtTerminalApi) {
+    if vt.viewport_active() {
+        return;
+    }
+    if vt.scrollback_rows() == 0 {
+        vt.scroll_bottom();
+        return;
+    }
+    // vt100 can overflow/panic when scroll offset exceeds retained history —
+    // treat that as a blank trap and re-pin (FR4).
+    let readable = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let snap = vt.snapshot();
+        snap.cells.iter().any(|c| !c.contents.is_empty())
+    }))
+    .unwrap_or(false);
+    if !readable {
+        vt.scroll_bottom();
+    }
 }
 
 /// Open a per-tab VT: Track A libghostty-vt first; vt100 bridge only if create fails.
@@ -173,6 +196,17 @@ impl NativeVt {
     fn snapshot_grid(&self) -> VtScreenSnapshot {
         // try_snapshot_cells / plain path already hide cursor when unpinned.
         if let Some(s) = self.try_snapshot_cells() {
+            // Pinned + empty VIEWPORT while plain has text → avoid blank charcoal trap.
+            if self.inner.viewport_active() {
+                let any = s.cells.iter().any(|c| !c.contents.is_empty());
+                if !any {
+                    if let Ok(plain) = self.inner.plain_screen() {
+                        if !plain.trim().is_empty() {
+                            return self.snapshot_from_plain();
+                        }
+                    }
+                }
+            }
             s
         } else {
             self.snapshot_from_plain()
@@ -446,6 +480,7 @@ impl VtTerminalApi for NativeVt {
 
     fn scroll_delta(&mut self, delta: isize) {
         let _ = self.inner.scroll_delta(delta);
+        clamp_viewport_if_blank(self);
     }
 
     fn scroll_bottom(&mut self) {
@@ -454,6 +489,10 @@ impl VtTerminalApi for NativeVt {
 
     fn viewport_active(&self) -> bool {
         self.inner.viewport_active()
+    }
+
+    fn scrollback_rows(&self) -> usize {
+        self.inner.scrollback_rows()
     }
 }
 
@@ -558,8 +597,29 @@ impl VtTerminalApi for BridgeVtTerminal {
         let cur = self.parser.screen().scrollback() as isize;
         // vt100: larger scrollback() = further into history.
         // Ghostty delta up (negative) → increase vt100 scrollback offset.
-        let next = (cur - delta).max(0) as usize;
-        self.parser.set_scrollback(next);
+        let mut next = (cur - delta).max(0).min(SCROLLBACK as isize) as usize;
+        // Probe down — vt100 panics when offset exceeds retained history.
+        // Silence the hook so cutover-bridge probes don't spam stderr.
+        let prev_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        loop {
+            self.parser.set_scrollback(next);
+            let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let screen = self.parser.screen();
+                let (rows, cols) = screen.size();
+                for r in 0..rows {
+                    for c in 0..cols {
+                        let _ = screen.cell(r, c);
+                    }
+                }
+            }));
+            if ok.is_ok() || next == 0 {
+                break;
+            }
+            next = next.saturating_sub(1);
+        }
+        std::panic::set_hook(prev_hook);
+        clamp_viewport_if_blank(self);
     }
 
     fn scroll_bottom(&mut self) {
@@ -568,6 +628,13 @@ impl VtTerminalApi for BridgeVtTerminal {
 
     fn viewport_active(&self) -> bool {
         self.parser.screen().scrollback() == 0
+    }
+
+    fn scrollback_rows(&self) -> usize {
+        // vt100 exposes the current history offset via scrollback(); treat a
+        // non-zero offset as proof scrollback exists. When pinned, approximate
+        // with 0 so empty-history clamp stays conservative.
+        self.parser.screen().scrollback()
     }
 }
 
@@ -877,9 +944,9 @@ impl TermView {
     }
 
     fn arm_poll(&self) {
-        if self.ivars().poll_armed.get() {
-            return;
-        }
+        // Always mark armed and ensure the schedule loop is running. A prior
+        // tick that bailed while hidden used to leave poll_armed=true with no
+        // callback → dead PTY ingest (blank tab / “typing does nothing”).
         self.ivars().poll_armed.set(true);
         let ptr = self as *const Self as usize;
         schedule_poll(ptr);
@@ -1041,8 +1108,15 @@ impl TermView {
         if !self.ensure_vt(&id) {
             return;
         }
+        let mut reset_accum = false;
         if let Some(vt) = self.ivars().grids.borrow_mut().get_mut(&id) {
             vt.scroll_delta(delta);
+            // Defense in depth: scroll_delta also clamps; keep UI path explicit (FR4).
+            clamp_viewport_if_blank(vt.as_mut());
+            reset_accum = vt.viewport_active();
+        }
+        if reset_accum {
+            self.ivars().scroll_accum.set(0.0);
         }
         self.ns().setNeedsDisplay(true);
     }
@@ -1054,12 +1128,20 @@ impl TermView {
         if !self.ensure_vt(&id) {
             return;
         }
+        // Always pin — do not gate on viewport_active() (FR3).
         if let Some(vt) = self.ivars().grids.borrow_mut().get_mut(&id) {
-            if !vt.viewport_active() {
-                vt.scroll_bottom();
-            }
+            vt.scroll_bottom();
+            clamp_viewport_if_blank(vt.as_mut());
         }
         self.ivars().scroll_accum.set(0.0);
+        self.ns().setNeedsDisplay(true);
+    }
+
+    /// FR2: pin live bottom, reclaim focus, and force a paint for the active tab.
+    fn activate_live_viewport(&self) {
+        self.apply_scroll_bottom();
+        self.claim_focus();
+        self.poll_output();
         self.ns().setNeedsDisplay(true);
     }
 
@@ -1164,14 +1246,20 @@ impl TermViewHost {
             view.ns().setHidden(false);
             view.ns().setFrame(bounds);
         }
-        view.resize_grid();
         let _ = view.ensure_vt(session_id);
-        view.claim_focus();
+        view.resize_grid();
+        // FR2: new/focused tab must show live prompt — never leave a blank
+        // scrolled-up empty viewport; reclaim focus + kick PTY poll.
+        view.activate_live_viewport();
         view.arm_poll();
-        view.ns().setNeedsDisplay(true);
+        // Shell prompt often arrives a beat later — re-pin + paint + focus.
+        let ptr = Retained::as_ptr(view) as usize;
+        schedule_live_activate(ptr);
         eprintln!(
-            "paiku term_view step=show id={session_id} backend={}",
-            view.ivars().backend.borrow()
+            "paiku term_view step=show id={session_id} backend={} cols={} rows={}",
+            view.ivars().backend.borrow(),
+            view.ivars().cols.get(),
+            view.ivars().rows.get()
         );
     }
 
@@ -1306,15 +1394,57 @@ fn schedule_poll(view_ptr: usize) {
     };
     let _ = DispatchQueue::main().after(when, move || {
         POLL_SCHEDULED.store(false, Ordering::Release);
-        if view_ptr == 0 {
-            return;
+        let keep_going = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if view_ptr == 0 {
+                return false;
+            }
+            let view = unsafe { &*(view_ptr as *const TermView) };
+            // Skip ingest while hidden, but never kill the loop — otherwise
+            // poll_armed stays true and arm_poll cannot restart (blank tabs).
+            if !view.ns().isHidden() {
+                view.poll_output();
+            }
+            true
+        }))
+        .unwrap_or_else(|_| {
+            eprintln!("paiku term_view poll panic (suppressed); rescheduling");
+            true
+        });
+        if keep_going {
+            schedule_poll(view_ptr);
         }
-        let view = unsafe { &*(view_ptr as *const TermView) };
-        if view.ns().isHidden() {
-            return;
-        }
-        view.poll_output();
-        schedule_poll(view_ptr);
+    });
+}
+
+/// One-shot follow-up after tab show so a late shell prompt paints at live bottom.
+fn schedule_live_activate(view_ptr: usize) {
+    if view_ptr == 0 {
+        return;
+    }
+    let Ok(when) = DispatchTime::try_from(Duration::from_millis(50)) else {
+        return;
+    };
+    let _ = DispatchQueue::main().after(when, move || {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let view = unsafe { &*(view_ptr as *const TermView) };
+            if view.ns().isHidden() {
+                return;
+            }
+            view.activate_live_viewport();
+            // Second beat (~250ms) covers slower prompt printers.
+            let Ok(when2) = DispatchTime::try_from(Duration::from_millis(200)) else {
+                return;
+            };
+            let _ = DispatchQueue::main().after(when2, move || {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let view = unsafe { &*(view_ptr as *const TermView) };
+                    if view.ns().isHidden() {
+                        return;
+                    }
+                    view.activate_live_viewport();
+                }));
+            });
+        }));
     });
 }
 
@@ -1475,6 +1605,96 @@ mod tests {
         assert!(!vt.viewport_active());
         vt.scroll_bottom();
         assert!(vt.viewport_active());
+        vt.write(b"TYPE_OK");
+        let after = vt.snapshot();
+        let after_text: String = after.cells.iter().map(|c| c.contents.as_str()).collect();
+        assert!(
+            after_text.contains("TYPE_OK"),
+            "typing after scroll_bottom must appear on live viewport: {after_text:?}"
+        );
+    }
+
+    #[test]
+    fn bridge_empty_history_scroll_clamps_to_bottom() {
+        let mut vt = BridgeVtTerminal::new(20, 5);
+        vt.write(b"$ ");
+        assert!(vt.viewport_active());
+        assert_eq!(vt.scrollback_rows(), 0);
+        // Spurious wheel into empty history must not trap on a blank grid (FR4).
+        vt.scroll_delta(-80);
+        assert!(
+            vt.viewport_active(),
+            "empty scrollback must re-pin to live bottom"
+        );
+        let snap = vt.snapshot();
+        let nonempty = snap.cells.iter().any(|c| !c.contents.is_empty());
+        assert!(nonempty, "prompt must remain visible after empty-history scroll");
+    }
+
+    #[test]
+    fn bridge_scroll_past_history_clamps_or_stays_readable() {
+        let mut vt = BridgeVtTerminal::new(20, 5);
+        for i in 1..=8 {
+            vt.write(format!("L{i:02}\n").as_bytes());
+        }
+        // Overscroll hard into history.
+        vt.scroll_delta(-500);
+        let snap = vt.snapshot();
+        let nonempty = snap.cells.iter().any(|c| !c.contents.is_empty());
+        assert!(
+            nonempty,
+            "overscroll must not leave a blank charcoal trap (FR4)"
+        );
+        // Typing path: force pin then write (FR3).
+        vt.scroll_bottom();
+        assert!(vt.viewport_active());
+        vt.write(b"x");
+        let after = vt.snapshot();
+        assert!(after.cells.iter().any(|c| !c.contents.is_empty()));
+    }
+
+    #[cfg(ghostty_vt)]
+    #[test]
+    fn native_empty_history_scroll_clamps_to_bottom() {
+        let mut vt = NativeVt::new(20, 5).expect("open");
+        vt.write(b"$ ");
+        assert!(vt.viewport_active());
+        vt.scroll_delta(-80);
+        assert!(
+            vt.viewport_active(),
+            "native empty scrollback must re-pin to live bottom (FR4)"
+        );
+        let snap = vt.snapshot();
+        let nonempty = snap.cells.iter().any(|c| !c.contents.is_empty());
+        assert!(
+            nonempty || vt.viewport_active(),
+            "must not stick on blank empty history"
+        );
+    }
+
+    #[cfg(ghostty_vt)]
+    #[test]
+    fn native_overscroll_stays_readable_or_repins() {
+        let mut vt = NativeVt::new(20, 5).expect("open");
+        for i in 1..=8 {
+            vt.write(format!("L{i:02}\r\n").as_bytes());
+        }
+        vt.scroll_delta(-500);
+        let snap = vt.snapshot();
+        let nonempty = snap.cells.iter().any(|c| !c.contents.is_empty());
+        assert!(
+            nonempty || vt.viewport_active(),
+            "native overscroll must stay readable or clamp to bottom (FR4)"
+        );
+        vt.scroll_bottom();
+        assert!(vt.viewport_active());
+        vt.write(b"TYPE_OK");
+        let after = vt.snapshot();
+        let after_text: String = after.cells.iter().map(|c| c.contents.as_str()).collect();
+        assert!(
+            after_text.contains("TYPE_OK"),
+            "typing after scroll_bottom must appear on live viewport: {after_text:?}"
+        );
     }
 
     #[test]

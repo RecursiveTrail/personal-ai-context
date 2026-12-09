@@ -4,6 +4,18 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.16] - 2026-12-09
+
+### Fixed
+
+- Terminal blank new-tab / dead typing / scroll-stuck on libghostty-vt: poll loop keeps armed across hide; `activate_live_viewport` on show; typing always `scroll_bottom` before PTY write; empty-history viewport clamp so short scrollback cannot trap on blank rows.
+
+### Removed
+
+- GhosttyKit Metal `surface_*` path entirely (`ghostty_pane` / GhosttyKit.xcframework / `PAIKU_GHOSTTY`). Product Terminal is **PtyHub + libghostty-vt + AppKit TermView** only.
+
+Pack format: **unchanged**.
+
 ## [0.4.15] - 2026-12-09
 
 ### Changed

@@ -4,12 +4,6 @@
 
 #[cfg(target_os = "macos")]
 mod app;
-#[cfg(all(target_os = "macos", ghostty_kit))]
-mod ghostty_ffi;
-#[cfg(all(target_os = "macos", ghostty_kit))]
-mod ghostty_pane;
-#[cfg(all(target_os = "macos", ghostty_kit))]
-mod ghostty_sys;
 #[cfg(all(target_os = "macos", ghostty_vt))]
 mod ghostty_vt;
 #[cfg(target_os = "macos")]

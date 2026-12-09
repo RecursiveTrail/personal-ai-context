@@ -25,12 +25,6 @@ fn strip_apple_double(dir: &Path) {
     }
 }
 
-fn ghostty_kit_lib() -> Option<PathBuf> {
-    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").ok()?);
-    let lib = root.join("vendor/GhosttyKit.xcframework/macos-arm64/libghostty-fat.a");
-    lib.is_file().then_some(lib)
-}
-
 fn ghostty_vt_lib() -> Option<PathBuf> {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").ok()?);
     let lib = root.join(
@@ -48,8 +42,6 @@ fn ghostty_vt_version_file() -> Option<String> {
 
 fn link_ghostty_vt(lib: &Path) {
     let search = lib.parent().expect("lib parent");
-    // Link vt *before* GhosttyKit: both ship simdutf/hwy objects; archive order
-    // must prefer libghostty-vt.a or ld fails with duplicate symbols.
     println!("cargo:rustc-link-search=native={}", search.display());
     println!("cargo:rustc-link-lib=static=ghostty-vt");
     println!("cargo:rustc-link-lib=c++");
@@ -68,54 +60,15 @@ fn link_ghostty_vt(lib: &Path) {
     println!("cargo:rustc-env=PAIKU_GHOSTTY_VT_PIN={GHOSTTY_VT_PIN}");
 }
 
-fn link_ghostty_kit(lib: &Path) {
-    let search = lib.parent().expect("lib parent");
-    println!("cargo:rustc-link-search=native={}", search.display());
-    println!("cargo:rustc-link-lib=static=ghostty-fat");
-    println!("cargo:rerun-if-changed={}", lib.display());
-    for fw in [
-        "AppKit",
-        "Carbon",
-        "CoreFoundation",
-        "CoreGraphics",
-        "CoreText",
-        "CoreVideo",
-        "Foundation",
-        "IOKit",
-        "IOSurface",
-        "Metal",
-        "MetalKit",
-        "QuartzCore",
-        "Security",
-        "UniformTypeIdentifiers",
-    ] {
-        println!("cargo:rustc-link-lib=framework={fw}");
-    }
-    println!("cargo:rustc-link-lib=c++");
-    println!("cargo:rustc-cfg=ghostty_kit");
-}
-
 fn main() {
     strip_apple_double(Path::new("src"));
     strip_apple_double(Path::new("vendor"));
-    println!("cargo:rerun-if-env-changed=PAIKU_GHOSTTY");
-    println!("cargo:rustc-check-cfg=cfg(ghostty_kit)");
     println!("cargo:rustc-check-cfg=cfg(ghostty_vt)");
     #[cfg(target_os = "macos")]
     {
-        // FR1: always link libghostty-vt when the vendored XCFramework is present.
+        // Product Terminal: libghostty-vt only (GhosttyKit Metal surface removed).
         if let Some(lib) = ghostty_vt_lib() {
             link_ghostty_vt(&lib);
-        }
-
-        let opt_out = matches!(
-            std::env::var("PAIKU_GHOSTTY").as_deref(),
-            Ok("0") | Ok("false") | Ok("FALSE") | Ok("off") | Ok("OFF")
-        );
-        if !opt_out {
-            if let Some(lib) = ghostty_kit_lib() {
-                link_ghostty_kit(&lib);
-            }
         }
     }
 }

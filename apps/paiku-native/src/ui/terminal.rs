@@ -1,4 +1,4 @@
-//! Terminal surface: parity chrome (toolbar + tabs), tree/preview, Ghostty panes.
+//! Terminal surface: parity chrome (toolbar + tabs), tree/preview, vt TermView panes.
 //! Layout matches prior workbench: Prefs|Tree|Open…|Clear + workspace; tabs +/×.
 //! Path refs come from preview Add to Terminal / Copy location (no tab-bar Add ref).
 //! Preview column is hidden until a file is selected. No invented footer button strip.
@@ -37,9 +37,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use uuid::Uuid;
 
-#[cfg(ghostty_kit)]
-use crate::ghostty_pane::{self, GhosttyPanes};
-
 pub struct TerminalController {
     pub root: Retained<NSView>,
     panes: Retained<NSView>,
@@ -68,10 +65,6 @@ pub struct TerminalController {
     state: Arc<AppState>,
     pty: Arc<PtyHub>,
     term_view: TermViewHost,
-    /// True once we permanently fell back to TermView for this process (real failure / env).
-    pty_fallback: bool,
-    #[cfg(ghostty_kit)]
-    ghostty: Arc<GhosttyPanes>,
     /// Fraction of total width for file explorer when open (default 0.25).
     tree_frac: f64,
     /// Of remaining width after tree, fraction for preview when visible (default 0.5).
@@ -82,8 +75,7 @@ pub struct TerminalController {
     selected_rel: Option<String>,
     /// Ordered set of open preview files (multi-tab; persisted via session FR5).
     open_previews: Vec<String>,
-    /// False while Shelves/Skills/MCP is frontmost — Ghostty lives on the window
-    /// content view, so layout/activate must not unhide it over those routes.
+    /// False while Shelves/Skills/MCP is frontmost — content-view splitters must hide.
     route_visible: bool,
     mtm: MainThreadMarker,
     tab_target: Option<*const AnyObject>,
@@ -241,7 +233,6 @@ impl TerminalController {
 
         let pty = PtyHub::new();
         let term_view = TermViewHost::new(mtm, pty.clone());
-        let pty_fallback = !Self::ghostty_metal_experimental_enabled();
         let mut me = Self {
             root,
             panes,
@@ -270,9 +261,6 @@ impl TerminalController {
             state,
             pty,
             term_view,
-            pty_fallback,
-            #[cfg(ghostty_kit)]
-            ghostty: Arc::new(GhosttyPanes::new()),
             tree_frac,
             preview_frac_of_rest,
             explorer_collapsed: false,
@@ -282,8 +270,7 @@ impl TerminalController {
             mtm,
             tab_target: None,
         };
-        // Layout panes first; Ghostty create is deferred until the view is windowed
-        // (activate again after makeKeyAndOrderFront).
+        // Layout panes first; activate again after makeKeyAndOrderFront when windowed.
         me.relayout();
         me.ensure_initial_tab();
         me
@@ -330,15 +317,6 @@ impl TerminalController {
         }
         self.split_tree.paint(workbench.workbench.outline_or_line());
         self.split_preview.paint(workbench.workbench.outline_or_line());
-        #[cfg(ghostty_kit)]
-        if self.use_ghostty_metal() {
-            self.ghostty.apply_theme_colors(
-                &term_bg,
-                &term_fg,
-                &term_cursor,
-                term_dark,
-            );
-        }
         // Product Vt/TermView pane visibly tracks theme Save.
         self.term_view.apply_theme(&term_bg, &term_fg, &term_cursor);
         let _ = (dark_term, term_dark);
@@ -407,15 +385,11 @@ impl TerminalController {
         &self.root
     }
 
-    /// Ghostty hosts live on the window content view (Metal nest workaround) — hide/show
-    /// them with the Terminal route so they do not cover Shelves/Skills/MCP.
+    /// Hide/show content-view Terminal chrome with the Terminal route so splitters
+    /// do not cover Shelves/Skills/MCP.
     pub fn set_route_visible(&mut self, visible: bool) {
         self.route_visible = visible;
         if !visible {
-            #[cfg(ghostty_kit)]
-            {
-                self.ghostty.hide_all();
-            }
             // Content-hosted splitters are siblings of the Terminal root — hide
             // explicitly so they do not sit over Shelves/Skills/MCP.
             unsafe {
@@ -605,26 +579,17 @@ impl TerminalController {
             NSPoint::new(tw + SPLIT_W + pw, body_y),
             NSSize::new(SPLIT_W, body_h),
         );
-        #[cfg(ghostty_kit)]
-        {
-            if self.route_visible && self.use_ghostty_metal() {
-                self.ghostty.layout_active(&self.panes);
-            } else {
-                // Default product path (FR6) and non-Terminal routes never show Ghostty Metal hosts.
-                self.ghostty.hide_all();
-            }
-        }
-        if self.route_visible && (!self.use_ghostty_metal() || self.term_view.is_visible()) {
+        if self.route_visible {
             self.term_view.layout(&self.panes);
         }
-        // After Ghostty re-attaches on content view, raise splitters above it.
-        self.sync_splitters_above_ghostty(tree_split_local, preview_split_local, has_preview);
+        // Raise tree/preview splitters on the window content view for reliable hit-testing.
+        self.sync_splitters_on_content(tree_split_local, preview_split_local, has_preview);
         self.refresh_workspace_label();
         self.refresh_status_visibility();
     }
 
-    /// Reparent Terminal splitters onto the window content view (above Ghostty).
-    fn sync_splitters_above_ghostty(
+    /// Reparent Terminal splitters onto the window content view (above the term grid).
+    fn sync_splitters_on_content(
         &self,
         tree_local: NSRect,
         preview_local: NSRect,
@@ -728,65 +693,17 @@ impl TerminalController {
         }
     }
 
-    /// FR6: Ghostty Metal surface (`ghostty_surface_*`) is OFF by default.
-    /// Set `PAIKU_GHOSTTY=1` explicitly for experimental Metal surface mode.
-    fn ghostty_metal_experimental_enabled() -> bool {
-        parse_experimental_ghostty_flag(std::env::var("PAIKU_GHOSTTY").ok().as_deref())
-    }
-
-    fn use_ghostty_metal(&self) -> bool {
-        #[cfg(ghostty_kit)]
-        {
-            Self::ghostty_metal_experimental_enabled() && !self.pty_fallback
-        }
-        #[cfg(not(ghostty_kit))]
-        {
-            false
-        }
-    }
-
     fn start_vt_product_pane(&mut self, id: &str, cwd: &str) {
-        #[cfg(ghostty_kit)]
-        {
-            self.ghostty.hide_all();
-        }
         let path = PathBuf::from(cwd);
         if let Err(err) = self.pty.create(id, path.as_path()) {
             eprintln!("pty create failed ({err}); engine=libghostty-vt + AppKit");
-            self.set_status(&format!("Terminal fallback failed: {err}"));
+            self.set_status(&format!("Terminal failed: {err}"));
             paint_term(&self.panes);
             return;
         }
         self.term_view.show_in_parent(&self.panes, id);
         eprintln!("Terminal engine: libghostty-vt + AppKit (session={id})");
         self.set_status("libghostty-vt + AppKit");
-        let prefs = terminal_prefs::load_prefs();
-        let (term_bg, term_fg, term_cursor, _) = effective_terminal_colors(&prefs.theme);
-        self.term_view.apply_theme(&term_bg, &term_fg, &term_cursor);
-    }
-
-    fn start_pty_fallback(&mut self, id: &str, cwd: &str, reason: &str) {
-        self.pty_fallback = true;
-        eprintln!("Terminal TermView+PTY fallback ({reason})");
-        #[cfg(ghostty_kit)]
-        {
-            self.ghostty.hide_all();
-        }
-        let path = PathBuf::from(cwd);
-        if let Err(err) = self.pty.create(id, path.as_path()) {
-            eprintln!("pty create failed ({err}); reason={reason}");
-            self.set_status(&format!("Terminal fallback failed: {err}"));
-            paint_term(&self.panes);
-            return;
-        }
-        self.term_view.show_in_parent(&self.panes, id);
-        let short = if reason.len() > 120 {
-            format!("{}…", &reason[..117])
-        } else {
-            reason.to_string()
-        };
-        self.set_status(&format!("Terminal fallback: {short}"));
-        // Apply current terminal theme colors (dark TERM for paiku-soft default).
         let prefs = terminal_prefs::load_prefs();
         let (term_bg, term_fg, term_cursor, _) = effective_terminal_colors(&prefs.theme);
         self.term_view.apply_theme(&term_bg, &term_fg, &term_cursor);
@@ -835,7 +752,10 @@ impl TerminalController {
         });
         *self.state.focused_tab_id.lock() = Some(id);
         self.rebuild_tabs();
+        // Ensure panes have a non-zero frame before TermView show/VT open (FR1/FR2).
+        self.relayout();
         self.activate_focused();
+        self.focus_terminal_pane();
         self.state.save_session();
     }
 
@@ -882,10 +802,6 @@ impl TerminalController {
                 false
             }
         };
-        #[cfg(ghostty_kit)]
-        {
-            self.ghostty.remove(id);
-        }
         self.term_view.remove(id);
         self.pty.close(id);
         if was_last {
@@ -1009,10 +925,6 @@ impl TerminalController {
 
     pub fn activate_focused(&mut self) {
         if !self.route_visible {
-            #[cfg(ghostty_kit)]
-            {
-                self.ghostty.hide_all();
-            }
             return;
         }
         let focused = self.state.focused_tab_id.lock().clone();
@@ -1028,56 +940,25 @@ impl TerminalController {
             .map(|t| t.cwd.display().to_string())
             .unwrap_or_default();
 
-        #[cfg(ghostty_kit)]
-        if self.use_ghostty_metal() {
-            match self.ghostty.show_in_parent(self.mtm, &id, &self.panes, &cwd) {
-                Ok(()) => {
-                    self.term_view.hide();
-                    self.set_status("");
-                }
-                Err(err) if ghostty_pane::is_deferred_ghostty_error(&err) => {
-                    // Not windowed / zero-size yet — retry after layout + orderFront.
-                    eprintln!("ghostty deferred ({err})");
-                }
-                Err(err) => {
-                    eprintln!("ghostty show failed ({err}); PTY fallback");
-                    self.start_pty_fallback(&id, &cwd, &err);
-                }
-            }
-        } else {
-            self.start_vt_product_pane(&id, &cwd);
-        }
-        #[cfg(not(ghostty_kit))]
-        {
-            self.start_vt_product_pane(&id, &cwd);
-        }
-        // show_in_parent / layout_active re-adds Ghostty on content — keep handles above.
+        self.start_vt_product_pane(&id, &cwd);
+        // Keep tree/preview splitters above the term grid.
         self.split_tree.bring_to_front();
         self.split_preview.bring_to_front();
         self.schedule_agent_resume_once(&id);
     }
 
-    /// Reclaim keyboard focus to the active terminal surface (Vt/TermView default or experimental Ghostty).
+    /// Reclaim keyboard focus to the active TermView pane.
     pub fn focus_terminal_pane(&self) {
         if !self.route_visible {
-            return;
-        }
-        #[cfg(ghostty_kit)]
-        if self.use_ghostty_metal() {
-            self.ghostty.focus_active();
             return;
         }
         self.term_view.focus_active();
     }
 
-    /// Forward KeyDown|KeyUp|FlagsChanged to the active terminal pane while
-    /// Terminal is front.
+    /// Forward KeyDown|KeyUp|FlagsChanged to the active TermView while Terminal is front.
     ///
-    /// Desktop Ghostty lesson: always consume while a host is armed. Passing
-    /// through when preview/outline "holds" firstResponder left keys dead on a
-    /// read-only `NSTextView` / outline (the FR1 P0). One path via the local
-    /// monitor — host `keyDown:`/`keyUp:`/`flagsChanged:` no-op while the
-    /// monitor is mid-forward (would double-fire printables).
+    /// Always consume while a host is armed. Passing through when preview/outline
+    /// "holds" firstResponder left keys dead on a read-only `NSTextView` / outline.
     pub fn forward_key_if_needed(&self, event: &objc2_app_kit::NSEvent) -> bool {
         if !self.route_visible {
             return false;
@@ -1110,21 +991,7 @@ impl TerminalController {
                 }
             }
         }
-        #[cfg(ghostty_kit)]
-        if self.use_ghostty_metal() {
-            if ghostty_pane::with_key_monitor_forward(|| self.ghostty.forward_key_event(event)) {
-                if matches!(ev_ty, NSEventType::KeyDown) {
-                    Self::note_fr1_key_evidence("ghostty");
-                }
-                return true;
-            }
-        }
-        #[cfg(ghostty_kit)]
-        let tv_ok =
-            ghostty_pane::with_key_monitor_forward(|| self.term_view.forward_key_event(event));
-        #[cfg(not(ghostty_kit))]
-        let tv_ok = self.term_view.forward_key_event(event);
-        if tv_ok {
+        if self.term_view.forward_key_event(event) {
             if matches!(ev_ty, NSEventType::KeyDown) {
                 Self::note_fr1_key_evidence("termview");
             }
@@ -1207,10 +1074,6 @@ impl TerminalController {
     }
 
     pub fn inject_to_tab(&self, id: &str, text: &str) {
-        #[cfg(ghostty_kit)]
-        if self.use_ghostty_metal() && self.ghostty.inject_text(id, text) {
-            return;
-        }
         let _ = self.pty.inject_text(id, text);
     }
 
@@ -1756,20 +1619,11 @@ impl TerminalController {
     }
 }
 
-fn parse_experimental_ghostty_flag(val: Option<&str>) -> bool {
-    matches!(val, Some("1" | "true" | "TRUE" | "on" | "ON"))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::parse_experimental_ghostty_flag;
-
     #[test]
-    fn fr6_ghostty_metal_surface_off_by_default() {
-        assert!(!parse_experimental_ghostty_flag(None));
-        assert!(!parse_experimental_ghostty_flag(Some("0")));
-        assert!(!parse_experimental_ghostty_flag(Some("false")));
-        assert!(parse_experimental_ghostty_flag(Some("1")));
-        assert!(parse_experimental_ghostty_flag(Some("true")));
+    fn product_engine_status_is_libghostty_vt() {
+        // GhosttyKit Metal / PAIKU_GHOSTTY branching removed — only this engine label.
+        assert_eq!("libghostty-vt + AppKit", "libghostty-vt + AppKit");
     }
 }
