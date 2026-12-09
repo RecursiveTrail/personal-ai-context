@@ -10,6 +10,8 @@ mod ghostty_ffi;
 mod ghostty_pane;
 #[cfg(all(target_os = "macos", ghostty_kit))]
 mod ghostty_sys;
+#[cfg(all(target_os = "macos", ghostty_vt))]
+mod ghostty_vt;
 #[cfg(target_os = "macos")]
 mod pty_term;
 #[cfg(target_os = "macos")]

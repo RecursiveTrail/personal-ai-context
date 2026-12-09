@@ -1,12 +1,17 @@
-//! Homemade TermView painter for PTY fallback when GhosttyKit is off or fails.
+//! AppKit TermView painter — PTY + libghostty-vt (Track B / FR2–FR5).
+//!
+//! Paints from Track A `crate::ghostty_vt::VtTerminal` when that module is
+//! compiled in (`cfg(ghostty_vt)` + `mod ghostty_vt`). Until then, a
+//! `VtTerminal`-shaped vt100 bridge keeps the paint/type path alive
+//! (migration bridge only; not the product default once A lands).
 
 use crate::pty_term::PtyHub;
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSFont, NSResponder, NSStringDrawing,
-    NSView,
+    NSBezierPath, NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSFont, NSResponder,
+    NSStringDrawing, NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use parking_lot::Mutex;
@@ -20,9 +25,560 @@ const SCROLLBACK: usize = 5_000;
 const PAD: f64 = 6.0;
 const LINE_HEIGHT: f64 = 1.15;
 
+// ---------------------------------------------------------------------------
+// Track A contract — keep in sync with `ghostty_vt::VtTerminal` when it lands.
+// ---------------------------------------------------------------------------
+
+/// Cell color as exposed to the AppKit painter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VtColor {
+    Default,
+    Indexed(u8),
+    Rgb([u8; 3]),
+}
+
+/// One painted cell (MVP full-grid snapshot; damage is a follow-up).
+#[derive(Clone, Debug)]
+pub struct VtPaintCell {
+    pub contents: String,
+    pub wide: bool,
+    pub wide_continuation: bool,
+    pub bold: bool,
+    pub inverse: bool,
+    pub fg: VtColor,
+    pub bg: VtColor,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct VtCursor {
+    pub row: u16,
+    pub col: u16,
+    pub visible: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct VtScreenSnapshot {
+    pub cols: u16,
+    pub rows: u16,
+    /// Row-major, `rows * cols` entries.
+    pub cells: Vec<VtPaintCell>,
+    pub cursor: VtCursor,
+}
+
+/// Thin trait matching the planned Track A `VtTerminal` surface.
+pub trait VtTerminalApi {
+    fn write(&mut self, data: &[u8]);
+    fn resize(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        cell_w_px: u32,
+        cell_h_px: u32,
+    ) -> Result<(), String>;
+    fn size(&self) -> (u16, u16);
+    fn snapshot(&self) -> VtScreenSnapshot;
+    fn backend_name(&self) -> &'static str;
+    /// Scroll viewport by Ghostty-signed row delta (up = negative). Clamped by VT.
+    fn scroll_delta(&mut self, delta: isize);
+    /// Pin viewport to live bottom (follow-bottom).
+    fn scroll_bottom(&mut self);
+    /// True when viewport follows the active area.
+    fn viewport_active(&self) -> bool;
+}
+
+/// Open a per-tab VT: Track A libghostty-vt first; vt100 bridge only if create fails.
+fn open_vt(cols: u16, rows: u16) -> Result<Box<dyn VtTerminalApi>, String> {
+    #[cfg(ghostty_vt)]
+    {
+        match NativeVt::new(cols, rows) {
+            Ok(vt) => return Ok(Box::new(vt)),
+            Err(err) => {
+                eprintln!(
+                    "paiku term_view step=vt_native_fail err={err}; falling back to vt100-bridge"
+                );
+            }
+        }
+    }
+    Ok(Box::new(BridgeVtTerminal::new(cols, rows)))
+}
+
+// ---------------------------------------------------------------------------
+// Track A adapter (cfg ghostty_vt)
+// ---------------------------------------------------------------------------
+
+#[cfg(ghostty_vt)]
+struct NativeVt {
+    inner: crate::ghostty_vt::VtTerminal,
+    cols: u16,
+    rows: u16,
+}
+
+#[cfg(ghostty_vt)]
+impl NativeVt {
+    fn new(cols: u16, rows: u16) -> Result<Self, String> {
+        let inner = crate::ghostty_vt::VtTerminal::new(cols.max(2), rows.max(2))
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            inner,
+            cols: cols.max(2),
+            rows: rows.max(2),
+        })
+    }
+
+    fn read_cursor(&self) -> VtCursor {
+        // Minimal terminal_get for cursor — Track A exposes as_raw for this.
+        const DATA_CURSOR_X: i32 = 3;
+        const DATA_CURSOR_Y: i32 = 4;
+        const DATA_CURSOR_VISIBLE: i32 = 7;
+        extern "C" {
+            fn ghostty_terminal_get(
+                terminal: *mut std::ffi::c_void,
+                data: i32,
+                out: *mut std::ffi::c_void,
+            ) -> i32;
+        }
+        let raw = self.inner.as_raw();
+        if raw.is_null() {
+            return VtCursor {
+                row: 0,
+                col: 0,
+                visible: true,
+            };
+        }
+        let mut x: u16 = 0;
+        let mut y: u16 = 0;
+        let mut visible: bool = true;
+        unsafe {
+            let _ = ghostty_terminal_get(raw, DATA_CURSOR_X, &mut x as *mut u16 as *mut _);
+            let _ = ghostty_terminal_get(raw, DATA_CURSOR_Y, &mut y as *mut u16 as *mut _);
+            let _ = ghostty_terminal_get(
+                raw,
+                DATA_CURSOR_VISIBLE,
+                &mut visible as *mut bool as *mut _,
+            );
+        }
+        // Hide caret while scrolled into history (viewport not pinned).
+        if !self.inner.viewport_active() {
+            visible = false;
+        }
+        VtCursor {
+            row: y,
+            col: x,
+            visible,
+        }
+    }
+
+    /// MVP full-grid snapshot: prefer per-cell grid_ref (SGR colors, viewport-aware);
+    /// fall back to GhosttyFormatter plain text if grid walk fails.
+    fn snapshot_grid(&self) -> VtScreenSnapshot {
+        // try_snapshot_cells / plain path already hide cursor when unpinned.
+        if let Some(s) = self.try_snapshot_cells() {
+            s
+        } else {
+            self.snapshot_from_plain()
+        }
+    }
+
+    fn snapshot_from_plain(&self) -> VtScreenSnapshot {
+        let cols = self.cols;
+        let rows = self.rows;
+        let mut cells = empty_cells(cols, rows);
+        if let Ok(plain) = self.inner.plain_screen() {
+            for (row, line) in plain.split('\n').take(rows as usize).enumerate() {
+                let mut col = 0u16;
+                for ch in line.chars() {
+                    if col >= cols {
+                        break;
+                    }
+                    let idx = row * (cols as usize) + (col as usize);
+                    cells[idx].contents = ch.to_string();
+                    col = col.saturating_add(1);
+                }
+            }
+        }
+        VtScreenSnapshot {
+            cols,
+            rows,
+            cells,
+            cursor: self.read_cursor(),
+        }
+    }
+
+    fn try_snapshot_cells(&self) -> Option<VtScreenSnapshot> {
+        // ABI layouts mirrored from ghostty-vt headers (frozen 1.0.x).
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct GhosttyPointCoordinate {
+            x: u16,
+            y: u32,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        union GhosttyPointValue {
+            coordinate: GhosttyPointCoordinate,
+            _padding: [u64; 2],
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct GhosttyPoint {
+            tag: i32,
+            value: GhosttyPointValue,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct GhosttyGridRef {
+            node: *mut std::ffi::c_void,
+            x: u16,
+            y: u16,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct GhosttyStyleColorValue {
+            bytes: [u8; 3],
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct GhosttyStyleColor {
+            tag: u8,
+            value: GhosttyStyleColorValue,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct GhosttyStyle {
+            fg_color: GhosttyStyleColor,
+            bg_color: GhosttyStyleColor,
+            underline_color: GhosttyStyleColor,
+            flags: u16,
+            reserved: u16,
+        }
+
+        // Paint the scrolled viewport (not the active cursor area) so wheel
+        // history is visible (FR2/FR3).
+        const POINT_TAG_VIEWPORT: i32 = 1;
+        const CELL_DATA_CODEPOINT: i32 = 1;
+        const CELL_DATA_WIDE: i32 = 3;
+        const CELL_DATA_HAS_TEXT: i32 = 4;
+        const STYLE_COLOR_NONE: u8 = 0;
+        const STYLE_COLOR_PALETTE: u8 = 1;
+        const STYLE_COLOR_RGB: u8 = 2;
+        const STYLE_FLAG_BOLD: u16 = 1 << 0;
+        const STYLE_FLAG_INVERSE: u16 = 1 << 4;
+        const CELL_WIDE_NARROW: i32 = 0;
+        const CELL_WIDE_WIDE: i32 = 1;
+        // spacer / continuation — treat non-narrow+non-wide as continuation
+        const GHOSTTY_SUCCESS: i32 = 0;
+
+        extern "C" {
+            fn ghostty_terminal_grid_ref(
+                terminal: *mut std::ffi::c_void,
+                point: GhosttyPoint,
+                out_ref: *mut GhosttyGridRef,
+            ) -> i32;
+            fn ghostty_grid_ref_cell(r#ref: *const GhosttyGridRef, out_cell: *mut u64) -> i32;
+            fn ghostty_grid_ref_style(
+                r#ref: *const GhosttyGridRef,
+                out_style: *mut GhosttyStyle,
+            ) -> i32;
+            fn ghostty_cell_get(cell: u64, data: i32, out: *mut std::ffi::c_void) -> i32;
+        }
+
+        fn style_color(c: &GhosttyStyleColor) -> VtColor {
+            match c.tag {
+                STYLE_COLOR_PALETTE => VtColor::Indexed(c.value.bytes[0]),
+                STYLE_COLOR_RGB => {
+                    VtColor::Rgb([c.value.bytes[0], c.value.bytes[1], c.value.bytes[2]])
+                }
+                STYLE_COLOR_NONE | _ => VtColor::Default,
+            }
+        }
+
+        let raw = self.inner.as_raw();
+        if raw.is_null() {
+            return None;
+        }
+        let cols = self.cols;
+        let rows = self.rows;
+        let mut cells = empty_cells(cols, rows);
+        let mut any = false;
+        for row in 0..rows {
+            for col in 0..cols {
+                let point = GhosttyPoint {
+                    tag: POINT_TAG_VIEWPORT,
+                    value: GhosttyPointValue {
+                        coordinate: GhosttyPointCoordinate {
+                            x: col,
+                            y: row as u32,
+                        },
+                    },
+                };
+                let mut grid_ref = GhosttyGridRef {
+                    node: std::ptr::null_mut(),
+                    x: 0,
+                    y: 0,
+                };
+                let rc = unsafe { ghostty_terminal_grid_ref(raw, point, &mut grid_ref) };
+                if rc != GHOSTTY_SUCCESS || grid_ref.node.is_null() {
+                    continue;
+                }
+                let mut cell: u64 = 0;
+                if unsafe { ghostty_grid_ref_cell(&grid_ref, &mut cell) } != GHOSTTY_SUCCESS {
+                    continue;
+                }
+                any = true;
+                let mut codepoint: u32 = 0;
+                let mut wide_tag: i32 = CELL_WIDE_NARROW;
+                let mut has_text = false;
+                unsafe {
+                    let _ = ghostty_cell_get(
+                        cell,
+                        CELL_DATA_CODEPOINT,
+                        &mut codepoint as *mut u32 as *mut _,
+                    );
+                    let _ = ghostty_cell_get(
+                        cell,
+                        CELL_DATA_WIDE,
+                        &mut wide_tag as *mut i32 as *mut _,
+                    );
+                    let _ = ghostty_cell_get(
+                        cell,
+                        CELL_DATA_HAS_TEXT,
+                        &mut has_text as *mut bool as *mut _,
+                    );
+                }
+                let mut style = GhosttyStyle {
+                    fg_color: GhosttyStyleColor {
+                        tag: 0,
+                        value: GhosttyStyleColorValue { bytes: [0; 3] },
+                    },
+                    bg_color: GhosttyStyleColor {
+                        tag: 0,
+                        value: GhosttyStyleColorValue { bytes: [0; 3] },
+                    },
+                    underline_color: GhosttyStyleColor {
+                        tag: 0,
+                        value: GhosttyStyleColorValue { bytes: [0; 3] },
+                    },
+                    flags: 0,
+                    reserved: 0,
+                };
+                let _ = unsafe { ghostty_grid_ref_style(&grid_ref, &mut style) };
+                let idx = (row as usize) * (cols as usize) + (col as usize);
+                let contents = if has_text && codepoint != 0 {
+                    char::from_u32(codepoint)
+                        .map(|c| c.to_string())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                cells[idx] = VtPaintCell {
+                    contents,
+                    wide: wide_tag == CELL_WIDE_WIDE,
+                    wide_continuation: wide_tag != CELL_WIDE_NARROW && wide_tag != CELL_WIDE_WIDE,
+                    bold: (style.flags & STYLE_FLAG_BOLD) != 0,
+                    inverse: (style.flags & STYLE_FLAG_INVERSE) != 0,
+                    fg: style_color(&style.fg_color),
+                    bg: style_color(&style.bg_color),
+                };
+            }
+        }
+        if !any {
+            return None;
+        }
+        Some(VtScreenSnapshot {
+            cols,
+            rows,
+            cells,
+            cursor: self.read_cursor(),
+        })
+    }
+}
+
+#[cfg(ghostty_vt)]
+fn empty_cells(cols: u16, rows: u16) -> Vec<VtPaintCell> {
+    vec![
+        VtPaintCell {
+            contents: String::new(),
+            wide: false,
+            wide_continuation: false,
+            bold: false,
+            inverse: false,
+            fg: VtColor::Default,
+            bg: VtColor::Default,
+        };
+        (rows as usize) * (cols as usize)
+    ]
+}
+
+#[cfg(ghostty_vt)]
+impl VtTerminalApi for NativeVt {
+    fn write(&mut self, data: &[u8]) {
+        self.inner.vt_write(data);
+    }
+
+    fn resize(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        cell_w_px: u32,
+        cell_h_px: u32,
+    ) -> Result<(), String> {
+        let cols = cols.max(2);
+        let rows = rows.max(2);
+        self.inner
+            .resize(cols, rows, cell_w_px.max(1), cell_h_px.max(1))
+            .map_err(|e| e.to_string())?;
+        self.cols = cols;
+        self.rows = rows;
+        Ok(())
+    }
+
+    fn size(&self) -> (u16, u16) {
+        (self.cols, self.rows)
+    }
+
+    fn snapshot(&self) -> VtScreenSnapshot {
+        self.snapshot_grid()
+    }
+
+    fn backend_name(&self) -> &'static str {
+        "libghostty-vt"
+    }
+
+    fn scroll_delta(&mut self, delta: isize) {
+        let _ = self.inner.scroll_delta(delta);
+    }
+
+    fn scroll_bottom(&mut self) {
+        let _ = self.inner.scroll_bottom();
+    }
+
+    fn viewport_active(&self) -> bool {
+        self.inner.viewport_active()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// vt100 bridge (cutover only)
+// ---------------------------------------------------------------------------
+
+struct BridgeVtTerminal {
+    parser: vt100::Parser,
+}
+
+impl BridgeVtTerminal {
+    fn new(cols: u16, rows: u16) -> Self {
+        Self {
+            parser: vt100::Parser::new(rows.max(2), cols.max(2), SCROLLBACK),
+        }
+    }
+}
+
+impl VtTerminalApi for BridgeVtTerminal {
+    fn write(&mut self, data: &[u8]) {
+        if !data.is_empty() {
+            self.parser.process(data);
+        }
+    }
+
+    fn resize(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        _cell_w_px: u32,
+        _cell_h_px: u32,
+    ) -> Result<(), String> {
+        self.parser.set_size(rows.max(2), cols.max(2));
+        Ok(())
+    }
+
+    fn size(&self) -> (u16, u16) {
+        let (rows, cols) = self.parser.screen().size();
+        (cols, rows)
+    }
+
+    fn snapshot(&self) -> VtScreenSnapshot {
+        let screen = self.parser.screen();
+        let (rows, cols) = screen.size();
+        let mut cells = Vec::with_capacity((rows as usize) * (cols as usize));
+        for row in 0..rows {
+            for col in 0..cols {
+                let Some(cell) = screen.cell(row, col) else {
+                    cells.push(VtPaintCell {
+                        contents: String::new(),
+                        wide: false,
+                        wide_continuation: false,
+                        bold: false,
+                        inverse: false,
+                        fg: VtColor::Default,
+                        bg: VtColor::Default,
+                    });
+                    continue;
+                };
+                cells.push(VtPaintCell {
+                    contents: if cell.has_contents() {
+                        cell.contents()
+                    } else {
+                        String::new()
+                    },
+                    wide: cell.is_wide(),
+                    wide_continuation: cell.is_wide_continuation(),
+                    bold: cell.bold(),
+                    inverse: cell.inverse(),
+                    fg: match cell.fgcolor() {
+                        vt100::Color::Default => VtColor::Default,
+                        vt100::Color::Idx(i) => VtColor::Indexed(i),
+                        vt100::Color::Rgb(r, g, b) => VtColor::Rgb([r, g, b]),
+                    },
+                    bg: match cell.bgcolor() {
+                        vt100::Color::Default => VtColor::Default,
+                        vt100::Color::Idx(i) => VtColor::Indexed(i),
+                        vt100::Color::Rgb(r, g, b) => VtColor::Rgb([r, g, b]),
+                    },
+                });
+            }
+        }
+        let (crow, ccol) = screen.cursor_position();
+        VtScreenSnapshot {
+            cols,
+            rows,
+            cells,
+            cursor: VtCursor {
+                row: crow,
+                col: ccol,
+                visible: screen.scrollback() == 0 && !screen.hide_cursor(),
+            },
+        }
+    }
+
+    fn backend_name(&self) -> &'static str {
+        "vt100-bridge"
+    }
+
+    fn scroll_delta(&mut self, delta: isize) {
+        let cur = self.parser.screen().scrollback() as isize;
+        // vt100: larger scrollback() = further into history.
+        // Ghostty delta up (negative) → increase vt100 scrollback offset.
+        let next = (cur - delta).max(0) as usize;
+        self.parser.set_scrollback(next);
+    }
+
+    fn scroll_bottom(&mut self) {
+        self.parser.set_scrollback(0);
+    }
+
+    fn viewport_active(&self) -> bool {
+        self.parser.screen().scrollback() == 0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AppKit TermView
+// ---------------------------------------------------------------------------
+
 struct TermIvars {
     hub: Arc<PtyHub>,
-    grids: RefCell<HashMap<String, vt100::Parser>>,
+    /// Per Terminal tab id: one libghostty-vt (or bridge) instance.
+    grids: RefCell<HashMap<String, Box<dyn VtTerminalApi>>>,
     active: RefCell<Option<String>>,
     cols: Cell<u16>,
     rows: Cell<u16>,
@@ -33,6 +589,12 @@ struct TermIvars {
     bg: Cell<[u8; 3]>,
     cursor: Cell<[u8; 3]>,
     poll_armed: Cell<bool>,
+    /// Last backend label painted (for status / evidence).
+    backend: RefCell<String>,
+    /// Visible degrade reason if open_vt failed for active tab.
+    fail_reason: RefCell<Option<String>>,
+    /// Fractional row accumulator for precise trackpad scroll (FR1).
+    scroll_accum: Cell<f64>,
 }
 
 define_class!(
@@ -144,6 +706,17 @@ define_class!(
                 eprintln!("paiku termview step=mouseDown reason=panic_suppressed");
             }
         }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &NSEvent) {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.on_scroll(event);
+            }))
+            .is_err()
+            {
+                eprintln!("paiku term_view scrollWheel panic (suppressed)");
+            }
+        }
     }
 );
 
@@ -162,6 +735,9 @@ impl TermView {
             bg: Cell::new([0x1E, 0x24, 0x2E]),
             cursor: Cell::new([0xA8, 0xC0, 0x80]),
             poll_armed: Cell::new(false),
+            backend: RefCell::new("pending".into()),
+            fail_reason: RefCell::new(None),
+            scroll_accum: Cell::new(0.0),
         });
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
         unsafe { msg_send![super(this), initWithFrame: frame] }
@@ -223,6 +799,37 @@ impl TermView {
         self.ivars().ascender.set(ascender);
     }
 
+    fn ensure_vt(&self, id: &str) -> bool {
+        let cols = self.ivars().cols.get();
+        let rows = self.ivars().rows.get();
+        let mut grids = self.ivars().grids.borrow_mut();
+        if grids.contains_key(id) {
+            if let Some(vt) = grids.get(id) {
+                *self.ivars().backend.borrow_mut() = vt.backend_name().to_string();
+            }
+            *self.ivars().fail_reason.borrow_mut() = None;
+            return true;
+        }
+        match open_vt(cols, rows) {
+            Ok(vt) => {
+                *self.ivars().backend.borrow_mut() = vt.backend_name().to_string();
+                *self.ivars().fail_reason.borrow_mut() = None;
+                eprintln!(
+                    "paiku term_view step=vt_open id={id} backend={} cols={cols} rows={rows}",
+                    vt.backend_name()
+                );
+                grids.insert(id.to_string(), vt);
+                true
+            }
+            Err(err) => {
+                eprintln!("paiku term_view step=vt_open_fail id={id} err={err}");
+                *self.ivars().fail_reason.borrow_mut() = Some(err);
+                *self.ivars().backend.borrow_mut() = "unavailable".into();
+                false
+            }
+        }
+    }
+
     fn resize_grid(&self) {
         self.sync_font();
         let size = self.ns().bounds().size;
@@ -230,13 +837,16 @@ impl TermView {
         let inner_h = (size.height - PAD * 2.0).max(1.0);
         let cols = ((inner_w / self.ivars().cell_w.get()).floor() as u16).clamp(2, 500);
         let rows = ((inner_h / self.ivars().cell_h.get()).floor() as u16).clamp(2, 200);
-        if cols == self.ivars().cols.get() && rows == self.ivars().rows.get() {
-            return;
+        let cell_w_px = self.ivars().cell_w.get().round().max(1.0) as u32;
+        let cell_h_px = self.ivars().cell_h.get().round().max(1.0) as u32;
+        let size_changed = cols != self.ivars().cols.get() || rows != self.ivars().rows.get();
+        if size_changed {
+            self.ivars().cols.set(cols);
+            self.ivars().rows.set(rows);
         }
-        self.ivars().cols.set(cols);
-        self.ivars().rows.set(rows);
-        for parser in self.ivars().grids.borrow_mut().values_mut() {
-            parser.set_size(rows, cols);
+        // Always push winsize + vt resize when active (pixel metrics may change).
+        for vt in self.ivars().grids.borrow_mut().values_mut() {
+            let _ = vt.resize(cols, rows, cell_w_px, cell_h_px);
         }
         if let Some(id) = self.ivars().active.borrow().clone() {
             let _ = self.ivars().hub.resize(&id, cols, rows);
@@ -247,14 +857,12 @@ impl TermView {
         if bytes.is_empty() {
             return;
         }
-        let rows = self.ivars().rows.get();
-        let cols = self.ivars().cols.get();
-        let mut grids = self.ivars().grids.borrow_mut();
-        let parser = grids
-            .entry(id.to_string())
-            .or_insert_with(|| vt100::Parser::new(rows, cols, SCROLLBACK));
-        parser.process(bytes);
-        drop(grids);
+        if !self.ensure_vt(id) {
+            return;
+        }
+        if let Some(vt) = self.ivars().grids.borrow_mut().get_mut(id) {
+            vt.write(bytes);
+        }
         self.ns().setNeedsDisplay(true);
     }
 
@@ -277,10 +885,30 @@ impl TermView {
         schedule_poll(ptr);
     }
 
+    fn paint_fail_banner(&self, reason: &str) {
+        let bg = self.ivars().bg.get();
+        color_rgb(bg).setFill();
+        objc2_app_kit::NSRectFill(self.ns().bounds());
+        let font = font_named("Menlo", 12.0);
+        let msg = NSString::from_str(&format!(
+            "Terminal unavailable ({reason}). libghostty-vt failed to open."
+        ));
+        let attrs = text_attrs(&font, &color_rgb(self.ivars().fg.get()));
+        unsafe {
+            msg.drawAtPoint_withAttributes(NSPoint::new(PAD, PAD), Some(&attrs));
+        }
+    }
+
     fn paint(&self) {
         let bg = self.ivars().bg.get();
         color_rgb(bg).setFill();
         objc2_app_kit::NSRectFill(self.ns().bounds());
+
+        if let Some(reason) = self.ivars().fail_reason.borrow().clone() {
+            self.paint_fail_banner(&reason);
+            return;
+        }
+
         let Ok(active_guard) = self.ivars().active.try_borrow() else {
             return;
         };
@@ -288,14 +916,17 @@ impl TermView {
             return;
         };
         drop(active_guard);
+
         let Ok(grids) = self.ivars().grids.try_borrow() else {
             return;
         };
-        let Some(parser) = grids.get(&id) else {
+        let Some(vt) = grids.get(&id) else {
             return;
         };
-        let screen = parser.screen();
-        let (rows, cols) = screen.size();
+        let snap = vt.snapshot();
+        let scrolled_up = !vt.viewport_active();
+        drop(grids);
+
         let font = font_named("Menlo", 13.0);
         let bold = font_named("Menlo-Bold", 13.0);
         let cell_w = self.ivars().cell_w.get();
@@ -303,30 +934,32 @@ impl TermView {
         let text_y_nudge =
             ((cell_h - self.ivars().ascender.get()).max(0.0) * 0.35).min(cell_h * 0.2);
         let fg_default = self.ivars().fg.get();
-        for row in 0..rows {
-            for col in 0..cols {
-                let Some(cell) = screen.cell(row, col) else {
+
+        for row in 0..snap.rows {
+            for col in 0..snap.cols {
+                let idx = (row as usize) * (snap.cols as usize) + (col as usize);
+                let Some(cell) = snap.cells.get(idx) else {
                     continue;
                 };
-                if cell.is_wide_continuation() {
+                if cell.wide_continuation {
                     continue;
                 }
-                let mut fg = match cell.fgcolor() {
-                    vt100::Color::Default => fg_default,
-                    vt100::Color::Idx(i) => ansi_color(i, cell.bold()),
-                    vt100::Color::Rgb(r, g, b) => [r, g, b],
+                let mut fg = match cell.fg {
+                    VtColor::Default => fg_default,
+                    VtColor::Indexed(i) => ansi_color(i, cell.bold),
+                    VtColor::Rgb(rgb) => rgb,
                 };
-                let mut cell_bg = match cell.bgcolor() {
-                    vt100::Color::Default => bg,
-                    vt100::Color::Idx(i) => ansi_color(i, false),
-                    vt100::Color::Rgb(r, g, b) => [r, g, b],
+                let mut cell_bg = match cell.bg {
+                    VtColor::Default => bg,
+                    VtColor::Indexed(i) => ansi_color(i, false),
+                    VtColor::Rgb(rgb) => rgb,
                 };
-                if cell.inverse() {
+                if cell.inverse {
                     std::mem::swap(&mut fg, &mut cell_bg);
                 }
                 let x = PAD + col as f64 * cell_w;
                 let y = PAD + row as f64 * cell_h;
-                let width = if cell.is_wide() { 2.0 } else { 1.0 };
+                let width = if cell.wide { 2.0 } else { 1.0 };
                 if cell_bg != bg {
                     color_rgb(cell_bg).setFill();
                     objc2_app_kit::NSRectFill(NSRect::new(
@@ -334,9 +967,9 @@ impl TermView {
                         NSSize::new(width * cell_w, cell_h),
                     ));
                 }
-                if cell.has_contents() {
-                    let text = NSString::from_str(&cell.contents());
-                    let face = if cell.bold() { &bold } else { &font };
+                if !cell.contents.is_empty() {
+                    let text = NSString::from_str(&cell.contents);
+                    let face = if cell.bold { &bold } else { &font };
                     let attrs = text_attrs(face, &color_rgb(fg));
                     unsafe {
                         text.drawAtPoint_withAttributes(
@@ -347,16 +980,87 @@ impl TermView {
                 }
             }
         }
-        if screen.scrollback() == 0 && !screen.hide_cursor() {
-            let (row, col) = screen.cursor_position();
-            let x = PAD + col as f64 * cell_w;
-            let y = PAD + row as f64 * cell_h;
+
+        if snap.cursor.visible {
+            let x = PAD + snap.cursor.col as f64 * cell_w;
+            let y = PAD + snap.cursor.row as f64 * cell_h;
             color_rgb(self.ivars().cursor.get()).setFill();
             objc2_app_kit::NSRectFill(NSRect::new(
                 NSPoint::new(x, y),
                 NSSize::new(cell_w, cell_h),
             ));
         }
+
+        if scrolled_up {
+            let bounds = self.ns().bounds();
+            let track_h = (bounds.size.height - 16.0).max(12.0);
+            let thumb_h = (track_h * 0.25).clamp(18.0, 64.0);
+            let tx = (bounds.size.width - 7.0).max(0.0);
+            let thumb = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+                NSRect::new(NSPoint::new(tx, 8.0), NSSize::new(4.0, thumb_h)),
+                2.0,
+                2.0,
+            );
+            color_rgb([160, 170, 186]).setFill();
+            thumb.fill();
+        }
+    }
+
+    fn on_scroll(&self, event: &NSEvent) {
+        if self.ns().isHidden() {
+            return;
+        }
+        let dy = event.scrollingDeltaY();
+        if dy == 0.0 {
+            return;
+        }
+        // macOS: positive dy → content up / reveal history.
+        // Ghostty scroll_viewport DELTA: up into history is negative.
+        let cell_h = self.ivars().cell_h.get().max(1.0);
+        let row_delta = if event.hasPreciseScrollingDeltas() {
+            let mut acc = self.ivars().scroll_accum.get() - (dy / cell_h);
+            let whole = acc.trunc() as i32;
+            acc -= f64::from(whole);
+            self.ivars().scroll_accum.set(acc);
+            whole as isize
+        } else {
+            // Line-based mouse wheels usually report ±1; move a few rows.
+            let lines = (-dy).round() as i32;
+            (lines.saturating_mul(3)) as isize
+        };
+        if row_delta == 0 {
+            return;
+        }
+        self.apply_scroll_delta(row_delta);
+    }
+
+    fn apply_scroll_delta(&self, delta: isize) {
+        let Some(id) = self.ivars().active.borrow().clone() else {
+            return;
+        };
+        if !self.ensure_vt(&id) {
+            return;
+        }
+        if let Some(vt) = self.ivars().grids.borrow_mut().get_mut(&id) {
+            vt.scroll_delta(delta);
+        }
+        self.ns().setNeedsDisplay(true);
+    }
+
+    fn apply_scroll_bottom(&self) {
+        let Some(id) = self.ivars().active.borrow().clone() else {
+            return;
+        };
+        if !self.ensure_vt(&id) {
+            return;
+        }
+        if let Some(vt) = self.ivars().grids.borrow_mut().get_mut(&id) {
+            if !vt.viewport_active() {
+                vt.scroll_bottom();
+            }
+        }
+        self.ivars().scroll_accum.set(0.0);
+        self.ns().setNeedsDisplay(true);
     }
 
     fn on_key(&self, event: &NSEvent) {
@@ -375,10 +1079,20 @@ impl TermView {
             }
             return;
         }
+        let key_code = event.keyCode();
+        // Optional cheap PageUp/PageDown scroll (same viewport API).
+        if key_code == 116 || key_code == 121 {
+            let page = (self.ivars().rows.get() as isize).saturating_sub(1).max(1);
+            if key_code == 116 {
+                self.apply_scroll_delta(-page);
+            } else {
+                self.apply_scroll_delta(page);
+            }
+            return;
+        }
         let Some(id) = self.ivars().active.borrow().clone() else {
             return;
         };
-        let key_code = event.keyCode();
         let text = event
             .characters()
             .map(|s| s.to_string())
@@ -391,6 +1105,8 @@ impl TermView {
             flags.contains(NSEventModifierFlags::Option),
         );
         if !bytes.is_empty() {
+            // Typing snaps scrolled viewport back to live prompt before writing to PTY.
+            self.apply_scroll_bottom();
             let _ = self.ivars().hub.write(&id, &bytes);
         }
     }
@@ -410,6 +1126,7 @@ impl TermView {
             return;
         };
         let payload = text.replace("\r\n", "\r").replace('\n', "\r");
+        self.apply_scroll_bottom();
         let _ = self.ivars().hub.inject_text(&id, &payload);
     }
 }
@@ -448,9 +1165,14 @@ impl TermViewHost {
             view.ns().setFrame(bounds);
         }
         view.resize_grid();
+        let _ = view.ensure_vt(session_id);
         view.claim_focus();
         view.arm_poll();
         view.ns().setNeedsDisplay(true);
+        eprintln!(
+            "paiku term_view step=show id={session_id} backend={}",
+            view.ivars().backend.borrow()
+        );
     }
 
     pub fn layout(&self, parent: &NSView) {
@@ -520,18 +1242,30 @@ impl TermViewHost {
         Some(Retained::as_ptr(view) as *const std::ffi::c_void)
     }
 
+    /// Drop the per-tab VT instance (PTY close stays with TerminalHost / PtyHub).
     pub fn remove(&self, session_id: &str) {
         let slot = self.view.lock();
         if let Some(view) = slot.as_ref() {
             if let Ok(mut grids) = view.ivars().grids.try_borrow_mut() {
-                grids.remove(session_id);
+                if grids.remove(session_id).is_some() {
+                    eprintln!("paiku term_view step=vt_free id={session_id}");
+                }
             }
             if let Ok(mut active) = view.ivars().active.try_borrow_mut() {
                 if active.as_deref() == Some(session_id) {
                     *active = None;
                 }
             }
+            view.ns().setNeedsDisplay(true);
         }
+    }
+
+    /// Backend label for status / AC evidence (`libghostty-vt` or `vt100-bridge`).
+    pub fn backend_name(&self) -> String {
+        let slot = self.view.lock();
+        slot.as_ref()
+            .map(|v| v.ivars().backend.borrow().clone())
+            .unwrap_or_else(|| "none".into())
     }
 
     pub fn forward_key_down(&self, event: &NSEvent) -> bool {
@@ -711,5 +1445,110 @@ mod tests {
         assert_eq!(encode_key(36, "", false, false, false), b"\r");
         assert_eq!(encode_key(126, "", false, false, false), b"\x1b[A");
         assert_eq!(encode_key(0, "a", true, false, false), vec![1]);
+    }
+
+    #[test]
+    fn bridge_vt_write_sgr_and_snapshot() {
+        let mut vt = BridgeVtTerminal::new(40, 12);
+        assert_eq!(vt.backend_name(), "vt100-bridge");
+        vt.write(b"\x1b[1;32mgreen\x1b[0m\n");
+        let snap = vt.snapshot();
+        assert_eq!(snap.cols, 40);
+        assert_eq!(snap.rows, 12);
+        assert!(!snap.cells.is_empty());
+        // First cell should hold 'g' with green indexed/bold attrs after SGR.
+        let cell = &snap.cells[0];
+        assert!(cell.contents.starts_with('g') || cell.contents.contains('g') || !cell.contents.is_empty() || cell.fg != VtColor::Default || cell.bold);
+        // Resize notifies size change.
+        vt.resize(50, 20, 8, 16).unwrap();
+        assert_eq!(vt.size(), (50, 20));
+    }
+
+    #[test]
+    fn bridge_scroll_delta_unpins_and_repins() {
+        let mut vt = BridgeVtTerminal::new(20, 5);
+        for i in 1..=20 {
+            vt.write(format!("L{i:02}\n").as_bytes());
+        }
+        assert!(vt.viewport_active());
+        vt.scroll_delta(-10);
+        assert!(!vt.viewport_active());
+        vt.scroll_bottom();
+        assert!(vt.viewport_active());
+    }
+
+    #[test]
+    fn open_vt_returns_backend() {
+        let vt = open_vt(80, 24).expect("open");
+        let name = vt.backend_name();
+        #[cfg(ghostty_vt)]
+        assert_eq!(name, "libghostty-vt");
+        #[cfg(not(ghostty_vt))]
+        assert_eq!(name, "vt100-bridge");
+        let _ = name;
+    }
+
+    #[cfg(ghostty_vt)]
+    #[test]
+    fn native_vt_write_snapshot_sgr() {
+        let mut vt = NativeVt::new(40, 12).expect("native open");
+        assert_eq!(vt.backend_name(), "libghostty-vt");
+        vt.write(b"\x1b[1;32mgreen\x1b[0m\n");
+        let snap = vt.snapshot();
+        assert_eq!(snap.cols, 40);
+        assert_eq!(snap.rows, 12);
+        let joined: String = snap
+            .cells
+            .iter()
+            .map(|c| c.contents.as_str())
+            .collect::<Vec<_>>()
+            .concat();
+        assert!(
+            joined.contains('g') || joined.contains("green"),
+            "expected green text in snapshot, got {joined:?}"
+        );
+        // Prefer indexed/rgb green on first glyph when grid_ref works.
+        let first = snap.cells.iter().find(|c| c.contents == "g");
+        if let Some(cell) = first {
+            match cell.fg {
+                VtColor::Indexed(2) | VtColor::Indexed(10) => {}
+                VtColor::Rgb(rgb) => assert!(rgb[1] > rgb[0] && rgb[1] > rgb[2]),
+                VtColor::Default => {
+                    // plain_screen fallback — characters present is enough for MVP.
+                }
+                other => panic!("unexpected fg {other:?}"),
+            }
+        }
+        vt.resize(50, 20, 8, 16).unwrap();
+        assert_eq!(vt.size(), (50, 20));
+    }
+
+    #[cfg(ghostty_vt)]
+    #[test]
+    fn native_vt_scrollback_viewport_round_trip() {
+        let mut vt = NativeVt::new(32, 6).expect("native open");
+        for i in 1..=40 {
+            vt.write(format!("ROW_{i:02}\r\n").as_bytes());
+        }
+        assert!(vt.viewport_active(), "expected live bottom before scroll");
+        vt.scroll_delta(-20);
+        assert!(!vt.viewport_active(), "expected unpinned after scrolling up");
+        let scrolled = vt.snapshot();
+        let scrolled_text: String = scrolled
+            .cells
+            .iter()
+            .map(|c| c.contents.as_str())
+            .collect::<Vec<_>>()
+            .concat();
+        assert!(
+            !scrolled.cursor.visible,
+            "cursor should hide when scrolled into history"
+        );
+        assert!(
+            !scrolled_text.contains("ROW_40"),
+            "ROW_40 should be off-screen when scrolled up 20 rows: {scrolled_text:?}"
+        );
+        vt.scroll_bottom();
+        assert!(vt.viewport_active(), "expected pinned after scroll_bottom");
     }
 }

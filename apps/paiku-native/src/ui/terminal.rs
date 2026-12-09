@@ -241,6 +241,7 @@ impl TerminalController {
 
         let pty = PtyHub::new();
         let term_view = TermViewHost::new(mtm, pty.clone());
+        let pty_fallback = !Self::ghostty_metal_experimental_enabled();
         let mut me = Self {
             root,
             panes,
@@ -269,7 +270,7 @@ impl TerminalController {
             state,
             pty,
             term_view,
-            pty_fallback: false,
+            pty_fallback,
             #[cfg(ghostty_kit)]
             ghostty: Arc::new(GhosttyPanes::new()),
             tree_frac,
@@ -330,7 +331,7 @@ impl TerminalController {
         self.split_tree.paint(workbench.workbench.outline_or_line());
         self.split_preview.paint(workbench.workbench.outline_or_line());
         #[cfg(ghostty_kit)]
-        {
+        if self.use_ghostty_metal() {
             self.ghostty.apply_theme_colors(
                 &term_bg,
                 &term_fg,
@@ -338,9 +339,9 @@ impl TerminalController {
                 term_dark,
             );
         }
-        // FR4: TermView fallback must visibly update on Save.
+        // Product Vt/TermView pane visibly tracks theme Save.
         self.term_view.apply_theme(&term_bg, &term_fg, &term_cursor);
-        let _ = dark_term;
+        let _ = (dark_term, term_dark);
     }
 
     pub fn wire_actions(&mut self, target: &AnyObject) {
@@ -606,15 +607,14 @@ impl TerminalController {
         );
         #[cfg(ghostty_kit)]
         {
-            if self.route_visible && !self.pty_fallback {
+            if self.route_visible && self.use_ghostty_metal() {
                 self.ghostty.layout_active(&self.panes);
-            } else if !self.route_visible {
-                // layout_chrome / set_frame still runs while Terminal is hidden;
-                // never leave Ghostty hosts painted over Shelves/Skills/MCP.
+            } else {
+                // Default product path (FR6) and non-Terminal routes never show Ghostty Metal hosts.
                 self.ghostty.hide_all();
             }
         }
-        if self.route_visible && (self.pty_fallback || self.term_view.is_visible()) {
+        if self.route_visible && (!self.use_ghostty_metal() || self.term_view.is_visible()) {
             self.term_view.layout(&self.panes);
         }
         // After Ghostty re-attaches on content view, raise splitters above it.
@@ -695,19 +695,74 @@ impl TerminalController {
             self.status.setHidden(!show);
             if show {
                 let pf = self.panes.frame();
-                self.status.setFrame(NSRect::new(
-                    NSPoint::new(pf.origin.x + 8.0, 4.0),
-                    NSSize::new((pf.size.width - 16.0).max(40.0), 18.0),
-                ));
+                let is_engine = text == "libghostty-vt + AppKit";
+                if is_engine {
+                    self.status
+                        .setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_SMALL)));
+                    let muted = crate::ui::theme::Rgb {
+                        r: 0.56,
+                        g: 0.60,
+                        b: 0.66,
+                    };
+                    apply_label_ink(&self.status, muted);
+                    let w = 156.0_f64.min((pf.size.width - 16.0).max(40.0));
+                    self.status.setFrame(NSRect::new(
+                        NSPoint::new(pf.origin.x + (pf.size.width - w - 10.0).max(8.0), 4.0),
+                        NSSize::new(w, 16.0),
+                    ));
+                } else {
+                    self.status
+                        .setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_TREE)));
+                    let warn = crate::ui::theme::Rgb {
+                        r: 0.90,
+                        g: 0.72,
+                        b: 0.45,
+                    };
+                    apply_label_ink(&self.status, warn);
+                    self.status.setFrame(NSRect::new(
+                        NSPoint::new(pf.origin.x + 8.0, 4.0),
+                        NSSize::new((pf.size.width - 16.0).max(40.0), 18.0),
+                    ));
+                }
             }
         }
     }
 
-    fn ghostty_runtime_disabled() -> bool {
-        matches!(
-            std::env::var("PAIKU_GHOSTTY").as_deref(),
-            Ok("0") | Ok("false") | Ok("FALSE") | Ok("off") | Ok("OFF")
-        )
+    /// FR6: Ghostty Metal surface (`ghostty_surface_*`) is OFF by default.
+    /// Set `PAIKU_GHOSTTY=1` explicitly for experimental Metal surface mode.
+    fn ghostty_metal_experimental_enabled() -> bool {
+        parse_experimental_ghostty_flag(std::env::var("PAIKU_GHOSTTY").ok().as_deref())
+    }
+
+    fn use_ghostty_metal(&self) -> bool {
+        #[cfg(ghostty_kit)]
+        {
+            Self::ghostty_metal_experimental_enabled() && !self.pty_fallback
+        }
+        #[cfg(not(ghostty_kit))]
+        {
+            false
+        }
+    }
+
+    fn start_vt_product_pane(&mut self, id: &str, cwd: &str) {
+        #[cfg(ghostty_kit)]
+        {
+            self.ghostty.hide_all();
+        }
+        let path = PathBuf::from(cwd);
+        if let Err(err) = self.pty.create(id, path.as_path()) {
+            eprintln!("pty create failed ({err}); engine=libghostty-vt + AppKit");
+            self.set_status(&format!("Terminal fallback failed: {err}"));
+            paint_term(&self.panes);
+            return;
+        }
+        self.term_view.show_in_parent(&self.panes, id);
+        eprintln!("Terminal engine: libghostty-vt + AppKit (session={id})");
+        self.set_status("libghostty-vt + AppKit");
+        let prefs = terminal_prefs::load_prefs();
+        let (term_bg, term_fg, term_cursor, _) = effective_terminal_colors(&prefs.theme);
+        self.term_view.apply_theme(&term_bg, &term_fg, &term_cursor);
     }
 
     fn start_pty_fallback(&mut self, id: &str, cwd: &str, reason: &str) {
@@ -973,37 +1028,28 @@ impl TerminalController {
             .map(|t| t.cwd.display().to_string())
             .unwrap_or_default();
 
-        let force_pty = Self::ghostty_runtime_disabled() || self.pty_fallback;
         #[cfg(ghostty_kit)]
-        {
-            if force_pty {
-                let reason = if Self::ghostty_runtime_disabled() {
-                    "PAIKU_GHOSTTY=0"
-                } else {
-                    "prior Ghostty failure"
-                };
-                self.start_pty_fallback(&id, &cwd, reason);
-            } else {
-                match self.ghostty.show_in_parent(self.mtm, &id, &self.panes, &cwd) {
-                    Ok(()) => {
-                        self.term_view.hide();
-                        self.set_status("");
-                    }
-                    Err(err) if ghostty_pane::is_deferred_ghostty_error(&err) => {
-                        // Not windowed / zero-size yet — retry after layout + orderFront.
-                        eprintln!("ghostty deferred ({err})");
-                    }
-                    Err(err) => {
-                        eprintln!("ghostty show failed ({err}); PTY fallback");
-                        self.start_pty_fallback(&id, &cwd, &err);
-                    }
+        if self.use_ghostty_metal() {
+            match self.ghostty.show_in_parent(self.mtm, &id, &self.panes, &cwd) {
+                Ok(()) => {
+                    self.term_view.hide();
+                    self.set_status("");
+                }
+                Err(err) if ghostty_pane::is_deferred_ghostty_error(&err) => {
+                    // Not windowed / zero-size yet — retry after layout + orderFront.
+                    eprintln!("ghostty deferred ({err})");
+                }
+                Err(err) => {
+                    eprintln!("ghostty show failed ({err}); PTY fallback");
+                    self.start_pty_fallback(&id, &cwd, &err);
                 }
             }
+        } else {
+            self.start_vt_product_pane(&id, &cwd);
         }
         #[cfg(not(ghostty_kit))]
         {
-            let _ = force_pty;
-            self.start_pty_fallback(&id, &cwd, "GhosttyKit not linked");
+            self.start_vt_product_pane(&id, &cwd);
         }
         // show_in_parent / layout_active re-adds Ghostty on content — keep handles above.
         self.split_tree.bring_to_front();
@@ -1011,13 +1057,13 @@ impl TerminalController {
         self.schedule_agent_resume_once(&id);
     }
 
-    /// Reclaim keyboard focus to the active terminal surface (Ghostty or TermView).
+    /// Reclaim keyboard focus to the active terminal surface (Vt/TermView default or experimental Ghostty).
     pub fn focus_terminal_pane(&self) {
         if !self.route_visible {
             return;
         }
         #[cfg(ghostty_kit)]
-        if !self.pty_fallback && !Self::ghostty_runtime_disabled() {
+        if self.use_ghostty_metal() {
             self.ghostty.focus_active();
             return;
         }
@@ -1065,7 +1111,7 @@ impl TerminalController {
             }
         }
         #[cfg(ghostty_kit)]
-        if !self.pty_fallback && !Self::ghostty_runtime_disabled() {
+        if self.use_ghostty_metal() {
             if ghostty_pane::with_key_monitor_forward(|| self.ghostty.forward_key_event(event)) {
                 if matches!(ev_ty, NSEventType::KeyDown) {
                     Self::note_fr1_key_evidence("ghostty");
@@ -1162,10 +1208,8 @@ impl TerminalController {
 
     pub fn inject_to_tab(&self, id: &str, text: &str) {
         #[cfg(ghostty_kit)]
-        {
-            if !self.pty_fallback && self.ghostty.inject_text(id, text) {
-                return;
-            }
+        if self.use_ghostty_metal() && self.ghostty.inject_text(id, text) {
+            return;
         }
         let _ = self.pty.inject_text(id, text);
     }
@@ -1709,5 +1753,23 @@ impl TerminalController {
         }
         self.state.apply_restored_session(&prev);
         self.rebuild_after_session_restore();
+    }
+}
+
+fn parse_experimental_ghostty_flag(val: Option<&str>) -> bool {
+    matches!(val, Some("1" | "true" | "TRUE" | "on" | "ON"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_experimental_ghostty_flag;
+
+    #[test]
+    fn fr6_ghostty_metal_surface_off_by_default() {
+        assert!(!parse_experimental_ghostty_flag(None));
+        assert!(!parse_experimental_ghostty_flag(Some("0")));
+        assert!(!parse_experimental_ghostty_flag(Some("false")));
+        assert!(parse_experimental_ghostty_flag(Some("1")));
+        assert!(parse_experimental_ghostty_flag(Some("true")));
     }
 }

@@ -1,4 +1,9 @@
-//! portable-pty sessions for TermView fallback (and inject when Ghostty owns shell).
+//! portable-pty sessions owned by Paiku (`PtyHub`).
+//!
+//! Track B: TermView polls [`PtyHub::take_output`] and feeds bytes into
+//! libghostty-vt (`vt_write`); keys/paste call [`PtyHub::write`] /
+//! [`PtyHub::inject_text`]. Resize uses [`PtyHub::resize`] (winsize).
+//! Keep this hub as the sole shell I/O owner (FR2).
 
 use parking_lot::Mutex;
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};

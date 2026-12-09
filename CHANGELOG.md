@@ -4,6 +4,18 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.15] - 2026-12-09
+
+### Changed
+
+- Product Terminal defaults to **PtyHub + libghostty-vt + AppKit TermView** (no Chromium). Ghostty Metal `surface_*` remains opt-in via `PAIKU_GHOSTTY=1` only.
+
+### Added
+
+- Terminal wheel/trackpad **scrollback**: scroll up through history and back to the live bottom; follow-bottom when pinned; typing/paste snaps to bottom.
+
+Pack format: **unchanged**.
+
 ## [0.4.14] - 2026-12-08
 
 ### Fixed
