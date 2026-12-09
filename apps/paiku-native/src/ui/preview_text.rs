@@ -112,6 +112,21 @@ fn apply_highlighted(tv: &NSTextView, doc: &HighlightedPreview, bg: Rgb, fg: Rgb
     }
 }
 
+/// `*.md` / `*.markdown` / `*.mdx` open in Markdown preview mode (Terminal, Shelves, Skills).
+pub fn is_markdown_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".markdown") || lower.ends_with(".mdx")
+}
+
+/// Markdown files → [`set_markdown_preview`]; other text → [`set_code_preview`].
+pub fn set_text_file_preview(tv: &NSTextView, path: &str, content: &str) {
+    if is_markdown_path(path) {
+        set_markdown_preview(tv, content);
+    } else {
+        set_code_preview(tv, path, content);
+    }
+}
+
 /// Render text file content with line gutter + syntax (FR1/FR2).
 pub fn set_code_preview(tv: &NSTextView, path: &str, content: &str) {
     let palette = current_editor_palette();
@@ -366,6 +381,19 @@ pub fn set_markdown_preview(tv: &NSTextView, content: &str) {
         let _: () = msg_send![tv, setUsesFontPanel: false];
         let _: () = msg_send![tv, setHorizontallyResizable: false];
         let _: () = msg_send![tv, setVerticallyResizable: true];
+        // A prior code preview may have grown the view wide (no-wrap); fit the viewport.
+        let scroll: Option<Retained<objc2_app_kit::NSScrollView>> =
+            msg_send![tv, enclosingScrollView];
+        if let Some(scroll) = scroll {
+            let viewport: objc2_foundation::NSSize = msg_send![&*scroll, contentSize];
+            if viewport.width > 0.0 {
+                let h = tv.frame().size.height;
+                let _: () = msg_send![
+                    tv,
+                    setFrameSize: objc2_foundation::NSSize::new(viewport.width, h)
+                ];
+            }
+        }
         let container: Option<&AnyObject> = msg_send![tv, textContainer];
         if let Some(container) = container {
             let _: () = msg_send![container, setWidthTracksTextView: true];
@@ -385,5 +413,20 @@ pub fn enable_preview_hscroll(scroll: &objc2_app_kit::NSScrollView) {
     unsafe {
         scroll.setHasHorizontalScroller(true);
         scroll.setAutohidesScrollers(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_markdown_path;
+
+    #[test]
+    fn markdown_extensions_open_markdown_preview() {
+        for p in ["SKILL.md", "shelves/notes/Plan.MD", "a.markdown", "docs/page.mdx"] {
+            assert!(is_markdown_path(p), "{p}");
+        }
+        for p in ["main.rs", "notes.txt", "md", "readme.md.bak", "skill.json"] {
+            assert!(!is_markdown_path(p), "{p}");
+        }
     }
 }

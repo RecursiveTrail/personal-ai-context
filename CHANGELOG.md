@@ -4,6 +4,28 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.17] - 2026-12-09
+
+### Fixed
+
+- Agent resume after quit → relaunch: launch self-heals a missing/stale `~/.paiku/hooks/paiku-record-session.sh` when agent configs still reference it (the hooks were firing into nothing, so no session ids were captured); resume injects wait for the tab's shell prompt (output seen + quiet) instead of a fixed delay and are never dropped when the PTY is not ready; quit and the updater exit sync hook sessions before saving; post-update relaunch keeps `session.json` tab ids/agent ids instead of the id-less restart snapshot. Install Agent Hooks also finds CLIs in `~/.local/bin`, `/opt/homebrew/bin`, etc. when Paiku is launched from Finder. One-time non-blocking Terminal hint when hooks were never installed.
+- ⌘P Quick Open indexes only the Terminal folder: symlinked dirs that leave it (e.g. auto-linked pack skills) are not walked; post-update relaunch no longer derives the workspace from a tab cwd.
+- Agent resume no longer resumes the wrong session: hook session ids bind to a Paiku tab only by `PAIKU_TAB_ID`. Before, a `tabId`-less entry (e.g. a Cursor IDE chat, which shares `~/.cursor/hooks.json`) matched a tab by cwd and relaunch typed `cursor-agent --resume <IDE chat id>` into it.
+- Shelves hides the top-level pack `skills/` and `_meta/` folders (Skills tab unchanged; UI filter only).
+- Shelves / Skills open `.md` / `.markdown` / `.mdx` in Markdown preview mode, same as Terminal.
+
+### Added
+
+- Terminal selection: drag to select text (⌘C copies); Delete/Backspace or typing over a selection on the active input line edits it in one gesture; clicking on the input line moves the caret there. Scrollback and full-screen app selections are read-only.
+- Default pack skills: `p-writing-skill`, `p-helper`, and `p-feature-skill` are seeded into pack `skills/` once and auto-linked into agent skill folders. Edited or deleted defaults are left alone (`_meta/default-skills.json`).
+
+### Changed
+
+- Terminal chrome no longer shows the `libghostty-vt + AppKit` engine badge; the engine name stays in logs / `backend_name()`.
+- Release checklist: the GitHub Release Install block is unpinned and owner-canonical (no `PAIKU_VERSION=`), guarded by `scripts/test_paiku_release_asset.py`.
+
+Pack format: **unchanged**.
+
 ## [0.4.16] - 2026-12-09
 
 ### Fixed

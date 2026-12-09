@@ -86,6 +86,10 @@ pub trait VtTerminalApi {
     fn viewport_active(&self) -> bool;
     /// Rows retained above the active area (0 ⇒ cannot meaningfully scroll up).
     fn scrollback_rows(&self) -> usize;
+    /// True while a full-screen app owns the alternate screen (vim, less, …).
+    fn alt_screen(&self) -> bool {
+        false
+    }
 }
 
 /// If the viewport is unpinned into empty history / blank cells, re-pin to live bottom.
@@ -494,6 +498,27 @@ impl VtTerminalApi for NativeVt {
     fn scrollback_rows(&self) -> usize {
         self.inner.scrollback_rows()
     }
+
+    fn alt_screen(&self) -> bool {
+        const DATA_ACTIVE_SCREEN: i32 = 6;
+        const SCREEN_ALTERNATE: i32 = 1;
+        extern "C" {
+            fn ghostty_terminal_get(
+                terminal: *mut std::ffi::c_void,
+                data: i32,
+                out: *mut std::ffi::c_void,
+            ) -> i32;
+        }
+        let raw = self.inner.as_raw();
+        if raw.is_null() {
+            return false;
+        }
+        let mut screen: i32 = 0;
+        let rc = unsafe {
+            ghostty_terminal_get(raw, DATA_ACTIVE_SCREEN, &mut screen as *mut i32 as *mut _)
+        };
+        rc == 0 && screen == SCREEN_ALTERNATE
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -636,6 +661,217 @@ impl VtTerminalApi for BridgeVtTerminal {
         // with 0 so empty-history clamp stays conservative.
         self.parser.screen().scrollback()
     }
+
+    fn alt_screen(&self) -> bool {
+        self.parser.screen().alternate_screen()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FR7 Option A — grid selection + active-input-line edits (pure helpers)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GridPos {
+    row: u16,
+    col: u16,
+}
+
+/// Stream (reading-order) selection in viewport coordinates, inclusive ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Selection {
+    anchor: GridPos,
+    head: GridPos,
+}
+
+impl Selection {
+    fn ordered(&self) -> (GridPos, GridPos) {
+        let (a, h) = (self.anchor, self.head);
+        if (a.row, a.col) <= (h.row, h.col) {
+            (a, h)
+        } else {
+            (h, a)
+        }
+    }
+
+    fn contains(&self, row: u16, col: u16) -> bool {
+        let (s, e) = self.ordered();
+        (row, col) >= (s.row, s.col) && (row, col) <= (e.row, e.col)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LineCell {
+    text: bool,
+    space: bool,
+    continuation: bool,
+}
+
+fn line_cells(snap: &VtScreenSnapshot, row: u16) -> Vec<LineCell> {
+    if row >= snap.rows {
+        return Vec::new();
+    }
+    let start = (row as usize) * (snap.cols as usize);
+    snap.cells
+        .iter()
+        .skip(start)
+        .take(snap.cols as usize)
+        .map(|c| LineCell {
+            text: !c.contents.is_empty(),
+            space: !c.wide_continuation && c.contents.trim().is_empty(),
+            continuation: c.wide_continuation,
+        })
+        .collect()
+}
+
+/// Selected text in reading order; trailing blanks trimmed per row.
+fn selection_text(snap: &VtScreenSnapshot, sel: &Selection) -> String {
+    let (s, e) = sel.ordered();
+    let mut out = Vec::new();
+    for row in s.row..=e.row.min(snap.rows.saturating_sub(1)) {
+        let c0 = if row == s.row { s.col } else { 0 };
+        let c1 = if row == e.row {
+            e.col
+        } else {
+            snap.cols.saturating_sub(1)
+        };
+        let mut line = String::new();
+        for col in c0..=c1.min(snap.cols.saturating_sub(1)) {
+            let idx = (row as usize) * (snap.cols as usize) + (col as usize);
+            let Some(cell) = snap.cells.get(idx) else {
+                continue;
+            };
+            if cell.wide_continuation {
+                continue;
+            }
+            if cell.contents.is_empty() {
+                line.push(' ');
+            } else {
+                line.push_str(&cell.contents);
+            }
+        }
+        out.push(line.trim_end().to_string());
+    }
+    out.join("\n")
+}
+
+/// Snap a column off a wide-glyph continuation onto its lead cell.
+fn lead_col(line: &[LineCell], col: u16) -> u16 {
+    let mut c = col.min(line.len() as u16);
+    while c > 0 && line.get(c as usize).is_some_and(|x| x.continuation) {
+        c -= 1;
+    }
+    c
+}
+
+/// Column just past the editable input on the cursor row: the contiguous glyph
+/// run starting at the cursor, minus trailing spaces (never left of the cursor).
+/// Stops at the first never-written cell so right prompts are excluded.
+fn input_end(line: &[LineCell], cursor_col: u16) -> u16 {
+    let mut end = cursor_col as usize;
+    let mut last_glyph = cursor_col as usize;
+    while let Some(cell) = line.get(end) {
+        if !(cell.text || cell.continuation) {
+            break;
+        }
+        end += 1;
+        if !cell.space {
+            last_glyph = end;
+        }
+    }
+    last_glyph as u16
+}
+
+/// Shell-visible characters (arrow / backspace units) between two columns.
+fn char_span(line: &[LineCell], from: u16, to: u16) -> usize {
+    (from..to)
+        .filter(|&c| !line.get(c as usize).is_some_and(|x| x.continuation))
+        .count()
+}
+
+fn caret_moves(line: &[LineCell], from: u16, to: u16) -> Vec<u8> {
+    let (n, seq): (usize, &[u8]) = if to < from {
+        (char_span(line, to, from), b"\x1b[D")
+    } else {
+        (char_span(line, from, to), b"\x1b[C")
+    };
+    seq.repeat(n)
+}
+
+/// Bytes that move the shell caret to `target` on the cursor row (clamped to the
+/// end of the input run).
+fn caret_move_bytes(line: &[LineCell], cursor_col: u16, target: u16) -> Vec<u8> {
+    let end = input_end(line, cursor_col);
+    let target = lead_col(line, target.min(end));
+    caret_moves(line, cursor_col, target)
+}
+
+/// Bytes that delete the selected columns `[sel_start, sel_end]` from the shell
+/// input: move the caret to the selection end, then DEL once per character.
+/// Backspaces that run past the input start are no-ops in line editors.
+fn delete_selection_bytes(
+    line: &[LineCell],
+    cursor_col: u16,
+    sel_start: u16,
+    sel_end: u16,
+) -> Vec<u8> {
+    let input_end = input_end(line, cursor_col);
+    let start = lead_col(line, sel_start);
+    let mut end = sel_end.saturating_add(1).min(input_end);
+    while line.get(end as usize).is_some_and(|x| x.continuation) && end < input_end {
+        end += 1;
+    }
+    if start >= end {
+        return Vec::new();
+    }
+    let mut bytes = caret_moves(line, cursor_col, end);
+    bytes.extend(std::iter::repeat(0x7f).take(char_span(line, start, end)));
+    bytes
+}
+
+/// Bytes that insert text (printable / UTF-8), as opposed to control keys.
+fn is_insert_bytes(bytes: &[u8]) -> bool {
+    bytes
+        .first()
+        .is_some_and(|&b| b >= 0x20 && b != 0x7f && b != 0x1b)
+}
+
+/// Outcome of applying an edit gesture to the current selection.
+#[derive(Debug, PartialEq, Eq)]
+enum SelectionEdit {
+    /// Selection lies on the live shell input line; prefix deletes it.
+    ActiveLine(Vec<u8>),
+    /// Scrollback / non-input rows — never fabricate history edits.
+    ReadOnly,
+}
+
+fn plan_selection_edit(
+    snap: &VtScreenSnapshot,
+    sel: &Selection,
+    viewport_active: bool,
+    alt_screen: bool,
+) -> SelectionEdit {
+    let (s, e) = sel.ordered();
+    let cur = snap.cursor;
+    if !viewport_active || alt_screen || !cur.visible || s.row != e.row || s.row != cur.row {
+        return SelectionEdit::ReadOnly;
+    }
+    let line = line_cells(snap, cur.row);
+    SelectionEdit::ActiveLine(delete_selection_bytes(&line, cur.col, s.col, e.col))
+}
+
+fn plan_click_caret(
+    snap: &VtScreenSnapshot,
+    pos: GridPos,
+    viewport_active: bool,
+    alt_screen: bool,
+) -> Vec<u8> {
+    let cur = snap.cursor;
+    if !viewport_active || alt_screen || !cur.visible || pos.row != cur.row {
+        return Vec::new();
+    }
+    let line = line_cells(snap, cur.row);
+    caret_move_bytes(&line, cur.col, pos.col)
 }
 
 // ---------------------------------------------------------------------------
@@ -662,6 +898,10 @@ struct TermIvars {
     fail_reason: RefCell<Option<String>>,
     /// Fractional row accumulator for precise trackpad scroll (FR1).
     scroll_accum: Cell<f64>,
+    /// Pointer selection in viewport cells; cleared whenever the viewport moves.
+    selection: Cell<Option<Selection>>,
+    drag_origin: Cell<Option<GridPos>>,
+    drag_moved: Cell<bool>,
 }
 
 define_class!(
@@ -749,6 +989,10 @@ define_class!(
                         self.paste();
                         return true;
                     }
+                    if ch == "c" && self.ivars().selection.get().is_some() {
+                        self.copy_selection();
+                        return true;
+                    }
                 }
                 false
             }));
@@ -756,7 +1000,7 @@ define_class!(
         }
 
         #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, _event: &NSEvent) {
+        fn mouse_down(&self, event: &NSEvent) {
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if self.ns().isHidden() {
                     eprintln!("paiku termview step=mouseDown reason=view_hidden");
@@ -767,10 +1011,35 @@ define_class!(
                     return;
                 }
                 self.claim_focus();
+                self.clear_selection();
+                self.ivars().drag_origin.set(Some(self.grid_pos(event)));
+                self.ivars().drag_moved.set(false);
             }))
             .is_err()
             {
                 eprintln!("paiku termview step=mouseDown reason=panic_suppressed");
+            }
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.on_drag(event);
+            }))
+            .is_err()
+            {
+                eprintln!("paiku termview step=mouseDragged reason=panic_suppressed");
+            }
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.on_mouse_up(event);
+            }))
+            .is_err()
+            {
+                eprintln!("paiku termview step=mouseUp reason=panic_suppressed");
             }
         }
 
@@ -805,6 +1074,9 @@ impl TermView {
             backend: RefCell::new("pending".into()),
             fail_reason: RefCell::new(None),
             scroll_accum: Cell::new(0.0),
+            selection: Cell::new(None),
+            drag_origin: Cell::new(None),
+            drag_moved: Cell::new(false),
         });
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
         unsafe { msg_send![super(this), initWithFrame: frame] }
@@ -842,6 +1114,107 @@ impl TermView {
                 dir.join("termview-focus.txt"),
                 format!("makeFirstResponder ok=true ts={}\n", chrono::Utc::now().to_rfc3339()),
             );
+        }
+    }
+
+    fn grid_pos(&self, event: &NSEvent) -> GridPos {
+        let p = self.ns().convertPoint_fromView(event.locationInWindow(), None);
+        let cell_w = self.ivars().cell_w.get().max(1.0);
+        let cell_h = self.ivars().cell_h.get().max(1.0);
+        let max_col = self.ivars().cols.get().saturating_sub(1) as f64;
+        let max_row = self.ivars().rows.get().saturating_sub(1) as f64;
+        GridPos {
+            row: ((p.y - PAD) / cell_h).floor().clamp(0.0, max_row) as u16,
+            col: ((p.x - PAD) / cell_w).floor().clamp(0.0, max_col) as u16,
+        }
+    }
+
+    fn clear_selection(&self) {
+        if self.ivars().selection.take().is_some() {
+            self.ns().setNeedsDisplay(true);
+        }
+    }
+
+    fn on_drag(&self, event: &NSEvent) {
+        let Some(origin) = self.ivars().drag_origin.get() else {
+            return;
+        };
+        let pos = self.grid_pos(event);
+        if !self.ivars().drag_moved.get() && pos == origin {
+            return;
+        }
+        self.ivars().drag_moved.set(true);
+        let next = Some(Selection {
+            anchor: origin,
+            head: pos,
+        });
+        if self.ivars().selection.get() != next {
+            self.ivars().selection.set(next);
+            self.ns().setNeedsDisplay(true);
+        }
+    }
+
+    /// Plain click (no drag): on the live input line, walk the shell caret there.
+    fn on_mouse_up(&self, event: &NSEvent) {
+        let origin = self.ivars().drag_origin.take();
+        let dragged = self.ivars().drag_moved.replace(false);
+        if dragged || origin.is_none() || event.clickCount() > 1 {
+            return;
+        }
+        let pos = self.grid_pos(event);
+        if Some(pos) != origin {
+            return;
+        }
+        let Some(id) = self.ivars().active.borrow().clone() else {
+            return;
+        };
+        let bytes = {
+            let Ok(grids) = self.ivars().grids.try_borrow() else {
+                return;
+            };
+            let Some(vt) = grids.get(&id) else {
+                return;
+            };
+            plan_click_caret(&vt.snapshot(), pos, vt.viewport_active(), vt.alt_screen())
+        };
+        if !bytes.is_empty() {
+            let _ = self.ivars().hub.write(&id, &bytes);
+        }
+    }
+
+    /// Resolve the current selection against the live grid (None ⇒ no selection).
+    fn plan_edit(&self, id: &str) -> Option<SelectionEdit> {
+        let sel = self.ivars().selection.get()?;
+        let grids = self.ivars().grids.try_borrow().ok()?;
+        let vt = grids.get(id)?;
+        Some(plan_selection_edit(
+            &vt.snapshot(),
+            &sel,
+            vt.viewport_active(),
+            vt.alt_screen(),
+        ))
+    }
+
+    fn copy_selection(&self) {
+        let Some(sel) = self.ivars().selection.get() else {
+            return;
+        };
+        let Some(id) = self.ivars().active.borrow().clone() else {
+            return;
+        };
+        let text = {
+            let Ok(grids) = self.ivars().grids.try_borrow() else {
+                return;
+            };
+            let Some(vt) = grids.get(&id) else {
+                return;
+            };
+            selection_text(&vt.snapshot(), &sel)
+        };
+        if !text.is_empty() {
+            if let Err(err) = paiku_host::clipboard::write_text(text) {
+                eprintln!("paiku term_view copy failed err={err}");
+            }
         }
     }
 
@@ -910,6 +1283,7 @@ impl TermView {
         if size_changed {
             self.ivars().cols.set(cols);
             self.ivars().rows.set(rows);
+            self.clear_selection();
         }
         // Always push winsize + vt resize when active (pixel metrics may change).
         for vt in self.ivars().grids.borrow_mut().values_mut() {
@@ -927,8 +1301,16 @@ impl TermView {
         if !self.ensure_vt(id) {
             return;
         }
+        let mut content_scrolled = false;
         if let Some(vt) = self.ivars().grids.borrow_mut().get_mut(id) {
+            let before = vt.scrollback_rows();
             vt.write(bytes);
+            content_scrolled = vt.scrollback_rows() != before;
+        }
+        // Viewport-anchored selection no longer covers the same text once
+        // output scrolls the screen.
+        if content_scrolled {
+            self.clear_selection();
         }
         self.ns().setNeedsDisplay(true);
     }
@@ -1001,6 +1383,8 @@ impl TermView {
         let text_y_nudge =
             ((cell_h - self.ivars().ascender.get()).max(0.0) * 0.35).min(cell_h * 0.2);
         let fg_default = self.ivars().fg.get();
+        let selection = self.ivars().selection.get();
+        let sel_bg = mix_rgb(bg, fg_default, 0.32);
 
         for row in 0..snap.rows {
             for col in 0..snap.cols {
@@ -1023,6 +1407,9 @@ impl TermView {
                 };
                 if cell.inverse {
                     std::mem::swap(&mut fg, &mut cell_bg);
+                }
+                if selection.is_some_and(|s| s.contains(row, col)) {
+                    cell_bg = sel_bg;
                 }
                 let x = PAD + col as f64 * cell_w;
                 let y = PAD + row as f64 * cell_h;
@@ -1108,6 +1495,7 @@ impl TermView {
         if !self.ensure_vt(&id) {
             return;
         }
+        self.clear_selection();
         let mut reset_accum = false;
         if let Some(vt) = self.ivars().grids.borrow_mut().get_mut(&id) {
             vt.scroll_delta(delta);
@@ -1129,9 +1517,14 @@ impl TermView {
             return;
         }
         // Always pin — do not gate on viewport_active() (FR3).
+        let mut moved = false;
         if let Some(vt) = self.ivars().grids.borrow_mut().get_mut(&id) {
+            moved = !vt.viewport_active();
             vt.scroll_bottom();
             clamp_viewport_if_blank(vt.as_mut());
+        }
+        if moved {
+            self.clear_selection();
         }
         self.ivars().scroll_accum.set(0.0);
         self.ns().setNeedsDisplay(true);
@@ -1159,6 +1552,9 @@ impl TermView {
                 self.paste();
                 return;
             }
+            if ch == "c" {
+                self.copy_selection();
+            }
             return;
         }
         let key_code = event.keyCode();
@@ -1179,13 +1575,33 @@ impl TermView {
             .characters()
             .map(|s| s.to_string())
             .unwrap_or_default();
-        let bytes = encode_key(
+        let control = flags.contains(NSEventModifierFlags::Control);
+        let mut bytes = encode_key(
             key_code,
             &text,
-            flags.contains(NSEventModifierFlags::Control),
+            control,
             flags.contains(NSEventModifierFlags::Shift),
             flags.contains(NSEventModifierFlags::Option),
         );
+        if let Some(edit) = self.plan_edit(&id) {
+            self.clear_selection();
+            let is_delete = !control && (key_code == 51 || key_code == 117);
+            match edit {
+                // Delete only drops the highlight; history is never rewritten.
+                SelectionEdit::ReadOnly if is_delete => return,
+                SelectionEdit::ActiveLine(prefix) if is_delete => {
+                    if !prefix.is_empty() {
+                        let _ = self.ivars().hub.write(&id, &prefix);
+                    }
+                    return;
+                }
+                SelectionEdit::ActiveLine(mut prefix) if is_insert_bytes(&bytes) => {
+                    prefix.extend_from_slice(&bytes);
+                    bytes = prefix;
+                }
+                _ => {}
+            }
+        }
         if !bytes.is_empty() {
             // Typing snaps scrolled viewport back to live prompt before writing to PTY.
             self.apply_scroll_bottom();
@@ -1208,6 +1624,14 @@ impl TermView {
             return;
         };
         let payload = text.replace("\r\n", "\r").replace('\n', "\r");
+        if let Some(edit) = self.plan_edit(&id) {
+            self.clear_selection();
+            if let SelectionEdit::ActiveLine(prefix) = edit {
+                if !prefix.is_empty() {
+                    let _ = self.ivars().hub.write(&id, &prefix);
+                }
+            }
+        }
         self.apply_scroll_bottom();
         let _ = self.ivars().hub.inject_text(&id, &payload);
     }
@@ -1241,7 +1665,12 @@ impl TermViewHost {
         let Some(view) = slot.as_ref() else {
             return;
         };
+        let switched = view.ivars().active.borrow().as_deref() != Some(session_id);
         *view.ivars().active.borrow_mut() = Some(session_id.to_string());
+        if switched {
+            view.ivars().drag_origin.set(None);
+            view.clear_selection();
+        }
         unsafe {
             view.ns().setHidden(false);
             view.ns().setFrame(bounds);
@@ -1346,6 +1775,42 @@ impl TermViewHost {
             }
             view.ns().setNeedsDisplay(true);
         }
+    }
+
+    /// Dev smoke: live cursor cell and the text of its row on the active grid.
+    pub fn dev_cursor_line(&self) -> Option<(u16, u16, String)> {
+        let slot = self.view.lock();
+        let view = slot.as_ref()?;
+        let id = view.ivars().active.borrow().clone()?;
+        let grids = view.ivars().grids.try_borrow().ok()?;
+        let snap = grids.get(&id)?.snapshot();
+        let row = snap.cursor.row;
+        let line = Selection {
+            anchor: GridPos { row, col: 0 },
+            head: GridPos {
+                row,
+                col: snap.cols.saturating_sub(1),
+            },
+        };
+        Some((row, snap.cursor.col, selection_text(&snap, &line)))
+    }
+
+    /// Dev smoke: window-space centre of a grid cell (for synthesized pointer events).
+    pub fn dev_cell_window_point(&self, row: u16, col: u16) -> Option<NSPoint> {
+        let slot = self.view.lock();
+        let view = slot.as_ref()?;
+        let local = NSPoint::new(
+            PAD + (f64::from(col) + 0.5) * view.ivars().cell_w.get(),
+            PAD + (f64::from(row) + 0.5) * view.ivars().cell_h.get(),
+        );
+        Some(view.ns().convertPoint_toView(local, None))
+    }
+
+    /// Dev smoke: whether a pointer selection is currently highlighted.
+    pub fn dev_has_selection(&self) -> bool {
+        let slot = self.view.lock();
+        slot.as_ref()
+            .is_some_and(|v| v.ivars().selection.get().is_some())
     }
 
     /// Backend label for status / AC evidence (`libghostty-vt` or `vt100-bridge`).
@@ -1521,6 +1986,11 @@ fn ansi_color(index: u8, bold: bool) -> [u8; 3] {
     }
 }
 
+fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f64) -> [u8; 3] {
+    let lerp = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * t).round().clamp(0.0, 255.0) as u8;
+    [lerp(a[0], b[0]), lerp(a[1], b[1]), lerp(a[2], b[2])]
+}
+
 fn parse_hex(input: &str) -> Option<[u8; 3]> {
     let s = input.trim().trim_start_matches('#');
     if s.len() != 6 {
@@ -1694,6 +2164,163 @@ mod tests {
         assert!(
             after_text.contains("TYPE_OK"),
             "typing after scroll_bottom must appear on live viewport: {after_text:?}"
+        );
+    }
+
+    fn sel(row: u16, c0: u16, c1: u16) -> Selection {
+        Selection {
+            anchor: GridPos { row, col: c1 },
+            head: GridPos { row, col: c0 },
+        }
+    }
+
+    fn prompt_vt(input: &[u8]) -> BridgeVtTerminal {
+        let mut vt = BridgeVtTerminal::new(40, 6);
+        vt.write(b"history line\r\n");
+        vt.write(input);
+        vt
+    }
+
+    fn plan(vt: &BridgeVtTerminal, s: Selection) -> SelectionEdit {
+        plan_selection_edit(&vt.snapshot(), &s, vt.viewport_active(), vt.alt_screen())
+    }
+
+    #[test]
+    fn fr7_delete_selection_at_caret_end_sends_backspaces() {
+        let vt = prompt_vt(b"$ echo hello");
+        assert_eq!(vt.snapshot().cursor.col, 12);
+        assert_eq!(plan(&vt, sel(1, 7, 11)), SelectionEdit::ActiveLine(vec![0x7f; 5]));
+    }
+
+    #[test]
+    fn fr7_delete_selection_before_caret_moves_then_deletes() {
+        // Caret parked on 'h' (col 7); delete "echo" (cols 2..=5).
+        let vt = prompt_vt(b"$ echo hello\x1b[5D");
+        assert_eq!(vt.snapshot().cursor.col, 7);
+        let mut want = b"\x1b[D".to_vec();
+        want.extend([0x7f; 4]);
+        assert_eq!(plan(&vt, sel(1, 2, 5)), SelectionEdit::ActiveLine(want));
+    }
+
+    #[test]
+    fn fr7_delete_selection_after_caret_moves_right_first() {
+        let vt = prompt_vt(b"$ echo hello\x1b[10D");
+        assert_eq!(vt.snapshot().cursor.col, 2);
+        let mut want = b"\x1b[C".repeat(10);
+        want.extend([0x7f; 5]);
+        assert_eq!(plan(&vt, sel(1, 7, 11)), SelectionEdit::ActiveLine(want));
+    }
+
+    #[test]
+    fn fr7_selection_past_input_end_is_clamped() {
+        let vt = prompt_vt(b"$ echo hello");
+        assert_eq!(plan(&vt, sel(1, 7, 35)), SelectionEdit::ActiveLine(vec![0x7f; 5]));
+        // Entirely in blank cells after the input: nothing to delete.
+        assert_eq!(plan(&vt, sel(1, 20, 30)), SelectionEdit::ActiveLine(Vec::new()));
+    }
+
+    #[test]
+    fn fr7_right_prompt_is_not_part_of_input() {
+        // zsh-style RPROMPT drawn at col 30, caret back after "ab".
+        let vt = prompt_vt(b"$ ab\x1b[2;31HRP\x1b[2;5H");
+        assert_eq!(vt.snapshot().cursor.col, 4);
+        assert_eq!(plan(&vt, sel(1, 2, 35)), SelectionEdit::ActiveLine(vec![0x7f; 2]));
+    }
+
+    #[test]
+    fn fr7_wide_glyphs_count_as_one_char() {
+        let vt = prompt_vt("$ 日本".as_bytes());
+        assert_eq!(vt.snapshot().cursor.col, 6);
+        // Selection starts/ends on wide halves → snaps to both glyphs.
+        assert_eq!(plan(&vt, sel(1, 3, 4)), SelectionEdit::ActiveLine(vec![0x7f; 2]));
+    }
+
+    #[test]
+    fn fr7_scrollback_and_alt_screen_selections_are_read_only() {
+        let vt = prompt_vt(b"$ echo hello");
+        assert_eq!(plan(&vt, sel(0, 0, 6)), SelectionEdit::ReadOnly);
+        let multi = Selection {
+            anchor: GridPos { row: 0, col: 2 },
+            head: GridPos { row: 1, col: 4 },
+        };
+        assert_eq!(plan(&vt, multi), SelectionEdit::ReadOnly);
+        let snap = vt.snapshot();
+        assert_eq!(
+            plan_selection_edit(&snap, &sel(1, 7, 11), false, false),
+            SelectionEdit::ReadOnly,
+            "scrolled-up viewport is history"
+        );
+        let mut alt = prompt_vt(b"$ vim");
+        alt.write(b"\x1b[?1049hfile text");
+        assert!(alt.alt_screen());
+        assert_eq!(plan(&alt, sel(0, 0, 3)), SelectionEdit::ReadOnly);
+    }
+
+    #[test]
+    fn fr7_click_moves_caret_on_input_line_only() {
+        let vt = prompt_vt(b"$ echo hello");
+        let snap = vt.snapshot();
+        let click = |row, col| plan_click_caret(&snap, GridPos { row, col }, true, false);
+        assert_eq!(click(1, 2), b"\x1b[D".repeat(10));
+        assert_eq!(click(1, 12), Vec::<u8>::new());
+        assert_eq!(click(1, 39), Vec::<u8>::new(), "clamped to input end");
+        assert_eq!(click(0, 3), Vec::<u8>::new(), "scrollback click never edits");
+        let parked = prompt_vt(b"$ echo hello\x1b[10D");
+        let snap = parked.snapshot();
+        assert_eq!(
+            plan_click_caret(&snap, GridPos { row: 1, col: 7 }, true, false),
+            b"\x1b[C".repeat(5)
+        );
+        assert!(plan_click_caret(&snap, GridPos { row: 1, col: 7 }, false, false).is_empty());
+    }
+
+    #[test]
+    fn fr7_selection_text_and_insert_classification() {
+        let vt = prompt_vt(b"$ echo hello");
+        let snap = vt.snapshot();
+        let multi = Selection {
+            anchor: GridPos { row: 1, col: 6 },
+            head: GridPos { row: 0, col: 8 },
+        };
+        assert_eq!(selection_text(&snap, &multi), "line\n$ echo");
+        assert!(multi.contains(0, 39) && multi.contains(1, 0) && !multi.contains(1, 7));
+        assert!(is_insert_bytes(b"a"));
+        assert!(is_insert_bytes("é".as_bytes()));
+        assert!(!is_insert_bytes(b"\r"));
+        assert!(!is_insert_bytes(b"\x1b[A"));
+        assert!(!is_insert_bytes(&[0x7f]));
+        assert!(!is_insert_bytes(&[]));
+    }
+
+    #[cfg(ghostty_vt)]
+    #[test]
+    fn fr7_native_active_line_edits_match_bridge() {
+        let mut vt = NativeVt::new(40, 6).expect("native open");
+        vt.write(b"history line\r\n$ echo hello");
+        let s = |vt: &NativeVt, c0, c1| {
+            plan_selection_edit(&vt.snapshot(), &sel(1, c0, c1), true, vt.alt_screen())
+        };
+        assert_eq!(s(&vt, 7, 11), SelectionEdit::ActiveLine(vec![0x7f; 5]));
+        assert_eq!(s(&vt, 7, 35), SelectionEdit::ActiveLine(vec![0x7f; 5]));
+        assert_eq!(
+            plan_selection_edit(&vt.snapshot(), &sel(0, 0, 6), true, vt.alt_screen()),
+            SelectionEdit::ReadOnly
+        );
+        let snap = vt.snapshot();
+        assert_eq!(
+            plan_click_caret(&snap, GridPos { row: 1, col: 2 }, true, false),
+            b"\x1b[D".repeat(10)
+        );
+        vt.write(b"\x1b[2;31HRP\x1b[2;13H");
+        assert_eq!(s(&vt, 2, 35), SelectionEdit::ActiveLine(vec![0x7f; 10]));
+        assert!(!vt.alt_screen());
+        vt.write(b"\x1b[?1049hvim");
+        assert!(vt.alt_screen(), "ACTIVE_SCREEN must report alternate");
+        let snap = vt.snapshot();
+        let row = snap.cursor.row;
+        assert_eq!(
+            plan_selection_edit(&snap, &sel(row, 0, 20), true, vt.alt_screen()),
+            SelectionEdit::ReadOnly
         );
     }
 

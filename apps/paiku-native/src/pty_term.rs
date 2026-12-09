@@ -10,7 +10,9 @@ use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, Pt
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub struct PtySession {
     pub id: String,
@@ -18,6 +20,9 @@ pub struct PtySession {
     pub cwd: PathBuf,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     output: Arc<Mutex<Vec<u8>>>,
+    created_at: Instant,
+    /// Millis since `created_at` of the last shell output (0 = none yet).
+    last_output_ms: Arc<AtomicU64>,
     _master: Box<dyn MasterPty + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
 }
@@ -72,6 +77,9 @@ impl PtyHub {
         let title = format!("Terminal {index}");
         let output = Arc::new(Mutex::new(Vec::new()));
         let output_bg = output.clone();
+        let created_at = Instant::now();
+        let last_output_ms = Arc::new(AtomicU64::new(0));
+        let last_output_bg = last_output_ms.clone();
         {
             let mut map = self.inner.lock();
             map.insert(
@@ -82,6 +90,8 @@ impl PtyHub {
                     cwd: cwd.to_path_buf(),
                     writer: Arc::new(Mutex::new(writer)),
                     output,
+                    created_at,
+                    last_output_ms,
                     _master: pair.master,
                     killer,
                 },
@@ -94,6 +104,8 @@ impl PtyHub {
                     Ok(0) => break,
                     Ok(n) => {
                         output_bg.lock().extend_from_slice(&buf[..n]);
+                        let ms = (created_at.elapsed().as_millis() as u64).max(1);
+                        last_output_bg.store(ms, Ordering::Relaxed);
                     }
                     Err(_) => break,
                 }
@@ -126,6 +138,24 @@ impl PtyHub {
             w.flush().map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+
+    /// Shell readiness for one-shot injects: the shell has printed output (prompt) and has
+    /// been quiet for `quiet`. `None` when no PTY exists for `id`.
+    pub fn shell_ready(&self, id: &str, quiet: Duration) -> Option<bool> {
+        let map = self.inner.lock();
+        let session = map.get(id)?;
+        let last = session.last_output_ms.load(Ordering::Relaxed);
+        if last == 0 {
+            return Some(false);
+        }
+        let now = session.created_at.elapsed().as_millis() as u64;
+        Some(now.saturating_sub(last) >= quiet.as_millis() as u64)
+    }
+
+    /// Age of the PTY for `id` (for inject fallbacks when a shell prints nothing).
+    pub fn age(&self, id: &str) -> Option<Duration> {
+        self.inner.lock().get(id).map(|s| s.created_at.elapsed())
     }
 
     pub fn inject_text(&self, id: &str, text: &str) -> Result<(), String> {

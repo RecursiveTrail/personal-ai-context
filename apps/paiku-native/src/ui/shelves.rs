@@ -7,6 +7,7 @@ use objc2::runtime::AnyObject;
 use objc2::{sel, MainThreadMarker};
 use objc2_app_kit::NSView;
 use objc2_foundation::NSRect;
+use paiku_host::workspace_fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -25,6 +26,8 @@ impl ShelvesController {
             "Pack",
             "Shelves are folders of notes in your pack.\nSelect a markdown file to preview.\nEdit notes from the Terminal.",
         );
+        // Skills owns `skills/`; Shelves shows shelf/note content only.
+        browse.set_hidden_top_level(workspace_fs::SHELVES_HIDDEN_DIRS);
         Self { browse, state }
     }
 

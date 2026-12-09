@@ -68,6 +68,14 @@ impl AppState {
             .ok()
             .and_then(|p| paiku_host::restart_state::take_restart_state_at(&p).ok().flatten());
         let session = paiku_host::session::load_session();
+        // session.json keeps tab ids + agent session ids (needed for resume); the
+        // post-update restart snapshot only has titles/cwds. Prefer the session.
+        let restart = restart.filter(|_| {
+            session
+                .as_ref()
+                .map(|s| s.tabs.is_empty())
+                .unwrap_or(true)
+        });
 
         let (route, workspace, focused, tabs, auto_resume, open_previews, active_preview) =
             if let Some(restart) = restart {
@@ -87,7 +95,16 @@ impl AppState {
                     .get(restart.active_index)
                     .map(|t| t.id.clone())
                     .or_else(|| tabs.first().map(|t| t.id.clone()));
-                let workspace = tabs.first().map(|t| t.cwd.clone());
+                // Terminal folder = explicit Open Terminal Folder root, never a tab cwd
+                // (a tab may sit in $HOME — ⌘P must not index it).
+                let workspace = session
+                    .as_ref()
+                    .and_then(|s| s.workspace_cwd.as_ref().map(PathBuf::from))
+                    .or_else(|| {
+                        paiku_host::terminal_prefs::load_prefs()
+                            .workspace_cwd
+                            .map(PathBuf::from)
+                    });
                 let auto_resume = session
                     .as_ref()
                     .map(|s| s.auto_resume_agent_sessions)

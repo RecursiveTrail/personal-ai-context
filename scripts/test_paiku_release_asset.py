@@ -37,8 +37,34 @@ def test_missing_asset_fails():
     assert r.returncode != 0
 
 
+CANONICAL_SCRIPTS = "https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/"
+
+
+def release_install_block() -> str:
+    doc = (ROOT.parent / "docs" / "development.md").read_text()
+    start = doc.index("<!-- release-install-block:start -->")
+    end = doc.index("<!-- release-install-block:end -->")
+    return doc[start:end]
+
+
+def test_release_install_block_is_unpinned():
+    block = release_install_block()
+    assert "PAIKU_VERSION" not in block
+    commands = [
+        line.strip()
+        for line in block.splitlines()
+        if line.strip().startswith(("curl ", "irm "))
+    ]
+    assert len(commands) == 3, commands
+    for cmd in commands:
+        url = cmd.split()[2] if cmd.startswith("curl ") else cmd.split()[1]
+        assert url.startswith(CANONICAL_SCRIPTS), cmd
+        assert cmd.endswith(("| bash", "| iex")), cmd
+
+
 if __name__ == "__main__":
     test_picks_appimage()
     test_picks_nsis()
     test_missing_asset_fails()
+    test_release_install_block_is_unpinned()
     print("ok")

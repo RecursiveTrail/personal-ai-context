@@ -166,6 +166,12 @@ impl PackBrowseController {
         self.split.set_target(target);
     }
 
+    /// Hide top-level directories from the explorer (UI filter only; files stay on disk).
+    pub fn set_hidden_top_level(&self, names: &'static [&'static str]) {
+        self.file_tree.set_hidden_top_level(names);
+        self.reload_tree();
+    }
+
     pub fn set_root_path(&mut self, path: PathBuf) {
         self.root_path = path;
         self.reload_tree();
@@ -275,7 +281,7 @@ impl PackBrowseController {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("file");
-                preview_text::set_code_preview(&self.preview, name, &text);
+                preview_text::set_text_file_preview(&self.preview, name, &text);
             }
             Err(e) => {
                 preview_text::set_plain_preview(&self.preview, &format!("(unreadable: {e})"));

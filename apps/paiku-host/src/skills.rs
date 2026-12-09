@@ -3,17 +3,55 @@
 use crate::pack::note::slugify_title;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 const SKILLS_DIR: &str = "skills";
-const SEED_SLUG: &str = "writing-skills-guideline";
-const SEED_BODY: &str = "Write skills as short, actionable Markdown instructions an agent can follow.\n\
-\n\
-- One skill, one job\n\
-- Prefer concrete steps over vague advice\n\
-- Include examples when they clarify the intent\n";
+const META_DIR: &str = "_meta";
+/// Records which default skills were already offered to this pack, so user
+/// edits and deletions are never undone by a later seed pass.
+const DEFAULTS_MARKER: &str = "default-skills.json";
+
+/// First-party skill shipped with Paiku and seeded into `<pack>/skills/<slug>.md`.
+pub struct DefaultSkill {
+    pub slug: &'static str,
+    pub version: u32,
+    pub description: &'static str,
+    pub tags: &'static [&'static str],
+    pub body: &'static str,
+}
+
+pub const DEFAULT_SKILLS: &[DefaultSkill] = &[
+    DefaultSkill {
+        slug: "p-writing-skill",
+        version: 1,
+        description: "Use when writing or editing an agent skill: short, one-job, actionable Markdown.",
+        tags: &["paiku", "writing"],
+        body: include_str!("../resources/default-skills/p-writing-skill.md"),
+    },
+    DefaultSkill {
+        slug: "p-helper",
+        version: 1,
+        description: "Use to save or retrieve personal context via Personal OS MCP and create notes, shelves, or skills in the Paiku pack.",
+        tags: &["paiku", "mcp"],
+        body: include_str!("../resources/default-skills/p-helper.md"),
+    },
+    DefaultSkill {
+        slug: "p-feature-skill",
+        version: 1,
+        description: "Use when starting a feature: scaffold a feature skill with kb/ (research, decisions, status) and run paiku-pm, paiku-dev, paiku-qa.",
+        tags: &["paiku", "workflow"],
+        body: include_str!("../resources/default-skills/p-feature-skill.md"),
+    },
+];
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct DefaultsMarker {
+    #[serde(default)]
+    seeded: BTreeMap<String, u32>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,26 +87,57 @@ impl SkillsStore {
         self.pack_root.join(SKILLS_DIR)
     }
 
-    /// Ensure `<pack>/skills` exists and seed the guideline skill once.
+    fn defaults_marker_path(&self) -> PathBuf {
+        self.pack_root.join(META_DIR).join(DEFAULTS_MARKER)
+    }
+
+    /// Ensure `<pack>/skills` exists and seed the default `p-*` skills once.
+    /// Seeding failures are logged, never fatal for listing.
     pub fn ensure_skills_dir(&self) -> Result<PathBuf, String> {
         let dir = self.skills_dir();
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        let seed = dir.join(format!("{SEED_SLUG}.md"));
-        if !seed.exists() {
-            let now = Utc::now().to_rfc3339();
-            let skill = Skill {
-                id: new_skill_id(),
-                title: "Writing skills guideline".into(),
-                tags: vec!["writing".into()],
-                created: now.clone(),
-                updated: now,
-                body: SEED_BODY.into(),
-                path: format!("{SKILLS_DIR}/{SEED_SLUG}.md"),
-            };
-            fs::write(&seed, serialize_skill(&skill))
-                .map_err(|e| format!("write seed skill: {e}"))?;
+        if let Err(err) = self.seed_default_skills() {
+            eprintln!("paiku skills step=seed_defaults_fail err={err}");
         }
         Ok(dir)
+    }
+
+    /// Copy each [`DEFAULT_SKILLS`] template into the pack the first time it is
+    /// offered. Existing files (user-customized) are never overwritten, and a
+    /// default the user deleted is not re-created. Returns newly written slugs.
+    pub fn seed_default_skills(&self) -> Result<Vec<String>, String> {
+        let dir = self.skills_dir();
+        fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+        let marker_path = self.defaults_marker_path();
+        let mut marker: DefaultsMarker = fs::read_to_string(&marker_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        let mut written = Vec::new();
+        let mut changed = false;
+        for default in DEFAULT_SKILLS {
+            if marker.seeded.contains_key(default.slug) {
+                continue;
+            }
+            let dest = dir.join(format!("{}.md", default.slug));
+            if fs::symlink_metadata(&dest).is_err() {
+                fs::write(&dest, serialize_default_skill(default))
+                    .map_err(|e| format!("write {}: {e}", dest.display()))?;
+                written.push(default.slug.to_string());
+            }
+            marker.seeded.insert(default.slug.to_string(), default.version);
+            changed = true;
+        }
+        if changed {
+            if let Some(parent) = marker_path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("create {}: {e}", parent.display()))?;
+            }
+            let json = serde_json::to_string_pretty(&marker).map_err(|e| e.to_string())?;
+            fs::write(&marker_path, json + "\n")
+                .map_err(|e| format!("write {}: {e}", marker_path.display()))?;
+        }
+        Ok(written)
     }
 
     pub fn list_skills(&self) -> Result<Vec<Skill>, String> {
@@ -224,6 +293,27 @@ fn new_skill_id() -> String {
     format!("skill_{}", &hex[..12])
 }
 
+/// Paiku skill frontmatter plus agent-facing `name` / `description` keys
+/// (ignored by the pack parser, read by Claude / Cursor / Codex skill loaders).
+fn serialize_default_skill(default: &DefaultSkill) -> String {
+    let now = Utc::now().to_rfc3339();
+    let skill = Skill {
+        id: new_skill_id(),
+        title: default.slug.into(),
+        tags: default.tags.iter().map(|t| (*t).to_string()).collect(),
+        created: now.clone(),
+        updated: now,
+        body: default.body.into(),
+        path: format!("{SKILLS_DIR}/{}.md", default.slug),
+    };
+    let agent_keys = format!(
+        "---\nname: {}\ndescription: {}\n",
+        default.slug,
+        serde_json::to_string(default.description).expect("string")
+    );
+    serialize_skill(&skill).replacen("---\n", &agent_keys, 1)
+}
+
 pub fn serialize_skill(skill: &Skill) -> String {
     let mut lines = vec![
         "---".to_owned(),
@@ -334,17 +424,94 @@ fn parse_scalar(value: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    const DEFAULT_SLUGS: [&str; 3] = ["p-feature-skill", "p-helper", "p-writing-skill"];
+
     #[test]
-    fn bootstrap_creates_skills_folder_and_seed_file() {
+    fn bootstrap_seeds_default_p_skills() {
         let dir = tempfile::tempdir().unwrap();
         let store = SkillsStore::new(dir.path().to_path_buf());
         let skills_dir = store.ensure_skills_dir().unwrap();
         assert!(skills_dir.is_dir());
-        let seed = skills_dir.join(format!("{SEED_SLUG}.md"));
-        assert!(seed.is_file());
+        for slug in DEFAULT_SLUGS {
+            assert!(skills_dir.join(format!("{slug}.md")).is_file(), "{slug}");
+        }
         let listed = store.list_skills().unwrap();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].title, "Writing skills guideline");
+        let titles: Vec<_> = listed.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, DEFAULT_SLUGS);
+        for skill in &listed {
+            assert!(skill.id.starts_with("skill_"));
+            assert_eq!(skill.path, format!("skills/{}.md", skill.title));
+            assert!(skill.body.starts_with(&format!("# {}", skill.title)), "{}", skill.body);
+            assert!(skill.tags.contains(&"paiku".to_string()));
+        }
+        let raw = fs::read_to_string(skills_dir.join("p-helper.md")).unwrap();
+        assert!(raw.starts_with("---\nname: p-helper\ndescription: \"Use "), "{raw}");
+        let feature = store.get_skill("skills/p-feature-skill.md").unwrap().unwrap();
+        for needle in ["kb/", "research.md", "decisions.md", "status.md", "paiku-pm", "paiku-dev", "paiku-qa", "Antigravity"] {
+            assert!(feature.body.contains(needle), "p-feature-skill missing {needle}");
+        }
+        let helper = store.get_skill("skills/p-helper.md").unwrap().unwrap();
+        for needle in ["search_context", "get_note", "list_shelves", "127.0.0.1:8787"] {
+            assert!(helper.body.contains(needle), "p-helper missing {needle}");
+        }
+    }
+
+    #[test]
+    fn default_seed_is_idempotent_and_keeps_user_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SkillsStore::new(dir.path().to_path_buf());
+        assert_eq!(store.seed_default_skills().unwrap().len(), 3);
+        assert!(dir.path().join("_meta/default-skills.json").is_file());
+
+        let helper = store.get_skill("skills/p-helper.md").unwrap().unwrap();
+        store
+            .upsert_skill(SkillInput {
+                id: Some(helper.id.clone()),
+                title: "p-helper".into(),
+                body: "my custom helper".into(),
+                tags: None,
+            })
+            .unwrap();
+        assert!(store.seed_default_skills().unwrap().is_empty());
+        store.ensure_skills_dir().unwrap();
+        let after = store.get_skill(&helper.id).unwrap().unwrap();
+        assert_eq!(after.body.trim(), "my custom helper");
+        assert_eq!(store.list_skills().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn deleted_default_is_not_reseeded() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SkillsStore::new(dir.path().to_path_buf());
+        store.ensure_skills_dir().unwrap();
+        assert!(store.delete_skill("skills/p-writing-skill.md").unwrap());
+        store.ensure_skills_dir().unwrap();
+        assert!(!store.skills_dir().join("p-writing-skill.md").exists());
+        assert_eq!(store.list_skills().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn existing_file_with_default_slug_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SkillsStore::new(dir.path().to_path_buf());
+        fs::create_dir_all(store.skills_dir()).unwrap();
+        let mine = store.skills_dir().join("p-helper.md");
+        fs::write(&mine, "hand-written\n").unwrap();
+        let written = store.seed_default_skills().unwrap();
+        assert_eq!(written, vec!["p-writing-skill", "p-feature-skill"]);
+        assert_eq!(fs::read_to_string(&mine).unwrap(), "hand-written\n");
+    }
+
+    #[test]
+    fn corrupt_marker_falls_back_to_skip_if_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SkillsStore::new(dir.path().to_path_buf());
+        store.ensure_skills_dir().unwrap();
+        let helper = store.skills_dir().join("p-helper.md");
+        fs::write(&helper, "edited\n").unwrap();
+        fs::write(dir.path().join("_meta/default-skills.json"), "{not json").unwrap();
+        assert!(store.seed_default_skills().unwrap().is_empty());
+        assert_eq!(fs::read_to_string(&helper).unwrap(), "edited\n");
     }
 
     #[test]

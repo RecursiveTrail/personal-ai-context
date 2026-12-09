@@ -37,6 +37,21 @@ pub fn should_skip_dir_name(name: &str) -> bool {
     SKIP_DIR_NAMES.contains(&name) || name.starts_with("._")
 }
 
+/// Top-level pack dirs hidden from the Shelves explorer (`skills/` belongs to Skills;
+/// `_meta/` is pack metadata, never a shelf).
+pub const SHELVES_HIDDEN_DIRS: &[&str] = &["skills", "_meta"];
+
+/// Drop directories whose name matches `hidden` (ASCII case-insensitive). Files are kept.
+pub fn hide_top_level_dirs(entries: Vec<DirEntry>, hidden: &[&str]) -> Vec<DirEntry> {
+    entries
+        .into_iter()
+        .filter(|e| {
+            !(matches!(e.kind, EntryKind::Dir)
+                && hidden.iter().any(|h| e.name.eq_ignore_ascii_case(h)))
+        })
+        .collect()
+}
+
 /// Whether a file name should be omitted from Quick Open indexing.
 pub fn should_skip_file_name(name: &str) -> bool {
     SKIP_FILE_NAMES.contains(&name) || name.starts_with("._")
@@ -199,6 +214,7 @@ pub fn index_workspace_files(root: &Path, max: usize) -> Vec<String> {
         return out;
     };
     let mut stack = vec![root_canon.clone()];
+    let mut visited = std::collections::HashSet::from([root_canon.clone()]);
     while let Some(dir) = stack.pop() {
         let entries = match fs::read_dir(&dir) {
             Ok(e) => e,
@@ -217,7 +233,13 @@ pub fn index_workspace_files(root: &Path, max: usize) -> Vec<String> {
                 if should_skip_dir_name(&name) {
                     continue;
                 }
-                dirs.push(entry.path());
+                // Never walk symlinked dirs that leave the Terminal folder (pack links, cycles).
+                match entry.path().canonicalize() {
+                    Ok(canon) if canon.starts_with(&root_canon) && visited.insert(canon.clone()) => {
+                        dirs.push(canon)
+                    }
+                    _ => continue,
+                }
             } else if meta.is_file() {
                 if should_skip_file_name(&name) {
                     continue;
@@ -452,5 +474,64 @@ mod tests {
 
         let none = filter_quick_open_paths(&paths, "zzzz-nope", QUICK_OPEN_SHOW_CAP);
         assert!(none.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn index_stays_inside_terminal_root_and_skips_outside_symlinks() {
+        let ws = tempfile::tempdir().unwrap();
+        let pack = tempfile::tempdir().unwrap();
+        fs::create_dir_all(pack.path().join("skills/p-helper")).unwrap();
+        fs::write(pack.path().join("skills/p-helper/SKILL.md"), "# pack\n").unwrap();
+        fs::write(pack.path().join("pack-only.md"), "x").unwrap();
+        fs::create_dir_all(ws.path().join("src/nested")).unwrap();
+        fs::write(ws.path().join("src/nested/deep.rs"), "x").unwrap();
+        // Paiku auto-links pack skills into workspace `.cursor/skills` as symlinks.
+        fs::create_dir_all(ws.path().join(".cursor/skills")).unwrap();
+        std::os::unix::fs::symlink(
+            pack.path().join("skills/p-helper"),
+            ws.path().join(".cursor/skills/p-helper"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(pack.path(), ws.path().join("pack-link")).unwrap();
+
+        let indexed = index_workspace_files(ws.path(), QUICK_OPEN_INDEX_CAP);
+        assert_eq!(indexed, vec!["src/nested/deep.rs".to_string()]);
+    }
+
+    #[test]
+    fn hide_top_level_dirs_only_filters_named_dirs() {
+        let entries = vec![
+            DirEntry {
+                name: "Skills".into(),
+                path: "Skills".into(),
+                kind: EntryKind::Dir,
+            },
+            DirEntry {
+                name: "preferences".into(),
+                path: "preferences".into(),
+                kind: EntryKind::Dir,
+            },
+            DirEntry {
+                name: "skills".into(),
+                path: "skills".into(),
+                kind: EntryKind::File,
+            },
+            DirEntry {
+                name: "manifest.json".into(),
+                path: "manifest.json".into(),
+                kind: EntryKind::File,
+            },
+            DirEntry {
+                name: "_meta".into(),
+                path: "_meta".into(),
+                kind: EntryKind::Dir,
+            },
+        ];
+        let kept: Vec<String> = hide_top_level_dirs(entries, SHELVES_HIDDEN_DIRS)
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        assert_eq!(kept, vec!["preferences", "skills", "manifest.json"]);
     }
 }

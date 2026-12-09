@@ -81,35 +81,15 @@ pub struct TabHint {
     pub agent_session_id: Option<String>,
 }
 
-/// Prefer `tabId` when it matches a live tab; else cwd + most-recent entry.
-/// Never returns the same tab for every entry blindly — each call is independent.
+/// Bind a hook entry to the live tab named by its `tabId` (`PAIKU_TAB_ID`, exported into
+/// every Paiku PTY). Entries without one came from agents running outside Paiku — e.g.
+/// Cursor IDE chats share `~/.cursor/hooks.json` with `cursor-agent` — so a matching cwd
+/// is never enough: resuming them would type someone else's session into a Paiku tab.
 pub fn match_hook_to_tab(entry: &HookSessionEntry, tabs: &[TabHint]) -> Option<String> {
-    if let Some(tab_id) = entry.tab_id.as_ref() {
-        if tabs.iter().any(|t| &t.id == tab_id) {
-            return Some(tab_id.clone());
-        }
-    }
-    let cwd = entry.cwd.as_ref()?;
-    let cwd_norm = normalize_cwd(cwd);
-    // Last matching tab wins among equal cwds (stable, deterministic).
+    let tab_id = entry.tab_id.as_ref()?;
     tabs.iter()
-        .rev()
-        .find(|t| {
-            t.cwd
-                .as_ref()
-                .map(|c| normalize_cwd(c) == cwd_norm)
-                .unwrap_or(false)
-        })
-        .map(|t| t.id.clone())
-}
-
-fn normalize_cwd(s: &str) -> String {
-    let trimmed = s.trim_end_matches('/');
-    if trimmed.is_empty() {
-        "/".into()
-    } else {
-        trimmed.to_string()
-    }
+        .any(|t| &t.id == tab_id)
+        .then(|| tab_id.clone())
 }
 
 /// Associations to apply from hook files onto tabs (agent kind + session id + tab).
@@ -120,8 +100,8 @@ pub struct HookAssociation {
     pub agent_session_id: String,
 }
 
-/// Load all supported hook session files and produce tab associations.
-/// Prefer tabId; else cwd. One session id is never broadcast to every tab.
+/// Load all supported hook session files and produce tab associations (by `tabId` only).
+/// One session id is never broadcast to every tab.
 pub fn associations_from_hook_files(tabs: &[TabHint]) -> Vec<HookAssociation> {
     let mut out = Vec::new();
     for agent in ["claude", "codex", "cursor"] {
@@ -571,7 +551,109 @@ fn which_on_path(binary: &str) -> Option<PathBuf> {
             }
         }
     }
-    None
+    // Finder-launched apps get `/usr/bin:/bin:/usr/sbin:/sbin`; agent CLIs live elsewhere.
+    let home = home_dir().ok()?;
+    find_binary_in_dirs(binary, &fallback_bin_dirs(&home))
+}
+
+/// Common agent CLI install dirs missing from the GUI-app PATH.
+pub fn fallback_bin_dirs(home: &Path) -> Vec<PathBuf> {
+    vec![
+        home.join(".local/bin"),
+        home.join(".claude/local"),
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+        home.join(".npm-global/bin"),
+        home.join(".bun/bin"),
+        home.join(".volta/bin"),
+        home.join(".cargo/bin"),
+    ]
+}
+
+pub fn find_binary_in_dirs(binary: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    dirs.iter().map(|d| d.join(binary)).find(|p| p.is_file())
+}
+
+fn capture_script_path(home: &Path) -> PathBuf {
+    home.join(".paiku").join("hooks").join("paiku-record-session.sh")
+}
+
+/// True when any agent config (Claude / Codex / Cursor CLI) carries a Paiku hook entry.
+pub fn hook_configs_installed_at(home: &Path) -> bool {
+    [
+        home.join(".claude").join("settings.json"),
+        home.join(".codex").join("hooks.json"),
+        home.join(".cursor").join("hooks.json"),
+    ]
+    .iter()
+    .any(|p| {
+        fs::read_to_string(p)
+            .map(|raw| raw.contains(PAIKU_HOOK_MARKER))
+            .unwrap_or(false)
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HookHealthReport {
+    /// Agent configs reference Paiku hooks.
+    pub configs_installed: bool,
+    /// Capture script was missing/stale and has been rewritten.
+    pub script_repaired: bool,
+}
+
+/// Launch self-heal: when agent configs reference Paiku hooks but the capture script is
+/// missing or stale (e.g. `~/.paiku` was reset), rewrite it so hooks record session ids.
+/// Never creates hook files for users who did not install hooks.
+pub fn ensure_agent_hooks_healthy_at(home: &Path) -> HookHealthReport {
+    let configs_installed = hook_configs_installed_at(home);
+    if !configs_installed {
+        return HookHealthReport::default();
+    }
+    let current = fs::read_to_string(capture_script_path(home)).ok();
+    let script_repaired = if current.as_deref() == Some(capture_script_source().as_str()) {
+        false
+    } else {
+        write_capture_script(home).is_ok()
+    };
+    HookHealthReport {
+        configs_installed,
+        script_repaired,
+    }
+}
+
+pub fn ensure_agent_hooks_healthy() -> HookHealthReport {
+    home_dir()
+        .map(|h| ensure_agent_hooks_healthy_at(&h))
+        .unwrap_or_default()
+}
+
+fn install_hint_marker(home: &Path) -> PathBuf {
+    home.join(".paiku").join("agent-hooks-hint-shown")
+}
+
+/// One-time "Install Agent Hooks…" hint: only when hooks were never installed.
+pub fn should_show_install_hint_at(home: &Path) -> bool {
+    !hook_configs_installed_at(home) && !install_hint_marker(home).exists()
+}
+
+pub fn mark_install_hint_shown_at(home: &Path) -> Result<(), String> {
+    let path = install_hint_marker(home);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    fs::write(&path, "1\n").map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+/// Returns true at most once per HOME (marks the hint shown).
+pub fn take_install_hint() -> bool {
+    let Ok(home) = home_dir() else {
+        return false;
+    };
+    if !should_show_install_hint_at(&home) {
+        return false;
+    }
+    let _ = mark_install_hint_shown_at(&home);
+    true
 }
 
 /// Test helper: upsert into a hook file under an explicit HOME (sets env briefly).
@@ -767,7 +849,7 @@ mod tests {
     }
 
     #[test]
-    fn match_prefers_tab_id_then_cwd() {
+    fn match_requires_paiku_tab_id() {
         let tabs = vec![
             TabHint {
                 id: "t1".into(),
@@ -788,13 +870,15 @@ mod tests {
         };
         assert_eq!(match_hook_to_tab(&by_tab, &tabs).as_deref(), Some("t2"));
 
-        let by_cwd = HookSessionEntry {
+        // No PAIKU_TAB_ID ⇒ the agent ran outside Paiku (e.g. Cursor IDE sharing
+        // ~/.cursor/hooks.json); a matching cwd must not bind it to a Paiku tab.
+        let outside_paiku = HookSessionEntry {
             agent_session_id: "s2".into(),
             tab_id: None,
             cwd: Some("/a/".into()),
             lifecycle: None,
         };
-        assert_eq!(match_hook_to_tab(&by_cwd, &tabs).as_deref(), Some("t1"));
+        assert!(match_hook_to_tab(&outside_paiku, &tabs).is_none());
 
         let miss = HookSessionEntry {
             agent_session_id: "s3".into(),
@@ -889,6 +973,95 @@ mod tests {
     }
 
     #[test]
+    fn health_not_installed_on_fresh_home() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        assert!(!hook_configs_installed_at(home));
+        let report = ensure_agent_hooks_healthy_at(home);
+        assert!(!report.configs_installed);
+        assert!(!report.script_repaired);
+        // Never create the capture script for users who never installed hooks.
+        assert!(!home.join(".paiku/hooks/paiku-record-session.sh").exists());
+    }
+
+    #[test]
+    fn health_repairs_missing_capture_script_when_configs_reference_it() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let lookup = |name: &str| -> Option<PathBuf> {
+            (name == "claude").then(|| home.join("bin/claude"))
+        };
+        install_agent_hooks_at(home, lookup);
+        let script = home.join(".paiku/hooks/paiku-record-session.sh");
+        assert!(script.is_file());
+
+        // ~/.paiku wiped (e.g. reset) while agent configs still point at the script.
+        fs::remove_dir_all(home.join(".paiku")).unwrap();
+        assert!(hook_configs_installed_at(home));
+        let report = ensure_agent_hooks_healthy_at(home);
+        assert!(report.configs_installed);
+        assert!(report.script_repaired);
+        assert!(script.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&script).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111, 0o111, "capture script must be executable");
+        }
+
+        // Healthy second pass is a no-op.
+        let again = ensure_agent_hooks_healthy_at(home);
+        assert!(again.configs_installed);
+        assert!(!again.script_repaired);
+    }
+
+    #[test]
+    fn health_rewrites_stale_capture_script() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        install_agent_hooks_at(home, |name: &str| {
+            (name == "cursor-agent").then(|| PathBuf::from("/x/cursor-agent"))
+        });
+        let script = home.join(".paiku/hooks/paiku-record-session.sh");
+        fs::write(&script, "#!/bin/sh\n# old\n").unwrap();
+        let report = ensure_agent_hooks_healthy_at(home);
+        assert!(report.script_repaired);
+        assert_eq!(fs::read_to_string(&script).unwrap(), capture_script_source());
+    }
+
+    #[test]
+    fn install_hint_shows_once_only_when_hooks_never_installed() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        assert!(should_show_install_hint_at(home));
+        mark_install_hint_shown_at(home).unwrap();
+        assert!(!should_show_install_hint_at(home));
+
+        let fresh = tempdir().unwrap();
+        install_agent_hooks_at(fresh.path(), |name: &str| {
+            (name == "codex").then(|| PathBuf::from("/x/codex"))
+        });
+        assert!(!should_show_install_hint_at(fresh.path()));
+    }
+
+    #[test]
+    fn find_binary_in_gui_fallback_dirs() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let local_bin = home.join(".local/bin");
+        fs::create_dir_all(&local_bin).unwrap();
+        fs::write(local_bin.join("claude"), "#!/bin/sh\n").unwrap();
+        let dirs = fallback_bin_dirs(home);
+        assert!(dirs.contains(&local_bin));
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert_eq!(
+            find_binary_in_dirs("claude", &dirs),
+            Some(local_bin.join("claude"))
+        );
+        assert_eq!(find_binary_in_dirs("definitely-not-a-paiku-agent", &dirs), None);
+    }
+
+    #[test]
     fn associations_do_not_broadcast_one_session() {
         let _g = env_lock().lock().unwrap();
         let dir = tempdir().unwrap();
@@ -919,5 +1092,30 @@ mod tests {
         assert_eq!(assoc.len(), 1);
         assert_eq!(assoc[0].tab_id, "t1");
         std::env::remove_var("HOME");
+    }
+
+    #[test]
+    fn associations_ignore_sessions_without_tab_id() {
+        let _g = env_lock().lock().unwrap();
+        let dir = tempdir().unwrap();
+        std::env::set_var("HOME", dir.path());
+        upsert_hook_session(
+            "cursor",
+            HookSessionEntry {
+                agent_session_id: "ide-chat".into(),
+                tab_id: None,
+                cwd: Some("/a".into()),
+                lifecycle: Some("beforeShellExecution".into()),
+            },
+        )
+        .unwrap();
+        let tabs = vec![TabHint {
+            id: "t1".into(),
+            cwd: Some("/a".into()),
+            agent_session_id: None,
+        }];
+        let assoc = associations_from_hook_files(&tabs);
+        std::env::remove_var("HOME");
+        assert!(assoc.is_empty(), "{assoc:?}");
     }
 }

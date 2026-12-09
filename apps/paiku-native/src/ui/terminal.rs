@@ -35,7 +35,13 @@ use paiku_host::terminal_prefs::{
 use paiku_host::workspace_fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
+
+/// Shell output must be quiet this long before a resume inject (prompt settled).
+const RESUME_SHELL_QUIET: Duration = Duration::from_millis(300);
+/// Inject anyway once the PTY is this old (shells that print no prompt).
+const RESUME_SHELL_MAX_WAIT: Duration = Duration::from_secs(8);
 
 pub struct TerminalController {
     pub root: Retained<NSView>,
@@ -79,6 +85,8 @@ pub struct TerminalController {
     route_visible: bool,
     mtm: MainThreadMarker,
     tab_target: Option<*const AnyObject>,
+    /// Transient non-blocking hint shown in the status label (survives pane activation).
+    status_hint: Option<String>,
 }
 
 impl TerminalController {
@@ -269,6 +277,7 @@ impl TerminalController {
             route_visible: true,
             mtm,
             tab_target: None,
+            status_hint: None,
         };
         // Layout panes first; activate again after makeKeyAndOrderFront when windowed.
         me.relayout();
@@ -653,6 +662,22 @@ impl TerminalController {
         self.refresh_status_visibility();
     }
 
+    /// Show a transient, non-blocking hint in the Terminal status label.
+    pub fn show_hint(&mut self, text: &str) {
+        self.status_hint = Some(text.to_string());
+        self.set_status(text);
+    }
+
+    /// Clear the hint shown by [`Self::show_hint`] (no-op if an error replaced it).
+    pub fn clear_hint(&mut self) {
+        let Some(hint) = self.status_hint.take() else {
+            return;
+        };
+        if self.status.stringValue().to_string() == hint {
+            self.set_status("");
+        }
+    }
+
     fn refresh_status_visibility(&self) {
         let text = self.status.stringValue().to_string();
         let show = !text.is_empty();
@@ -660,35 +685,18 @@ impl TerminalController {
             self.status.setHidden(!show);
             if show {
                 let pf = self.panes.frame();
-                let is_engine = text == "libghostty-vt + AppKit";
-                if is_engine {
-                    self.status
-                        .setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_SMALL)));
-                    let muted = crate::ui::theme::Rgb {
-                        r: 0.56,
-                        g: 0.60,
-                        b: 0.66,
-                    };
-                    apply_label_ink(&self.status, muted);
-                    let w = 156.0_f64.min((pf.size.width - 16.0).max(40.0));
-                    self.status.setFrame(NSRect::new(
-                        NSPoint::new(pf.origin.x + (pf.size.width - w - 10.0).max(8.0), 4.0),
-                        NSSize::new(w, 16.0),
-                    ));
-                } else {
-                    self.status
-                        .setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_TREE)));
-                    let warn = crate::ui::theme::Rgb {
-                        r: 0.90,
-                        g: 0.72,
-                        b: 0.45,
-                    };
-                    apply_label_ink(&self.status, warn);
-                    self.status.setFrame(NSRect::new(
-                        NSPoint::new(pf.origin.x + 8.0, 4.0),
-                        NSSize::new((pf.size.width - 16.0).max(40.0), 18.0),
-                    ));
-                }
+                self.status
+                    .setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_TREE)));
+                let warn = crate::ui::theme::Rgb {
+                    r: 0.90,
+                    g: 0.72,
+                    b: 0.45,
+                };
+                apply_label_ink(&self.status, warn);
+                self.status.setFrame(NSRect::new(
+                    NSPoint::new(pf.origin.x + 8.0, 4.0),
+                    NSSize::new((pf.size.width - 16.0).max(40.0), 18.0),
+                ));
             }
         }
     }
@@ -696,14 +704,19 @@ impl TerminalController {
     fn start_vt_product_pane(&mut self, id: &str, cwd: &str) {
         let path = PathBuf::from(cwd);
         if let Err(err) = self.pty.create(id, path.as_path()) {
-            eprintln!("pty create failed ({err}); engine=libghostty-vt + AppKit");
+            eprintln!("pty create failed ({err}); engine={}", self.term_view.backend_name());
             self.set_status(&format!("Terminal failed: {err}"));
             paint_term(&self.panes);
             return;
         }
         self.term_view.show_in_parent(&self.panes, id);
-        eprintln!("Terminal engine: libghostty-vt + AppKit (session={id})");
-        self.set_status("libghostty-vt + AppKit");
+        eprintln!(
+            "Terminal engine: {} (session={id})",
+            self.term_view.backend_name()
+        );
+        // Engine name stays in logs only; the status label is reserved for errors/hints.
+        let status = self.status_hint.clone().unwrap_or_default();
+        self.set_status(&status);
         let prefs = terminal_prefs::load_prefs();
         let (term_bg, term_fg, term_cursor, _) = effective_terminal_colors(&prefs.theme);
         self.term_view.apply_theme(&term_bg, &term_fg, &term_cursor);
@@ -1047,21 +1060,68 @@ impl TerminalController {
         }
     }
 
-    /// Inject any queued resume commands (main thread; after shell ready).
+    /// Inject queued resume commands once each tab's shell is ready (prompt printed and
+    /// quiet). Not-ready entries stay queued; tabs without a PTY wait for activation.
     pub fn drain_pending_resumes(&mut self) {
         if !*self.state.auto_resume.lock() {
             self.state.pending_resumes.lock().clear();
             return;
         }
         let pending = self.state.take_pending_resumes();
+        let mut waiting = Vec::new();
+        let mut retry_soon = false;
         for (tab_id, cmd) in pending {
-            self.inject_to_tab(&tab_id, &cmd);
+            let ready = match self.pty.shell_ready(&tab_id, RESUME_SHELL_QUIET) {
+                None => {
+                    let tab_alive = self.state.tabs.lock().iter().any(|t| t.id == tab_id);
+                    if tab_alive {
+                        waiting.push((tab_id, cmd));
+                    }
+                    continue;
+                }
+                Some(ready) => {
+                    ready
+                        || self
+                            .pty
+                            .age(&tab_id)
+                            .is_some_and(|age| age >= RESUME_SHELL_MAX_WAIT)
+                }
+            };
+            if !ready {
+                retry_soon = true;
+                waiting.push((tab_id, cmd));
+                continue;
+            }
+            if let Err(err) = self.pty.inject_text(&tab_id, &cmd) {
+                eprintln!("paiku agent-resume inject failed tab={tab_id}: {err}");
+                waiting.push((tab_id, cmd));
+                continue;
+            }
             let _ = std::fs::create_dir_all("/tmp/paiku-dev-evidence/agent-restore");
             let _ = std::fs::write(
                 "/tmp/paiku-dev-evidence/agent-restore/resume-inject.txt",
                 format!("tab={tab_id} cmd={}", cmd.trim()),
             );
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open("/tmp/paiku-dev-evidence/agent-restore/resume-inject.log")
+            {
+                use std::io::Write as _;
+                let _ = writeln!(
+                    f,
+                    "{} tab={tab_id} cmd={}",
+                    chrono::Utc::now().to_rfc3339(),
+                    cmd.trim()
+                );
+            }
             eprintln!("paiku agent-resume inject tab={tab_id} cmd={}", cmd.trim());
+        }
+        if !waiting.is_empty() {
+            self.state.pending_resumes.lock().extend(waiting);
+            if retry_soon {
+                crate::app::request_resume_drain();
+            }
         }
     }
 
@@ -1375,15 +1435,9 @@ impl TerminalController {
         let Some(root) = self.state.workspace_cwd.lock().clone() else {
             return;
         };
-        let lower = relative.to_ascii_lowercase();
-        let is_md = lower.ends_with(".md") || lower.ends_with(".markdown") || lower.ends_with(".mdx");
         match workspace_fs::read_file(&root, relative) {
             Ok(workspace_fs::FileContent::Text { content, .. }) => {
-                if is_md {
-                    preview_text::set_markdown_preview(&self.preview, &content);
-                } else {
-                    preview_text::set_code_preview(&self.preview, relative, &content);
-                }
+                preview_text::set_text_file_preview(&self.preview, relative, &content);
             }
             Ok(_) => preview_text::set_plain_preview(
                 &self.preview,
@@ -1396,6 +1450,10 @@ impl TerminalController {
     }
 
     /// Plain string currently shown in the Terminal preview (includes `N │` gutter).
+    pub fn term_view(&self) -> &TermViewHost {
+        &self.term_view
+    }
+
     pub fn preview_text_dump(&self) -> String {
         self.preview.string().to_string()
     }
@@ -1622,8 +1680,11 @@ impl TerminalController {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn product_engine_status_is_libghostty_vt() {
-        // GhosttyKit Metal / PAIKU_GHOSTTY branching removed — only this engine label.
-        assert_eq!("libghostty-vt + AppKit", "libghostty-vt + AppKit");
+    fn terminal_chrome_has_no_engine_brand_status() {
+        let src = include_str!("terminal.rs");
+        let brand_status = ["set_", "status(\"libghostty"].concat();
+        assert!(!src.contains(&brand_status));
+        let brand_ident = ["is_", "engine"].concat();
+        assert!(!src.contains(&brand_ident));
     }
 }

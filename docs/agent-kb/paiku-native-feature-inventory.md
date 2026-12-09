@@ -19,10 +19,12 @@
 | `/tmp/paiku-qa-evidence/usability-stab-modules/` | **paiku-qa** AC3/5/6/7 — inventory screenshots + health/MCP/prefs |
 | `/tmp/paiku-qa-evidence/usability-stab-modules-reverify/` | **paiku-qa re-verify** launch/health + HID/icon P0 confirmation |
 | `/tmp/paiku-dev-evidence/agent-restore/` + prior QA notes in agent-restore requirements | 0.4.12 agent restore |
+| `/tmp/paiku-qa-evidence/browse/`, `/tmp/paiku-qa-*.png` (isolated `HOME=/tmp/paiku-qa-home`) | **0.4.17 QA:** AC1–AC7, AC9; Shelves/Skills MD preview; resume pref on/off |
+| `/tmp/paiku-pm-evidence/{browse,restore,fr7}/` | **0.4.17 PM:** Shelves without `skills/`/`_meta/`; restore on/off/tabId-only; FR7 `PAIKU_DEV_SMOKE_SELECTION` NSEvent smoke (AC8 + typing after preview) |
 
 **Status legend:** `PASS` = usable evidence exists · `FAIL` = broken / unusable on happy path · `UNKNOWN` = not proven this pass · `N/A (changed)` = prior Tauri behavior intentionally replaced (do not re-fail as missing CRUD).
 
-**Snapshot date:** 2026-12-09 · Daily apps `/Applications/Paiku.app` @ **0.4.16** (blank-tab/typing fix + Ghostty Metal removed). Specs: [`2026-12-09-paiku-native-vt-blank-typing-requirements.md`](../superpowers/specs/2026-12-09-paiku-native-vt-blank-typing-requirements.md), [`2026-12-09-paiku-native-remove-ghostty-metal-requirements.md`](../superpowers/specs/2026-12-09-paiku-native-remove-ghostty-metal-requirements.md), prior [`2026-12-08-paiku-native-0.4.15-release-requirements.md`](../superpowers/specs/2026-12-08-paiku-native-0.4.15-release-requirements.md).
+**Snapshot date:** 2026-12-09 · Daily apps `/Applications/Paiku.app` @ **0.4.16** (blank-tab/typing fix + Ghostty Metal removed). Working tree: **0.4.17** polish/restore/skills slice **PM PASS (local)** — not shipped until user approves ([`2026-12-09-paiku-native-polish-restore-skills-requirements.md`](../superpowers/specs/2026-12-09-paiku-native-polish-restore-skills-requirements.md)). Specs: [`2026-12-09-paiku-native-vt-blank-typing-requirements.md`](../superpowers/specs/2026-12-09-paiku-native-vt-blank-typing-requirements.md), [`2026-12-09-paiku-native-remove-ghostty-metal-requirements.md`](../superpowers/specs/2026-12-09-paiku-native-remove-ghostty-metal-requirements.md), prior [`2026-12-08-paiku-native-0.4.15-release-requirements.md`](../superpowers/specs/2026-12-08-paiku-native-0.4.15-release-requirements.md).
 
 **HID bar (resize):** Live mouse/NSEvent at splitter mid that moves width ≥20pt + persist clears T5. Prefer NSEvent/`sendEvent` at measured splitter mid over CGEvent with bad screen coords (prior Δ0 FAIL superseded by `usability-stab-resize-nsevent-reverify/`). Programmatic `drag_split` alone still insufficient for Terminal HID.
 
@@ -81,20 +83,21 @@ Non-P0 caveats (do not pretend PASS): clean Ghostty `surface ok` on Metal-wedged
 | ID | Item | Usable means | Status | Evidence / notes |
 |----|------|--------------|--------|------------------|
 | T1 | Multi-tab sessions; add/close tabs | ⌘T / UI + adds a tab; close removes it; focus switches | **PASS** | Prior Ghostty/work-experience QA (⌘T); agent-restore multi-tab |
-| T2 | Product pane fills panes box (libghostty-vt + AppKit) | Launch → TermView fills grid; status `libghostty-vt + AppKit`; **no** Metal / `PAIKU_GHOSTTY` path | **PASS** (vt-only) | QA `/tmp/paiku-qa-evidence/vt-scroll/`; Metal surface **deleted** (0.4.16) |
+| T2 | Product pane fills panes box (libghostty-vt + AppKit) | Launch → TermView fills grid; **no** engine brand badge (0.4.17; status label = errors/hints only); **no** Metal / `PAIKU_GHOSTTY` path | **PASS** (vt-only) | QA `/tmp/paiku-qa-evidence/vt-scroll/`; 0.4.17 no-badge: QA AC7 + PM `fr7/fr7-selection.png`; Metal surface **deleted** (0.4.16) |
 | T3 | Workspace Open / Clear + active-tab `cd` | **File → Open Terminal Folder…** sets workspace, refreshes tree, shows Terminal; Clear clears | **PASS** | Modules: workspace open + preview; menus wired `openTerminalFolder:` |
 | T4 | File tree + preview (gutters + syntect) | Expand folder → open file → preview body with line gutter | **PASS** | `terminal-preview-prefix.txt` + QA shot `01-terminal.png` |
 | T5 | Draggable splitters tree \| preview \| terminal (**HID**) | Grab splitter → live width change ≥20pt → quit/relaunch keeps frac | **PASS** | Independent QA NSEvent reverify: tree Δ120 / preview Δ80; content-view splitters above Ghostty (`usability-stab-resize-nsevent-reverify/`) |
 | T6 | Splitter fractions persist in `paiku-terminal.json` | After a **successful** resize, relaunch restores fracs | **PASS** | Same QA: `PERSISTED terminalTreeFrac=0.37375 terminalPreviewFrac=0.552…` after HID |
 | T7 | Tree context: Copy Path / Absolute / Reveal in Finder | Right-click tree row → copy/reveal works | **UNKNOWN** | Not in usability-stab smoke |
 | T8 | Preview **Add to Terminal** / **Copy location** (`path:lines`) | Selection → inject/copy with feedback (no tab-strip Add ref) | **UNKNOWN** | Product path present; not HID-smoked this pass |
-| T9 | ⌘P Go to File (Quick Open) | ⌘P → filter → Enter opens preview tab; Esc dismisses | **PASS** | 0.4.7 PM PASS (prior); not regressed in modules table — re-smoke if Terminal chrome changes |
+| T9 | ⌘P Go to File (Quick Open) | ⌘P → filter → Enter opens preview tab; Esc dismisses; results only under the Open Terminal Folder root | **PASS** | 0.4.7 PM PASS (prior); 0.4.17 QA AC1 root-scoped index (pack symlinks excluded) |
 | T10 | Preview multi-tab strip; ⌘T / ⌘W | Open multiple previews; ⌘W closes preview first then term tab | **PASS** | 0.4.8 work-experience PM PASS |
 | T11 | Reveal/select open preview in outline; persist `openPreviews` | Focus preview → tree selects file; relaunch restores tabs | **PASS** | 0.4.8 session persist notes |
 | T12 | Themes + clipboard prefs **apply** (chrome, preview, tree, Ghostty/TermView) | Prefs Save visibly changes theme (not save-only) | **PASS** | `prefs-apply.txt` paiku-soft → dark-plus; Ghostty theme apply path in 0.4.9 (HID Save caveat noted historically) |
 | T13 | Preview padding; no spurious empty half-pane | Preview readable inset; term grid not half empty | **PASS** | Modules preview prefixes + screenshots |
 | T14 | Restart snapshot / session layout for relaunch | Quit → relaunch restores tabs/cwd/workspace | **PASS** | Agent-restore layout + session.json |
 | T15 | `TERM=xterm-256color` + `COLORTERM=truecolor` | Shell in pane reports expected TERM/COLORTERM | **UNKNOWN** | Configured in product rules; not printed in stab evidence |
+| T16 | TermView select / Delete / click-to-caret (FR7 Option A, 0.4.17) | Drag-select on the input line → Delete removes it; select + type replaces; click on input line → type inserts there; scrollback selection + Delete only clears highlight | **PASS** | PM `/tmp/paiku-pm-evidence/fr7/SUMMARY.txt` (`PAIKU_DEV_SMOKE_SELECTION`, NSEvent sendEvent with preview open: `echo hello world` → `echo hello` → `echo bye` → `xecho bye`; scrollback read-only) + `fr7_*` unit tests. Single-row only |
 
 ---
 
@@ -104,8 +107,8 @@ Non-P0 caveats (do not pretend PASS): clean Ghostty `surface ok` on Metal-wedged
 |----|------|--------------|--------|------------------|
 | A1 | Save layout on quit → `~/.paiku/session.json` | Quit → file has tabs/cwd/focus/workspace | **PASS** | 0.4.12 QA/PM |
 | A2 | **Paiku → Install Agent Hooks…** | Menu installs for agents on PATH; skips + reports missing; idempotent | **PASS** | Modules/QA: Installed cursor; skipped claude/codex |
-| A3 | Hook capture → tab `agentKind` + `agentSessionId` | Hook write associates id onto matching tab (not broadcast) | **PASS** | Agent-restore AC2 |
-| A4 | Auto-resume once when `autoResumeAgentSessions` on | Relaunch injects resume cmd once per tab+session after shell ready | **PASS** | AC3 pref-on/off logs |
+| A3 | Hook capture → tab `agentKind` + `agentSessionId` | Hook write associates id onto the tab named by `PAIKU_TAB_ID` (not broadcast; `tabId: null` entries from outside Paiku, e.g. Cursor IDE, never bind) | **PASS** | Agent-restore AC2; 0.4.17 QA live bind ≤3 s + PM `restore/` hooks case (null-tab IDE entry ignored) |
+| A4 | Auto-resume once when `autoResumeAgentSessions` on | Relaunch injects resume cmd once per tab+session after shell ready (output + quiet; requeue) | **PASS** | AC3 pref-on/off logs; 0.4.17 QA 9/9 launches exactly 1 inject; PM `restore/SUMMARY.txt` |
 | A5 | Pref off → layout only, no inject | Prefs off → no resume lines | **PASS** | AC3 |
 | A6 | **Restore Previous Session** (⌘⇧O) | Enabled only when restorable; applies layout → Terminal | **PASS** | AC4 AX restore; menus `restore_previous_enabled=true` |
 
@@ -115,8 +118,8 @@ Non-P0 caveats (do not pretend PASS): clean Ghostty `surface ok` on Metal-wedged
 
 | ID | Item | Usable means | Status | Evidence / notes |
 |----|------|--------------|--------|------------------|
-| S1 | Pack folder explorer lists shelf notes | Open Shelves → see pack tree / notes | **PASS** | QA `03-shelves.png` + preview prefix |
-| S2 | Select `.md` → **read-only** preview (gutters/syntect) | Click note → body visible; edit via Terminal, not in-app editor | **PASS** | `shelves-preview-prefix.txt` |
+| S1 | Pack folder explorer lists shelf notes | Open Shelves → see pack tree / notes; **no** top-level `skills/` or `_meta/` (0.4.17) | **PASS** | QA `03-shelves.png`; 0.4.17 PM `browse/02-shelves-gutter.png` + QA AC4 |
+| S2 | Select `.md` → **read-only Markdown preview** (other text: gutters/syntect) | Click note → rendered headings/bullets; edit via Terminal, not in-app editor | **PASS** | 0.4.17 QA AC5 + PM `browse/` (`shelves_mode_ok=true`) |
 | S3 | Browse explorer\|preview splitter | Drag (or shared path) changes widths; persist `browseExplorerFrac` | **PASS** | **paiku-qa B AC3** Skills programmatic Δ48pt; Terminal HID separately cleared (T5) |
 | S4 | In-app Create note / New shelf / Save / Delete CRUD chrome | — | **N/A (changed)** | User-approved explorer-first; do not require Desk CRUD |
 | S5 | Empty shelves hidden / DeskEmptyState CRUD copy | — | **N/A (changed)** | Empty-state UX is explorer empty, not Create note CTAs |
@@ -128,10 +131,11 @@ Non-P0 caveats (do not pretend PASS): clean Ghostty `surface ok` on Metal-wedged
 | ID | Item | Usable means | Status | Evidence / notes |
 |----|------|--------------|--------|------------------|
 | K1 | Skills folder explorer under pack | Open Skills → list skill files | **PASS** | QA `02-skills.png` |
-| K2 | Select `.md` → read-only preview | Click skill → body with gutters | **PASS** | `skills-preview-prefix.txt` |
-| K3 | Pack skills **auto-symlink** into agent skill dirs | After pack load / Skills show, symlinks exist under `~/.claude/skills`, `~/.cursor/skills`, workspace `.cursor/skills`, `~/.agents/skills` (skip collisions) | **UNKNOWN** | Code path `auto_link_skills_to_agents`; not directory-listed in stab evidence |
+| K2 | Select `.md` → read-only Markdown preview | Click skill → rendered Markdown | **PASS** | 0.4.17 QA AC5 + PM `browse/01-skills-gutter.png` (`skills_mode_ok=true`) |
+| K3 | Pack skills **auto-symlink** into agent skill dirs | After pack load / Skills show, symlinks exist under `~/.claude/skills`, `~/.cursor/skills`, workspace `.cursor/skills`, `~/.agents/skills` (skip collisions) | **PASS** | 0.4.17 QA AC9 fresh HOME (all four dirs); real Mac `~/.claude/skills/p-helper.md` → pack |
 | K4 | In-app Link to… / Unlink CRUD chrome | — | **N/A (changed)** | Replaced by auto-symlink; no Link/Unlink UI |
 | K5 | Browse splitter (shared with Shelves) | Same as S3 | **PASS** | Shared `ui/browse.rs`; same AC3 evidence as S3 |
+| K6 | Default pack skills `p-writing-skill` / `p-helper` / `p-feature-skill` (0.4.17) | Fresh/ensured pack lists all three in Skills; user edits/deletes are not overwritten | **PASS** | QA AC9 fresh HOME + `_meta/default-skills.json`; host seed/idempotency tests; real pack seeded |
 
 ---
 
@@ -180,9 +184,9 @@ Non-P0 caveats (do not pretend PASS): clean Ghostty `surface ok` on Metal-wedged
 
 | Status | Count | Notes |
 |--------|------:|-------|
-| **PASS** | **40** | +T5 HID NSEvent QA + T6 persist; modules AC3/5/6/7; B1/B2 icon; U3 process lock; prior ⌘P/⌘T/⌘W |
-| **FAIL** | **0** | Stabilize + libghostty-vt/scroll/blank-typing P0s cleared; **0.4.16** shipped |
-| **UNKNOWN** | **11** | H2/H4, Ghostty-clean T2, T7–T8/T15, K3, U1/U2 |
+| **PASS** | **46** | +T5 HID NSEvent QA + T6 persist; modules AC3/5/6/7; B1/B2 icon; U3 process lock; prior ⌘P/⌘T/⌘W; 0.4.17: T16 selection, K3 auto-symlink, K6 default skills |
+| **FAIL** | **0** | Stabilize + libghostty-vt/scroll/blank-typing P0s cleared; **0.4.16** shipped; 0.4.17 slice PM PASS (local) |
+| **UNKNOWN** | **7** | H2/H4, T7–T8/T15, U1/U2 |
 | **N/A (changed)** | **3** | S4, S5, K4 (old Shelves/Skills CRUD / Link UI) |
 
 *Counting rule:* primary row statuses in sections 1–10. Recompute when evidence changes.

@@ -39,6 +39,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// Set once bootstrap completes; used to schedule resume drains without Terminal ptrs.
 static APP_DELEGATE_PTR: AtomicUsize = AtomicUsize::new(0);
 
+const AGENT_HOOKS_HINT: &str =
+    "Agent resume is off until hooks are installed: Paiku → Install Agent Hooks…";
+
 struct AppIvars {
     state: RefCell<Option<Arc<AppState>>>,
     window: RefCell<Option<Retained<NSWindow>>>,
@@ -88,6 +91,8 @@ define_class!(
                 }
             }
             if let Some(state) = self.ivars().state.borrow().clone() {
+                // Bind agent sessions captured since the last poll before writing.
+                state.sync_hooks_from_disk();
                 state.save_session();
             }
             self.refresh_restore_menu_enabled();
@@ -197,6 +202,7 @@ define_class!(
                     .unwrap_or(0);
                 (tabs, route, active)
             });
+            let state_for_exit = self.ivars().state.borrow().clone();
             // Spawn before modal so the network check runs while the user dismisses
             // the “Checking…” alert (runModal would otherwise block the spawn).
             rt.spawn(async move {
@@ -228,6 +234,12 @@ define_class!(
                                                         result.tag
                                                     ),
                                                 );
+                                                // Install exits without applicationWillTerminate;
+                                                // persist tabs + agent ids for relaunch resume.
+                                                if let Some(state) = state_for_exit.as_ref() {
+                                                    state.sync_hooks_from_disk();
+                                                    state.save_session();
+                                                }
                                                 match updater::prepare_install_and_restart(
                                                     &dmg, tabs, &route, active,
                                                 ) {
@@ -408,6 +420,7 @@ define_class!(
                 format!("{summary}\n{report:?}\n"),
             );
             eprintln!("paiku install agent hooks:\n{summary}");
+            self.clear_terminal_hint();
             show_alert("Install Agent Hooks", &summary);
             // Pick up any empty hook session files immediately.
             self.poll_agent_hooks(true);
@@ -989,6 +1002,12 @@ impl AppDelegate {
             }
         };
         let state = AppState::new(Arc::new(host));
+        // Agent configs can outlive `~/.paiku` (reset/wipe): restore the capture script so
+        // hooks keep recording session ids. Small home-dir files only.
+        let hook_health = paiku_host::agent_hooks::ensure_agent_hooks_healthy();
+        if hook_health.script_repaired {
+            eprintln!("paiku agent hooks: capture script was missing/stale — repaired");
+        }
 
         let app = NSApplication::sharedApplication(mtm);
         unsafe {
@@ -1126,6 +1145,24 @@ impl AppDelegate {
                 t.activate_focused();
             }
         }
+        // Agent resume needs hooks to capture session ids; nudge once (non-blocking).
+        if !hook_health.configs_installed
+            && *state.auto_resume.lock()
+            && paiku_host::agent_hooks::take_install_hint()
+        {
+            if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+                if let Some(t) = slot.as_mut() {
+                    t.show_hint(AGENT_HOOKS_HINT);
+                }
+            }
+            let this = self as *const AppDelegate as usize;
+            if let Ok(when) = DispatchTime::try_from(Duration::from_secs(20)) {
+                let _ = DispatchQueue::main().after(when, move || {
+                    let app = unsafe { &*(this as *const AppDelegate) };
+                    app.clear_terminal_hint();
+                });
+            }
+        }
         self.ivars().bootstrapping.set(false);
         APP_DELEGATE_PTR.store(self as *const AppDelegate as usize, Ordering::Release);
         self.install_terminal_key_monitor();
@@ -1206,9 +1243,15 @@ impl AppDelegate {
             });
         }
 
+        if std::env::var_os("PAIKU_DEV_SMOKE_SELECTION").is_some() {
+            let this = self as *const AppDelegate as usize;
+            selection_smoke_after(1100, move || selection_smoke_step(this, 0));
+        }
+
         // Alerts only after the window is up — modal alerts during launch break open(1).
         // Skip modals during automated smokes (would block main until dismissed).
-        let smoke_mode = std::env::var_os("PAIKU_DEV_SMOKE_QUICK_OPEN").is_some()
+        let smoke_mode = std::env::var_os("PAIKU_DEV_SMOKE_SELECTION").is_some()
+            || std::env::var_os("PAIKU_DEV_SMOKE_QUICK_OPEN").is_some()
             || std::env::var_os("PAIKU_DEV_SMOKE_BROWSE_GUTTER").is_some()
             || std::env::var_os("PAIKU_DEV_SMOKE_AGENT_RESTORE").is_some()
             || std::env::var_os("PAIKU_DEV_SMOKE_MODULES").is_some()
@@ -1950,7 +1993,7 @@ for w in info {{
         let _ = fs::write(evidence.join("READY.txt"), "ready_for_paiku_qa\n");
     }
 
-    /// Exercises Skills + Shelves `open_file` → shared `preview_text::set_code_preview` without HID.
+    /// Exercises Skills + Shelves `open_file` → shared `preview_text::set_text_file_preview` without HID.
     /// Writes `/tmp/paiku-dev-evidence/work-ux-ac1/` breadcrumbs for paiku-qa (AC1 browse gutter).
     fn run_dev_browse_gutter_smoke(&self) {
         use std::fs;
@@ -1962,7 +2005,7 @@ for w in info {{
         let _ = fs::create_dir_all(&evidence);
         let mut log = String::new();
         log.push_str(&format!(
-            "smoke_start ts={}\ncode_path=browse::open_file → preview_text::set_code_preview (same as Terminal)\n",
+            "smoke_start ts={}\ncode_path=browse::open_file → preview_text::set_text_file_preview (same as Terminal)\n",
             chrono::Utc::now().to_rfc3339()
         ));
 
@@ -2097,9 +2140,21 @@ for w in info {{
             shot_shelves.display()
         ));
 
-        let ac1_ok = skills_gutter && shelves_gutter;
+        // Markdown opens in Markdown preview mode (no gutter); other text keeps gutters.
+        let mode_ok = |path: &std::path::Path, dump: &str, gutter: bool| {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if crate::ui::preview_text::is_markdown_path(name) {
+                !gutter && !dump.trim().is_empty()
+            } else {
+                gutter
+            }
+        };
+        let skills_mode_ok = mode_ok(&skill_md, &skills_dump, skills_gutter);
+        let shelves_mode_ok = mode_ok(&shelf_md, &shelves_dump, shelves_gutter);
+        let ac1_ok = skills_mode_ok && shelves_mode_ok;
         log.push_str(&format!(
-            "ac1_browse_gutter_ok={ac1_ok} (Skills + Shelves both show N │ gutters)\n"
+            "skills_mode_ok={skills_mode_ok} shelves_mode_ok={shelves_mode_ok}\n\
+             ac1_browse_gutter_ok={ac1_ok} (.md → Markdown preview; other text → N │ gutters)\n"
         ));
         // Host-side highlight of the same skill file — proves gutter string independent of AppKit.
         if skill_exists {
@@ -2885,6 +2940,14 @@ for w in info {{
         }
     }
 
+    fn clear_terminal_hint(&self) {
+        if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+            if let Some(t) = slot.as_mut() {
+                t.clear_hint();
+            }
+        }
+    }
+
     fn refresh_restore_menu_enabled(&self) {
         let enabled = paiku_host::session::has_restorable_previous_session();
         if let Some(item) = self.ivars().restore_menu.borrow().as_ref() {
@@ -3255,6 +3318,205 @@ fn log_split_drag_ignored(reason: &str, kind: i64) {
         .is_ok()
     {
         eprintln!("paiku splitter drag ignored reason={reason} kind={kind}");
+    }
+}
+
+fn selection_smoke_after(ms: u64, f: impl FnOnce() + Send + 'static) {
+    if let Ok(when) = DispatchTime::try_from(Duration::from_millis(ms)) {
+        let _ = DispatchQueue::main().after(when, f);
+    }
+}
+
+static SELECTION_SMOKE_LOG: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+
+/// FR7 / AC8 + AC10 smoke: every gesture goes through `NSApp.sendEvent` (window hit-test,
+/// local key monitor, TermView mouse/key handlers) with a Terminal preview open.
+/// Steps are chained on the main queue so PTY echo lands between gestures.
+fn selection_smoke_step(this: usize, step: u32) {
+    use std::io::Write as _;
+
+    let app_delegate = unsafe { &*(this as *const AppDelegate) };
+    let mtm = MainThreadMarker::from(app_delegate);
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(window) = app_delegate.ivars().window.borrow().clone() else {
+        return;
+    };
+    let wnum = window.windowNumber();
+    let evidence = PathBuf::from(
+        std::env::var("PAIKU_DEV_SMOKE_EVIDENCE")
+            .unwrap_or_else(|_| "/tmp/paiku-dev-evidence/fr7-selection".into()),
+    );
+    let _ = std::fs::create_dir_all(&evidence);
+
+    let line = || -> (u16, u16, String) {
+        app_delegate
+            .ivars()
+            .terminal
+            .try_borrow()
+            .ok()
+            .and_then(|t| t.as_ref().and_then(|t| t.term_view().dev_cursor_line()))
+            .unwrap_or((0, 0, String::new()))
+    };
+    let cell = |row: u16, col: u16| -> Option<NSPoint> {
+        app_delegate
+            .ivars()
+            .terminal
+            .try_borrow()
+            .ok()
+            .and_then(|t| t.as_ref().and_then(|t| t.term_view().dev_cell_window_point(row, col)))
+    };
+    let has_selection = || -> bool {
+        app_delegate
+            .ivars()
+            .terminal
+            .try_borrow()
+            .ok()
+            .and_then(|t| t.as_ref().map(|t| t.term_view().dev_has_selection()))
+            .unwrap_or(false)
+    };
+    let mouse = |ty: NSEventType, at: NSPoint| {
+        if let Some(ev) = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            ty,
+            at,
+            NSEventModifierFlags::empty(),
+            0.0,
+            wnum,
+            None,
+            0,
+            1,
+            1.0,
+        ) {
+            app.sendEvent(&ev);
+        }
+    };
+    let drag = |row: u16, c0: u16, c1: u16| {
+        let (Some(a), Some(b)) = (cell(row, c0), cell(row, c1)) else {
+            return;
+        };
+        mouse(NSEventType::LeftMouseDown, a);
+        mouse(NSEventType::LeftMouseDragged, b);
+        mouse(NSEventType::LeftMouseUp, b);
+    };
+    let key = |text: &str, key_code: u16| {
+        let chars = NSString::from_str(text);
+        if let Some(ev) = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown,
+            NSPoint::new(0.0, 0.0),
+            NSEventModifierFlags::empty(),
+            0.0,
+            wnum,
+            None,
+            &chars,
+            &chars,
+            false,
+            key_code,
+        ) {
+            app.sendEvent(&ev);
+        }
+    };
+    let type_text = |s: &str| {
+        for ch in s.chars() {
+            key(&ch.to_string(), if ch == ' ' { 49 } else { 0 });
+        }
+    };
+    let log = |msg: String| {
+        eprintln!("paiku fr7-smoke {msg}");
+        SELECTION_SMOKE_LOG.lock().push_str(&format!("{msg}\n"));
+    };
+    let next = |ms: u64| selection_smoke_after(ms, move || selection_smoke_step(this, step + 1));
+
+    match step {
+        0 => {
+            // FR7 edits are single-row: keep the typed command from wrapping beside the preview.
+            window.setContentSize(NSSize::new(1600.0, 900.0));
+            app_delegate.show_route(Route::Terminal);
+            window.makeKeyAndOrderFront(None);
+            if let Ok(mut slot) = app_delegate.ivars().terminal.try_borrow_mut() {
+                if let Some(t) = slot.as_mut() {
+                    if let Ok(ws) = std::env::var("PAIKU_DEV_SMOKE_WORKSPACE") {
+                        t.set_workspace(PathBuf::from(ws));
+                    }
+                    if let Ok(rel) = std::env::var("PAIKU_DEV_SMOKE_PREVIEW") {
+                        t.open_or_focus_preview(&rel);
+                    }
+                }
+            }
+            let fr = window
+                .firstResponder()
+                .map(|r| format!("{:?}", r.class()))
+                .unwrap_or_else(|| "(none)".into());
+            log(format!("step0 preview_open firstResponder={fr}"));
+            next(2500);
+        }
+        1 => {
+            // A finished command leaves history above the prompt for the read-only check.
+            type_text("echo top");
+            key("\r", 36);
+            type_text("echo hello world");
+            next(1500);
+        }
+        2 => {
+            let (row, ccol, text) = line();
+            let typed_ok = text.ends_with("echo hello world");
+            let above = if row > 0 { "has_history" } else { "no_history" };
+            log(format!("ac10_typing_after_preview ok={typed_ok} row={row} {above} cursor_col={ccol} line={text:?}"));
+            let w0 = text.rfind("world").unwrap_or(0) as u16;
+            drag(row, w0, w0 + 4);
+            log(format!("drag_world cols={w0}..{} selection={}", w0 + 4, has_selection()));
+            key("\u{7f}", 51);
+            next(1000);
+        }
+        3 => {
+            let (row, ccol, text) = line();
+            let ok = text.ends_with("echo hello") && !text.contains("world");
+            log(format!("ac8_select_delete ok={ok} cursor_col={ccol} line={text:?} selection_after={}", has_selection()));
+            let h0 = text.rfind("hello").unwrap_or(0) as u16;
+            drag(row, h0, h0 + 4);
+            type_text("bye");
+            next(1000);
+        }
+        4 => {
+            let (row, ccol, text) = line();
+            let ok = text.ends_with("echo bye");
+            log(format!("ac8_select_type_replaces ok={ok} cursor_col={ccol} line={text:?}"));
+            let e0 = text.rfind("echo").unwrap_or(0) as u16;
+            if let Some(p) = cell(row, e0) {
+                mouse(NSEventType::LeftMouseDown, p);
+                mouse(NSEventType::LeftMouseUp, p);
+            }
+            next(600);
+        }
+        5 => {
+            type_text("x");
+            next(1000);
+        }
+        6 => {
+            let (row, ccol, text) = line();
+            let ok = text.ends_with("xecho bye");
+            log(format!("ac8_click_then_type ok={ok} cursor_col={ccol} line={text:?}"));
+            if row > 0 {
+                drag(row - 1, 0, 3);
+                let sel = has_selection();
+                key("\u{7f}", 51);
+                log(format!("scrollback_select selection_before_delete={sel}"));
+            }
+            next(1000);
+        }
+        _ => {
+            let (_, ccol, text) = line();
+            let ok = text.ends_with("xecho bye") && !has_selection();
+            log(format!("ac8_scrollback_delete_read_only ok={ok} cursor_col={ccol} line={text:?}"));
+            let wid = window.windowNumber();
+            let shot = evidence.join("fr7-selection.png");
+            let _ = std::process::Command::new("screencapture")
+                .args(["-x", "-l", &wid.to_string(), shot.to_str().unwrap_or("")])
+                .status();
+            let summary = SELECTION_SMOKE_LOG.lock().clone();
+            let pass = summary.lines().filter(|l| l.contains(" ok=")).all(|l| l.contains(" ok=true"));
+            let _ = std::fs::write(evidence.join("SUMMARY.txt"), format!("{summary}RESULT pass={pass}\n"));
+            let _ = writeln!(std::io::stderr(), "paiku fr7-smoke RESULT pass={pass}");
+            app.terminate(None);
+        }
     }
 }
 

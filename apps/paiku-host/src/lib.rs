@@ -36,8 +36,13 @@ pub fn default_pack_dir() -> Result<PathBuf, String> {
     paiku_config::default_pack_dir()
 }
 
+/// Create the pack root and seed default `p-*` skills (seed errors are non-fatal).
 pub fn ensure_pack_layout(pack: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(pack)
+    std::fs::create_dir_all(pack)?;
+    if let Err(err) = SkillsStore::new(pack.to_path_buf()).ensure_skills_dir() {
+        eprintln!("paiku pack step=ensure_skills_fail err={err}");
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -286,6 +291,18 @@ mod tests {
     use super::*;
     use std::net::SocketAddr;
     use tempfile::tempdir;
+
+    #[test]
+    fn ensure_pack_layout_seeds_default_skills() {
+        let dir = tempdir().unwrap();
+        let pack = dir.path().join("Paiku");
+        ensure_pack_layout(&pack).unwrap();
+        for slug in ["p-writing-skill", "p-helper", "p-feature-skill"] {
+            assert!(pack.join("skills").join(format!("{slug}.md")).is_file(), "{slug}");
+        }
+        ensure_pack_layout(&pack).unwrap();
+        assert_eq!(SkillsStore::new(pack).list_skills().unwrap().len(), 3);
+    }
 
     #[tokio::test]
     async fn host_starts_and_serves_health() {

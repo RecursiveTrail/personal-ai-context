@@ -352,13 +352,14 @@ mod tests {
         std::fs::write(collide.join(name), "nope").unwrap();
 
         let dirs = vec![claude.clone(), cursor.clone(), collide];
-        // list_skills seeds the writing guideline → 2 skills; collide only blocks the demo filename.
+        // 3 default p-* skills + demo = 4 skills × 3 dirs; collide only blocks the demo filename.
         let r1 = auto_link_pack_skills(&pack, &store, &dirs, &config);
-        assert_eq!(r1.linked, 5);
+        assert_eq!(r1.linked, 11);
         assert_eq!(r1.skipped, 1);
+        assert!(claude.join("p-feature-skill.md").symlink_metadata().unwrap().file_type().is_symlink());
 
         let r2 = auto_link_pack_skills(&pack, &store, &dirs, &config);
-        assert_eq!(r2.linked, 5);
+        assert_eq!(r2.linked, 11);
         assert!(PathBuf::from(&claude)
             .join(name)
             .symlink_metadata()

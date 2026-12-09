@@ -76,6 +76,8 @@ struct TreeSourceIvars {
     select_action: Cell<Option<objc2::runtime::Sel>>,
     pending: RefCell<Option<(String, bool)>>,
     quiet: Cell<bool>,
+    /// Top-level dir names omitted from the root listing (Shelves hides `skills`).
+    hidden_top_level: Cell<&'static [&'static str]>,
 }
 
 define_class!(
@@ -267,6 +269,7 @@ impl TreeSource {
             select_action: Cell::new(None),
             pending: RefCell::new(None),
             quiet: Cell::new(false),
+            hidden_top_level: Cell::new(&[]),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -330,7 +333,10 @@ impl TreeSource {
             return;
         };
         let mtm = MainThreadMarker::from(self);
-        let entries = workspace_fs::list_dir(&root, "").unwrap_or_default();
+        let entries = workspace_fs::hide_top_level_dirs(
+            workspace_fs::list_dir(&root, "").unwrap_or_default(),
+            self.ivars().hidden_top_level.get(),
+        );
         let mut roots = Vec::new();
         for e in entries {
             if self.ivars().node_count.get() >= MAX_NODES {
@@ -455,6 +461,11 @@ impl FileTreePanel {
     pub fn wire_target_action(&self, target: &AnyObject, action: objc2::runtime::Sel) {
         self.source.set_target(target as *const AnyObject);
         self.source.ivars().select_action.set(Some(action));
+    }
+
+    /// Omit these top-level directories on the next [`Self::reload`] (files are kept).
+    pub fn set_hidden_top_level(&self, names: &'static [&'static str]) {
+        self.source.ivars().hidden_top_level.set(names);
     }
 
     pub fn reload(&self, root: Option<&Path>) {
