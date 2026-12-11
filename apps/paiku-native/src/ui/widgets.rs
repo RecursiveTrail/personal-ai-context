@@ -269,7 +269,7 @@ fn dock_template_image(to_left: bool) -> Retained<NSImage> {
         Retained::<NSImage>::from_raw(init as *mut NSImage).expect("NSImage initWithSize")
     };
     unsafe {
-        let _: bool = msg_send![&*img, lockFocus];
+        let _: () = msg_send![&*img, lockFocus];
     }
     // Outer rounded rect (panel)
     let frame = NSRect::new(NSPoint::new(1.5, 1.5), NSSize::new(15.0, 15.0));

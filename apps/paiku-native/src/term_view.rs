@@ -6,6 +6,7 @@
 //! (migration bridge only; not the product default once A lands).
 
 use crate::pty_term::PtyHub;
+use crate::wheel::{plan_wheel, wheel_rows, WheelAction, WheelModes};
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::{
@@ -68,6 +69,24 @@ pub struct VtScreenSnapshot {
     pub cursor: VtCursor,
 }
 
+/// Dev evidence: wheel events handled by `on_scroll` + last route tag.
+static DEV_WHEEL_EVENTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static DEV_LAST_WHEEL: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+
+/// QA: per-event wheel journal on stderr while `PAIKU_DEV_SMOKE_SCROLL` is set.
+fn dev_wheel_trace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PAIKU_DEV_SMOKE_SCROLL").is_some())
+}
+
+/// `(scrollWheel events handled, last route tag)` for QA smokes.
+pub fn dev_wheel_stats() -> (usize, String) {
+    (
+        DEV_WHEEL_EVENTS.load(std::sync::atomic::Ordering::Relaxed),
+        DEV_LAST_WHEEL.lock().clone(),
+    )
+}
+
 /// Thin trait matching the planned Track A `VtTerminal` surface.
 pub trait VtTerminalApi {
     fn write(&mut self, data: &[u8]);
@@ -92,6 +111,14 @@ pub trait VtTerminalApi {
     /// True while a full-screen app owns the alternate screen (vim, less, …).
     fn alt_screen(&self) -> bool {
         false
+    }
+    /// Mouse/scroll-relevant modes for wheel routing (agent scroll, 2026-12-11).
+    fn wheel_modes(&self) -> WheelModes {
+        WheelModes {
+            alt_screen: self.alt_screen(),
+            alt_scroll: true,
+            ..Default::default()
+        }
     }
 }
 
@@ -502,6 +529,16 @@ impl VtTerminalApi for NativeVt {
         self.inner.scrollback_rows()
     }
 
+    fn wheel_modes(&self) -> WheelModes {
+        WheelModes {
+            mouse_tracking: self.inner.mouse_tracking(),
+            sgr: self.inner.dec_mode(1006),
+            alt_scroll: self.inner.dec_mode(1007),
+            alt_screen: self.alt_screen(),
+            app_cursor: self.inner.dec_mode(1),
+        }
+    }
+
     fn alt_screen(&self) -> bool {
         const DATA_ACTIVE_SCREEN: i32 = 6;
         const SCREEN_ALTERNATE: i32 = 1;
@@ -663,6 +700,17 @@ impl VtTerminalApi for BridgeVtTerminal {
         // non-zero offset as proof scrollback exists. When pinned, approximate
         // with 0 so empty-history clamp stays conservative.
         self.parser.screen().scrollback()
+    }
+
+    fn wheel_modes(&self) -> WheelModes {
+        let screen = self.parser.screen();
+        WheelModes {
+            mouse_tracking: screen.mouse_protocol_mode() != vt100::MouseProtocolMode::None,
+            sgr: screen.mouse_protocol_encoding() == vt100::MouseProtocolEncoding::Sgr,
+            alt_scroll: true,
+            alt_screen: screen.alternate_screen(),
+            app_cursor: screen.application_cursor(),
+        }
     }
 
     fn alt_screen(&self) -> bool {
@@ -1558,28 +1606,68 @@ impl TermView {
         if self.ns().isHidden() {
             return;
         }
-        let dy = event.scrollingDeltaY();
+        let shift = event.modifierFlags().contains(NSEventModifierFlags::Shift);
+        let mut dy = event.scrollingDeltaY();
+        if dy == 0.0 && shift {
+            // macOS turns Shift + vertical mouse wheel into a horizontal scroll; treat it as
+            // vertical so the Shift escape hatch (FR4) works with mice, not just trackpads.
+            dy = event.scrollingDeltaX();
+        }
         if dy == 0.0 {
             return;
         }
-        // macOS: positive dy → content up / reveal history.
-        // Ghostty scroll_viewport DELTA: up into history is negative.
         let cell_h = self.ivars().cell_h.get().max(1.0);
-        let row_delta = if event.hasPreciseScrollingDeltas() {
-            let mut acc = self.ivars().scroll_accum.get() - (dy / cell_h);
-            let whole = acc.trunc() as i32;
-            acc -= f64::from(whole);
-            self.ivars().scroll_accum.set(acc);
-            whole as isize
-        } else {
-            // Line-based mouse wheels usually report ±1; move a few rows.
-            let lines = (-dy).round() as i32;
-            (lines.saturating_mul(3)) as isize
-        };
-        if row_delta == 0 {
+        let mut acc = self.ivars().scroll_accum.get();
+        let rows = wheel_rows(dy, event.hasPreciseScrollingDeltas(), cell_h, &mut acc);
+        self.ivars().scroll_accum.set(acc);
+        if rows == 0 {
             return;
         }
-        self.apply_scroll_delta(row_delta);
+        let pos = self.grid_pos(event);
+        let tag = self.route_wheel(rows, shift, pos.col, pos.row);
+        DEV_WHEEL_EVENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        *DEV_LAST_WHEEL.lock() = format!("{tag} shift={shift} cell={},{}", pos.col, pos.row);
+        if dev_wheel_trace() {
+            eprintln!(
+                "paiku wheel dy={dy:.2} precise={} phase={} momentum={} rows={rows} {tag} cell={},{}",
+                event.hasPreciseScrollingDeltas(),
+                event.phase().0,
+                event.momentumPhase().0,
+                pos.col,
+                pos.row
+            );
+        }
+    }
+
+    /// Route a Ghostty-signed wheel row delta: PTY report / alt-scroll arrows / local scrollback.
+    /// Returns a short tag for QA evidence.
+    fn route_wheel(&self, rows: isize, shift: bool, col: u16, row: u16) -> String {
+        let Some(id) = self.ivars().active.borrow().clone() else {
+            return "no_tab".into();
+        };
+        if !self.ensure_vt(&id) {
+            return "no_vt".into();
+        }
+        let modes = self
+            .ivars()
+            .grids
+            .borrow()
+            .get(&id)
+            .map(|vt| vt.wheel_modes())
+            .unwrap_or_default();
+        match plan_wheel(modes, shift, rows, col, row) {
+            WheelAction::Local(n) => {
+                self.apply_scroll_delta(n);
+                format!("local({n})")
+            }
+            WheelAction::Pty(bytes) => {
+                // TUI owns scrolling; keep our viewport live so its redraws are visible.
+                self.ivars().scroll_accum.set(0.0);
+                let _ = self.ivars().hub.write(&id, &bytes);
+                format!("pty({} bytes)", bytes.len())
+            }
+            WheelAction::None => "none".into(),
+        }
     }
 
     fn apply_scroll_delta(&self, delta: isize) {
@@ -1898,6 +1986,50 @@ impl TermViewHost {
             PAD + (f64::from(row) + 0.5) * view.ivars().cell_h.get(),
         );
         Some(view.ns().convertPoint_toView(local, None))
+    }
+
+    /// Dev smoke (scroll): visible viewport text, one line per row (trailing spaces trimmed).
+    pub fn dev_viewport_text(&self) -> Option<String> {
+        let slot = self.view.lock();
+        let view = slot.as_ref()?;
+        let id = view.ivars().active.borrow().clone()?;
+        let grids = view.ivars().grids.try_borrow().ok()?;
+        let snap = grids.get(&id)?.snapshot();
+        let mut out = String::new();
+        for row in 0..snap.rows {
+            let line = Selection {
+                anchor: GridPos { row, col: 0 },
+                head: GridPos {
+                    row,
+                    col: snap.cols.saturating_sub(1),
+                },
+            };
+            out.push_str(selection_text(&snap, &line).trim_end());
+            out.push('\n');
+        }
+        Some(out)
+    }
+
+    /// Dev smoke (scroll): `(viewport_active, scrollback_rows, wheel modes)` of the active grid.
+    pub fn dev_scroll_state(&self) -> Option<(bool, usize, WheelModes)> {
+        let slot = self.view.lock();
+        let view = slot.as_ref()?;
+        let id = view.ivars().active.borrow().clone()?;
+        let grids = view.ivars().grids.try_borrow().ok()?;
+        let vt = grids.get(&id)?;
+        Some((vt.viewport_active(), vt.scrollback_rows(), vt.wheel_modes()))
+    }
+
+    /// Dev smoke (scroll): deliver a real `scrollWheel:` NSEvent to TermView (same handler as HID).
+    pub fn dev_send_scroll(&self, event: &NSEvent) -> bool {
+        let slot = self.view.lock();
+        let Some(view) = slot.as_ref() else {
+            return false;
+        };
+        unsafe {
+            let _: () = msg_send![&**view, scrollWheel: event];
+        }
+        true
     }
 
     /// Dev smoke: whether a pointer selection is currently highlighted.

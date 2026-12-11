@@ -12,6 +12,7 @@ pub mod pack_chooser;
 pub mod prefs;
 pub mod preview_text;
 pub mod quick_open;
+pub mod session_picker;
 pub mod shelves;
 pub mod skills;
 pub mod splitter;

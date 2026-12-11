@@ -15,10 +15,13 @@ use std::ptr;
 /// Vendored pin from `build.rs` / `vendor/ghostty-vt.VERSION`.
 pub const PINNED_VERSION: &str = env!("PAIKU_GHOSTTY_VT_VERSION");
 
-/// Product scrollback budget (libghostty default is only 10 KiB).
-pub const DEFAULT_SCROLLBACK_MAX_BYTES: usize = 8 * 1024 * 1024;
-/// Soft line cap alongside the byte budget.
-pub const DEFAULT_SCROLLBACK_MAX_LINES: usize = 10_000;
+/// Product scrollback budget (libghostty default is only 10 KiB). Pages are allocated as
+/// history grows, so idle tabs do not pay for it. Agent-scroll FR5 (2026-12-11): the old
+/// 8 MiB budget kept only ~4.5k rows of wide (200-col) styled output; 40 MiB keeps
+/// ≥ 20k rows at 200 cols / ≥ 10k at ~400 cols.
+pub const DEFAULT_SCROLLBACK_MAX_BYTES: usize = 40 * 1024 * 1024;
+/// Soft line cap alongside the byte budget (long agent transcripts ≥ 10k lines).
+pub const DEFAULT_SCROLLBACK_MAX_LINES: usize = 20_000;
 
 /// Opaque terminal handle (`GhosttyTerminal`).
 pub type GhosttyTerminal = *mut c_void;
@@ -48,6 +51,15 @@ const GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA: c_int = 2;
 const GHOSTTY_TERMINAL_DATA_SCROLLBAR: c_int = 9;
 const GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS: c_int = 15;
 const GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE: c_int = 32;
+const GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING: c_int = 11;
+const GHOSTTY_TERMINAL_DATA_MODE: c_int = 37;
+
+/// `GhosttyTerminalModeConfig` (frozen layout: u16 packed mode + bool value).
+#[repr(C)]
+struct GhosttyTerminalModeConfig {
+    mode: u16,
+    value: bool,
+}
 
 /// Scrollbar snapshot (`GhosttyTerminalScrollbar`).
 #[repr(C)]
@@ -281,6 +293,42 @@ impl VtTerminal {
         active
     }
 
+    /// Current value of a DEC private mode (e.g. 1 = DECCKM, 1006 = SGR mouse,
+    /// 1007 = alternate scroll). `false` on error / unknown mode.
+    pub fn dec_mode(&self, value: u16) -> bool {
+        if self.raw.is_null() {
+            return false;
+        }
+        let mut cfg = GhosttyTerminalModeConfig {
+            mode: value & 0x7FFF,
+            value: false,
+        };
+        let rc = unsafe {
+            ghostty_terminal_get(
+                self.raw,
+                GHOSTTY_TERMINAL_DATA_MODE,
+                &mut cfg as *mut GhosttyTerminalModeConfig as *mut c_void,
+            )
+        };
+        rc == GHOSTTY_SUCCESS && cfg.value
+    }
+
+    /// True when any mouse tracking mode (X10 / 1000 / 1002 / 1003) is on.
+    pub fn mouse_tracking(&self) -> bool {
+        if self.raw.is_null() {
+            return false;
+        }
+        let mut on = false;
+        let rc = unsafe {
+            ghostty_terminal_get(
+                self.raw,
+                GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING,
+                &mut on as *mut bool as *mut c_void,
+            )
+        };
+        rc == GHOSTTY_SUCCESS && on
+    }
+
     /// Rows currently retained above the active area.
     pub fn scrollback_rows(&self) -> usize {
         if self.raw.is_null() {
@@ -420,6 +468,129 @@ mod tests {
         term.resize(80, 24, 8, 16).expect("resize");
         let plain = term.plain_screen().expect("plain_screen");
         assert!(plain.contains("resize-ok"), "got {plain:?}");
+    }
+
+    #[test]
+    fn mode_queries_track_dec_private_modes() {
+        let mut term = VtTerminal::new(80, 24).expect("terminal_new");
+        assert!(!term.mouse_tracking());
+        assert!(!term.dec_mode(1006));
+        assert!(!term.dec_mode(1), "DECCKM off by default");
+        // Ghostty default: alternate scroll (1007) is on.
+        assert!(term.dec_mode(1007), "1007 default on (Ghostty default)");
+        // What Claude Code 2.1.x sends on start (see agent-scroll Diagnosis).
+        term.vt_write(b"\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?1h");
+        assert!(term.mouse_tracking());
+        assert!(term.dec_mode(1006));
+        assert!(term.dec_mode(1003));
+        assert!(term.dec_mode(1));
+        term.vt_write(b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1l\x1b[?1049l");
+        assert!(!term.mouse_tracking());
+        assert!(!term.dec_mode(1006));
+        assert!(!term.dec_mode(1));
+    }
+
+    /// Recorded Claude Code 2.1.345 PTY trace (agent-scroll Diagnosis; path/usage text sanitized).
+    const CLAUDE_TRACE: &[u8] = include_bytes!("../tests/fixtures/claude-2.1.345-fullscreen.raw");
+
+    #[test]
+    fn claude_trace_enters_alt_screen_with_sgr_mouse_tracking() {
+        use crate::wheel::{plan_wheel, WheelAction, WheelModes};
+        let mut term = VtTerminal::new(120, 40).expect("terminal_new");
+        term.vt_write(CLAUDE_TRACE);
+        assert!(term.dec_mode(1049), "claude fullscreen uses the alternate screen");
+        assert!(term.mouse_tracking(), "claude turns on mouse tracking (1000/1002/1003)");
+        assert!(term.dec_mode(1006), "SGR mouse encoding");
+        assert!(term.dec_mode(2004), "bracketed paste");
+        assert!(!term.dec_mode(1), "DECCKM stays off");
+        let modes = WheelModes {
+            mouse_tracking: term.mouse_tracking(),
+            sgr: term.dec_mode(1006),
+            alt_scroll: term.dec_mode(1007),
+            alt_screen: term.dec_mode(1049),
+            app_cursor: term.dec_mode(1),
+        };
+        // Root cause: wheel must be reported to claude (it scrolls its own transcript);
+        // the local viewport has nothing to show on the alt screen.
+        assert_eq!(
+            plan_wheel(modes, false, -3, 10, 5),
+            WheelAction::Pty(b"\x1b[<64;11;6M".repeat(3))
+        );
+        assert_eq!(plan_wheel(modes, true, -3, 10, 5), WheelAction::Local(-3));
+    }
+
+    #[test]
+    fn seq_5000_primary_screen_keeps_full_history() {
+        let mut term = VtTerminal::new(131, 43).expect("terminal_new");
+        let mut out = Vec::new();
+        for i in 1..=5000 {
+            out.extend_from_slice(format!("{i}\r\n").as_bytes());
+        }
+        term.vt_write(&out);
+        assert!(!term.mouse_tracking());
+        assert!(!term.dec_mode(1049));
+        assert!(term.scrollback_rows() >= 5000 - 43, "rows={}", term.scrollback_rows());
+        term.scroll_top().expect("top");
+        let top = term.plain_screen().expect("plain");
+        assert_eq!(top.lines().next().map(str::trim), Some("1"), "{top:?}");
+    }
+
+    #[test]
+    fn scrollback_budget_holds_long_agent_sessions() {
+        // FR5: ≥ 10,000 lines of wide, styled agent output must stay in history.
+        let mut term = VtTerminal::new(200, 50).expect("terminal_new");
+        let body = "x".repeat(150);
+        for i in 1..=12_000 {
+            term.vt_write(format!("\x1b[38;2;200;100;50m{i:05} {body}\x1b[0m\r\n").as_bytes());
+        }
+        let rows = term.scrollback_rows();
+        assert!(rows >= 11_900, "scrollback_rows={rows}");
+        term.scroll_top().expect("top");
+        let top = term.plain_screen().expect("plain");
+        assert!(top.starts_with("00001 "), "first line kept: {:?}", &top[..20.min(top.len())]);
+    }
+
+    #[test]
+    fn output_while_scrolled_up_does_not_yank_viewport() {
+        let mut term = VtTerminal::new(40, 8).expect("terminal_new");
+        for i in 1..=60 {
+            term.vt_write(format!("LINE-{i:02}\r\n").as_bytes());
+        }
+        term.scroll_delta(-20).expect("scroll up");
+        let before = term.scrollbar();
+        for i in 61..=90 {
+            term.vt_write(format!("LINE-{i:02}\r\n").as_bytes());
+        }
+        assert!(!term.viewport_active(), "new output must not re-pin bottom");
+        let after = term.scrollbar();
+        // Same top row (offset) while history grows underneath.
+        assert_eq!(before.offset, after.offset, "viewport must stay put: {before:?} → {after:?}");
+        assert!(after.total > before.total);
+    }
+
+    /// Diagnosis helper: `PAIKU_TRACE_FILE=/path/raw cargo test … trace_replay -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn trace_replay() {
+        let path = std::env::var("PAIKU_TRACE_FILE").expect("PAIKU_TRACE_FILE");
+        let bytes = std::fs::read(&path).expect("read trace");
+        let mut term = VtTerminal::new(120, 40).expect("terminal_new");
+        let before = term.scrollback_rows();
+        term.vt_write(&bytes);
+        println!(
+            "trace={path} bytes={} scrollback_rows before={before} after={} mouse_tracking={} m1000={} m1002={} m1003={} m1006={} m1007={} m1049={} m2004={} decckm={}",
+            bytes.len(),
+            term.scrollback_rows(),
+            term.mouse_tracking(),
+            term.dec_mode(1000),
+            term.dec_mode(1002),
+            term.dec_mode(1003),
+            term.dec_mode(1006),
+            term.dec_mode(1007),
+            term.dec_mode(1049),
+            term.dec_mode(2004),
+            term.dec_mode(1),
+        );
     }
 
     #[test]

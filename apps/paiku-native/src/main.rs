@@ -16,6 +16,10 @@ mod state;
 mod ui;
 #[cfg(target_os = "macos")]
 mod updater;
+#[cfg(target_os = "macos")]
+mod update_flow;
+#[cfg(target_os = "macos")]
+mod wheel;
 
 #[cfg(target_os = "macos")]
 fn main() {

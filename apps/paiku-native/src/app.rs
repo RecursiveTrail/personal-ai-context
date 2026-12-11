@@ -8,6 +8,7 @@ use crate::ui::pack_chooser::{
 };
 use crate::ui::prefs::PrefsController;
 use crate::ui::quick_open::QuickOpenController;
+use crate::ui::session_picker::SessionPickerController;
 use crate::ui::shelves::ShelvesController;
 use crate::ui::skills::SkillsController;
 use crate::ui::splitter::{SPLIT_BROWSE, SPLIT_PREVIEW, SPLIT_TREE};
@@ -16,6 +17,7 @@ use crate::ui::theme::{get_preset, is_dark_preset};
 use crate::ui::tokens;
 use crate::ui::widgets::{paint_cream, paint_rgb, pill_button, style_pill_tab};
 use paiku_host::terminal_prefs;
+use crate::update_flow::{CheckOutcome, UpdateFlow};
 use crate::updater;
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
@@ -39,6 +41,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[path = "app_session_picker.rs"]
+mod session_picker_glue;
+
 /// Set once bootstrap completes; used to schedule resume drains without Terminal ptrs.
 static APP_DELEGATE_PTR: AtomicUsize = AtomicUsize::new(0);
 
@@ -57,7 +62,10 @@ struct AppIvars {
     prefs: RefCell<Option<PrefsController>>,
     quick_open: RefCell<Option<QuickOpenController>>,
     pack_chooser: RefCell<Option<PackChooserController>>,
+    session_picker: RefCell<Option<SessionPickerController>>,
     restore_menu: RefCell<Option<Retained<NSMenuItem>>>,
+    update_menu: RefCell<Option<Retained<NSMenuItem>>>,
+    update_flow: RefCell<UpdateFlow>,
     runtime: RefCell<Option<tokio::runtime::Runtime>>,
     /// Prevents RefCell panic when setFrame → windowDidResize re-enters layout.
     layouting: Cell<bool>,
@@ -206,154 +214,8 @@ define_class!(
 
         #[unsafe(method(checkForUpdates:))]
         fn check_for_updates(&self, _sender: Option<&AnyObject>) {
-            let runtime = self.ivars().runtime.borrow();
-            let Some(rt) = runtime.as_ref() else {
-                show_alert("Updates", "Update check is unavailable (runtime not ready).");
-                return;
-            };
-            // Snapshot tab titles/cwds for restart state if we download.
-            let snapshot = self.ivars().state.borrow().as_ref().map(|s| {
-                let tabs: Vec<(String, Option<String>)> = s
-                    .tabs
-                    .lock()
-                    .iter()
-                    .map(|t| (t.title.clone(), Some(t.cwd.display().to_string())))
-                    .collect();
-                let route = s.route.lock().as_str().to_string();
-                let active = s
-                    .focused_tab_id
-                    .lock()
-                    .as_ref()
-                    .and_then(|id| {
-                        s.tabs
-                            .lock()
-                            .iter()
-                            .position(|t| &t.id == id)
-                    })
-                    .unwrap_or(0);
-                (tabs, route, active)
-            });
-            let state_for_exit = self.ivars().state.borrow().clone();
-            // Spawn before modal so the network check runs while the user dismisses
-            // the “Checking…” alert (runModal would otherwise block the spawn).
-            rt.spawn(async move {
-                match updater::check_for_updates().await {
-                    Ok(result) => {
-                        if result.newer {
-                            if let Some(url) = result.dmg_url.clone() {
-                                let tag = result.tag.clone();
-                                DispatchQueue::main().exec_async({
-                                    let tag = tag.clone();
-                                    move || {
-                                        show_alert(
-                                            "Updates",
-                                            &format!(
-                                                "Update {} found.\nDownloading now — Paiku will restart to install.",
-                                                tag
-                                            ),
-                                        );
-                                    }
-                                });
-                                match updater::download_dmg(&url).await {
-                                    Ok(dmg) => {
-                                        DispatchQueue::main().exec_async(move || {
-                                            if let Some((tabs, route, active)) = snapshot {
-                                                show_alert(
-                                                    "Updates",
-                                                    &format!(
-                                                        "Downloaded {}.\nPaiku will quit and install the update.",
-                                                        result.tag
-                                                    ),
-                                                );
-                                                // Install exits without applicationWillTerminate;
-                                                // persist tabs + agent ids for relaunch resume.
-                                                if let Some(state) = state_for_exit.as_ref() {
-                                                    state.sync_hooks_from_disk();
-                                                    state.save_session();
-                                                }
-                                                match updater::prepare_install_and_restart(
-                                                    &dmg, tabs, &route, active,
-                                                ) {
-                                                    Ok(()) => {
-                                                        // Helper installs after exit.
-                                                    }
-                                                    Err(err) => {
-                                                        let _ = updater::open_path(&dmg);
-                                                        show_alert(
-                                                            "Updates",
-                                                            &format!(
-                                                                "Downloaded {} but auto-install failed ({err}).\nOpened the DMG — drag Paiku to Applications, then relaunch.",
-                                                                result.tag
-                                                            ),
-                                                        );
-                                                    }
-                                                }
-                                            } else {
-                                                let _ = updater::open_path(&dmg);
-                                                show_alert(
-                                                    "Updates",
-                                                    &format!(
-                                                        "Downloaded {}.\nOpened the DMG — drag Paiku to Applications, then relaunch.",
-                                                        result.tag
-                                                    ),
-                                                );
-                                            }
-                                        });
-                                    }
-                                    Err(err) => {
-                                        let page = result.html_url.clone();
-                                        DispatchQueue::main().exec_async(move || {
-                                            let _ = updater::open_url(&page);
-                                            show_alert(
-                                                "Updates",
-                                                &format!(
-                                                    "Update {} available but download failed: {err}\nOpened release page.",
-                                                    result.tag
-                                                ),
-                                            );
-                                        });
-                                    }
-                                }
-                            } else {
-                                let page = result.html_url.clone();
-                                DispatchQueue::main().exec_async(move || {
-                                    let _ = updater::open_url(&page);
-                                    show_alert(
-                                        "Updates",
-                                        &format!(
-                                            "Update {} available (no matching DMG for this arch).\nOpened release page.",
-                                            result.tag
-                                        ),
-                                    );
-                                });
-                            }
-                        } else {
-                            DispatchQueue::main().exec_async(move || {
-                                show_alert(
-                                    "Updates",
-                                    &format!(
-                                        "Paiku {} is up to date.\n(Latest release: {})",
-                                        updater::current_version(),
-                                        result.tag
-                                    ),
-                                );
-                            });
-                        }
-                    }
-                    Err(err) => {
-                        DispatchQueue::main().exec_async(move || {
-                            show_alert("Updates", &format!("Check failed: {err}"));
-                        });
-                    }
-                }
-            });
-            show_alert(
-                "Updates",
-                &format!(
-                    "Checking for updates…\nCurrent version: {}.\nClick OK — results appear when ready.",
-                    updater::current_version()
-                ),
-            );
+            // Single-dialog flow (2026-12-11): no "Checking…" modal; one result alert.
+            self.start_update_check();
         }
 
         #[unsafe(method(showPreferences:))]
@@ -457,89 +319,87 @@ define_class!(
             self.poll_agent_hooks(true);
         }
 
+        /// ⌘⇧O — always enabled; opens the Claude session picker (2026-12-11). The old
+        /// `previous-session.json` layout apply path is retired from this menu item.
         #[unsafe(method(restorePreviousSession:))]
         fn restore_previous_session(&self, _sender: Option<&AnyObject>) {
-            // Evidence breadcrumb for QA/dev — proves the menu action dispatched.
-            let _ = std::fs::create_dir_all("/tmp/paiku-dev-evidence");
-            let _ = std::fs::write(
-                "/tmp/paiku-dev-evidence/restore-fired.txt",
-                format!(
-                    "enter {}\n",
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0)
-                ),
-            );
-            let Some(prev) = paiku_host::session::load_previous_session() else {
-                let _ = std::fs::write(
-                    "/tmp/paiku-dev-evidence/restore-fired.txt",
-                    "abort: no previous-session.json\n",
-                );
-                return;
-            };
-            if !paiku_host::session::session_is_restorable(&prev) {
-                let _ = std::fs::write(
-                    "/tmp/paiku-dev-evidence/restore-fired.txt",
-                    "abort: previous session not restorable\n",
-                );
-                return;
-            }
-            let Some(state) = self.ivars().state.borrow().clone() else {
-                let _ = std::fs::write(
-                    "/tmp/paiku-dev-evidence/restore-fired.txt",
-                    "abort: no AppState\n",
-                );
-                return;
-            };
-            // Apply shared state first (no terminal RefCell required).
-            state.apply_restored_session(&prev);
-            let ws = state
-                .workspace_cwd
-                .lock()
+            self.open_session_picker();
+        }
+
+        #[unsafe(method(sessionPickerConfirm:))]
+        fn session_picker_confirm(&self, _sender: Option<&AnyObject>) {
+            let entry = self
+                .ivars()
+                .session_picker
+                .borrow()
                 .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default();
-            // Refresh Terminal UI without holding borrow across show_route.
-            let ui_ok = if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
-                if let Some(term) = slot.as_mut() {
-                    term.rebuild_after_session_restore();
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            // show_route → save_session copies on-disk session.json → previous-session,
-            // then writes the restored in-memory snapshot as the new current.
-            self.show_route(Route::Terminal);
-            if !ui_ok {
-                if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
-                    if let Some(term) = slot.as_mut() {
-                        term.rebuild_after_session_restore();
-                    }
+                .and_then(|sp| sp.confirm_and_take());
+            if let Some(entry) = entry {
+                self.launch_picker_entry(&entry);
+            }
+        }
+
+        #[unsafe(method(sessionPickerCancel:))]
+        fn session_picker_cancel(&self, _sender: Option<&AnyObject>) {
+            if let Some(sp) = self.ivars().session_picker.borrow().as_ref() {
+                sp.hide();
+            }
+            self.focus_terminal_if_active();
+        }
+
+        #[unsafe(method(sessionPickerPickRow:))]
+        fn session_picker_pick_row(&self, sender: Option<&AnyObject>) {
+            let tag = sender
+                .map(|s| unsafe { objc2::msg_send![s, tag] })
+                .unwrap_or(0isize);
+            if let Some(sp) = self.ivars().session_picker.borrow().as_ref() {
+                sp.pick_row(tag);
+            }
+            let entry = self
+                .ivars()
+                .session_picker
+                .borrow()
+                .as_ref()
+                .and_then(|sp| sp.confirm_and_take());
+            if let Some(entry) = entry {
+                self.launch_picker_entry(&entry);
+            }
+        }
+
+        #[unsafe(method(sessionPickerEnableCapture:))]
+        fn session_picker_enable_capture(&self, _sender: Option<&AnyObject>) {
+            let result = paiku_host::agent_hooks::install_claude_session_capture();
+            let installed = paiku_host::agent_hooks::claude_session_capture_installed();
+            if let Some(sp) = self.ivars().session_picker.borrow().as_ref() {
+                sp.set_capture_installed(installed);
+                match &result {
+                    Ok(_) => sp.set_subtitle(
+                        "Claude session capture is on. New `claude` sessions in Paiku tabs will appear here.",
+                    ),
+                    Err(err) => sp.set_subtitle(&format!("Could not enable capture: {err}")),
                 }
             }
-            self.refresh_restore_menu_enabled();
-            let _ = std::fs::write(
-                "/tmp/paiku-dev-evidence/restore-fired.txt",
-                format!("done ui_ok={ui_ok} workspace={ws}\n"),
-            );
+            eprintln!("paiku session picker enable capture: {result:?}");
         }
 
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, item: &NSMenuItem) -> objc2::runtime::Bool {
             let action: Option<objc2::runtime::Sel> = unsafe { msg_send![item, action] };
             if action == Some(sel!(restorePreviousSession:)) {
-                // Keep action/target wired — AX/menu automation can leave items enabled
-                // while a stale target would make invoke a silent no-op.
+                // Always enabled: opens the session picker (empty state when nothing recorded).
+                // Keep action/target wired — AX/menu automation can leave a stale target.
                 unsafe {
                     item.setAction(Some(sel!(restorePreviousSession:)));
                     item.setTarget(Some(self));
                 }
-                let enabled = paiku_host::session::has_restorable_previous_session();
-                item.setEnabled(enabled);
+                item.setEnabled(true);
+                return true.into();
+            }
+            if action == Some(sel!(checkForUpdates:)) {
+                let enabled = self.update_menu_enabled();
+                item.setTitle(&NSString::from_str(
+                    self.ivars().update_flow.borrow().menu_title(),
+                ));
                 return enabled.into();
             }
             if action == Some(sel!(termTreeOpenBrowser:)) {
@@ -1194,6 +1054,7 @@ impl AppDelegate {
             menus::install_menus(&app, mtm, &MenuActions::standard(), &*this)
         };
         *self.ivars().restore_menu.borrow_mut() = Some(installed.restore_previous);
+        *self.ivars().update_menu.borrow_mut() = Some(installed.check_updates);
         self.refresh_restore_menu_enabled();
 
         let style = NSWindowStyleMask::Titled
@@ -1249,6 +1110,7 @@ impl AppDelegate {
         let prefs = PrefsController::new(mtm);
         let quick_open = QuickOpenController::new(mtm);
         let pack_chooser = PackChooserController::new(mtm);
+        let session_picker = SessionPickerController::new(mtm);
 
         *self.ivars().runtime.borrow_mut() = Some(runtime);
         *self.ivars().state.borrow_mut() = Some(state.clone());
@@ -1262,6 +1124,7 @@ impl AppDelegate {
         *self.ivars().prefs.borrow_mut() = Some(prefs);
         *self.ivars().quick_open.borrow_mut() = Some(quick_open);
         *self.ivars().pack_chooser.borrow_mut() = Some(pack_chooser);
+        *self.ivars().session_picker.borrow_mut() = Some(session_picker);
 
         // Wire button targets to this delegate
         let this = self as *const AppDelegate as *const AnyObject;
@@ -1287,6 +1150,9 @@ impl AppDelegate {
             }
             if let Some(pc) = self.ivars().pack_chooser.borrow().as_ref() {
                 pc.wire_actions(target);
+            }
+            if let Some(sp) = self.ivars().session_picker.borrow().as_ref() {
+                sp.wire_actions(target);
             }
         }
 
@@ -1457,7 +1323,36 @@ impl AppDelegate {
             });
         }
 
+        if std::env::var_os("PAIKU_DEV_SMOKE_SCROLL").is_some() {
+            let this = self as *const AppDelegate as usize;
+            selection_smoke_after(1100, move || scroll_smoke_step(this, 0));
+        }
+
+        if std::env::var_os("PAIKU_DEV_SMOKE_UPDATER").is_some() {
+            let this = self as *const AppDelegate as usize;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+                DispatchQueue::main().exec_async(move || {
+                    let app = this as *const AppDelegate;
+                    unsafe {
+                        (*app).run_dev_updater_smoke();
+                    }
+                });
+            });
+        }
+
+        if std::env::var_os("PAIKU_DEV_SMOKE_SESSION_PICKER").is_some() {
+            session_picker_glue::start_session_picker_smoke(self as *const AppDelegate as usize);
+        }
+        if std::env::var_os("PAIKU_DEV_SMOKE_SUBAGENT_BADGE").is_some() {
+            session_picker_glue::start_subagent_badge_smoke(self as *const AppDelegate as usize);
+        }
+
         let other_smoke = std::env::var_os("PAIKU_DEV_SMOKE_SELECTION").is_some()
+            || std::env::var_os("PAIKU_DEV_SMOKE_SESSION_PICKER").is_some()
+            || std::env::var_os("PAIKU_DEV_SMOKE_SUBAGENT_BADGE").is_some()
+            || std::env::var_os("PAIKU_DEV_SMOKE_UPDATER").is_some()
+            || std::env::var_os("PAIKU_DEV_SMOKE_SCROLL").is_some()
             || std::env::var_os("PAIKU_DEV_SMOKE_QUICK_OPEN").is_some()
             || std::env::var_os("PAIKU_DEV_SMOKE_BROWSE_GUTTER").is_some()
             || std::env::var_os("PAIKU_DEV_SMOKE_AGENT_RESTORE").is_some()
@@ -3614,7 +3509,8 @@ for w in info {{
             .as_ref()
             .map(|c| c.is_visible())
             .unwrap_or(false);
-        if qo_open || chooser_open {
+        let picker_open = self.session_picker_visible();
+        if qo_open || chooser_open || picker_open {
             return;
         }
         if let Ok(slot) = self.ivars().terminal.try_borrow() {
@@ -3659,7 +3555,9 @@ for w in info {{
                     .ok()
                     .and_then(|slot| slot.as_ref().map(|c| c.is_visible()))
                     .unwrap_or(false);
-                if qo_open || chooser_open {
+                // Session picker (⌘⇧O) owns keys while visible (FR10).
+                let picker_open = this.session_picker_visible();
+                if qo_open || chooser_open || picker_open {
                     return false;
                 }
                 let is_term = this
@@ -3722,10 +3620,248 @@ for w in info {{
         }
     }
 
+    // ---- Check for Updates (single-dialog flow, 2026-12-11) ----
+
+    fn set_update_hint(&self, text: Option<&str>) {
+        if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+            if let Some(t) = slot.as_mut() {
+                match text {
+                    Some(text) => t.show_hint(text),
+                    None => t.clear_hint(),
+                }
+            }
+        }
+    }
+
+    /// Menu item enabled only when no check/download/alert is in flight (FR2/FR6).
+    fn update_menu_enabled(&self) -> bool {
+        !self.ivars().update_flow.borrow().in_flight() && UPDATE_ALERT_DEPTH.load(Ordering::SeqCst) == 0
+    }
+
+    fn refresh_update_menu(&self) {
+        let title = self.ivars().update_flow.borrow().menu_title();
+        let enabled = self.update_menu_enabled();
+        if let Some(item) = self.ivars().update_menu.borrow().as_ref() {
+            item.setTitle(&NSString::from_str(title));
+            item.setEnabled(enabled);
+        }
+        update_evidence(&format!("menu title={title:?} enabled={enabled}"));
+    }
+
+    /// Tab titles/cwds + route + active index for the post-update restart snapshot.
+    fn update_restart_snapshot(&self) -> Option<(Vec<(String, Option<String>)>, String, usize)> {
+        self.ivars().state.borrow().as_ref().map(|s| {
+            let tabs: Vec<(String, Option<String>)> = s
+                .tabs
+                .lock()
+                .iter()
+                .map(|t| (t.title.clone(), Some(t.cwd.display().to_string())))
+                .collect();
+            let route = s.route.lock().as_str().to_string();
+            let focused = s.focused_tab_id.lock().clone();
+            let active = focused
+                .and_then(|id| s.tabs.lock().iter().position(|t| t.id == id))
+                .unwrap_or(0);
+            (tabs, route, active)
+        })
+    }
+
+    fn start_update_check(&self) {
+        update_evidence("check_action");
+        if UPDATE_ALERT_DEPTH.load(Ordering::SeqCst) > 0
+            || !self.ivars().update_flow.borrow_mut().begin_check()
+        {
+            update_evidence("check_ignored_in_flight");
+            return;
+        }
+        let spawned = {
+            let runtime = self.ivars().runtime.borrow();
+            if let Some(rt) = runtime.as_ref() {
+                let this = self as *const AppDelegate as usize;
+                rt.spawn(async move {
+                    let result = updater::check_for_updates_dev_aware().await;
+                    let outcome = CheckOutcome::from_result(result, updater::current_version());
+                    DispatchQueue::main().exec_async(move || {
+                        let app = unsafe { &*(this as *const AppDelegate) };
+                        app.finish_update_check(outcome);
+                    });
+                });
+                true
+            } else {
+                false
+            }
+        };
+        if !spawned {
+            let outcome = CheckOutcome::Failed {
+                err: "update check is unavailable (runtime not ready)".into(),
+            };
+            self.finish_update_check(outcome);
+            return;
+        }
+        update_evidence("check_start");
+        self.set_update_hint(Some("Checking for updates…"));
+        self.refresh_update_menu();
+    }
+
+    fn finish_update_check(&self, outcome: CheckOutcome) {
+        self.set_update_hint(None);
+        let prompt = self
+            .ivars()
+            .update_flow
+            .borrow_mut()
+            .on_check_finished(&outcome);
+        update_evidence(&format!("check_done outcome={outcome:?} prompt={prompt}"));
+        self.refresh_update_menu();
+        match &outcome {
+            CheckOutcome::Available { tag, dmg_url, page } => {
+                let response = show_update_alert(
+                    &outcome.message(),
+                    &["Download & Install", "Later"],
+                );
+                let install = response == 1000;
+                update_evidence(&format!("prompt_answer install={install}"));
+                let start = self
+                    .ivars()
+                    .update_flow
+                    .borrow_mut()
+                    .on_prompt_answer(install);
+                if start {
+                    self.start_update_download(tag.clone(), dmg_url.clone(), page.clone());
+                }
+                self.refresh_update_menu();
+            }
+            CheckOutcome::NoDmg { page, .. } => {
+                open_update_page(page);
+                show_update_alert(&outcome.message(), &[]);
+                self.refresh_update_menu();
+            }
+            CheckOutcome::UpToDate { .. } | CheckOutcome::Failed { .. } => {
+                show_update_alert(&outcome.message(), &[]);
+                self.refresh_update_menu();
+            }
+        }
+    }
+
+    fn start_update_download(&self, tag: String, url: String, page: String) {
+        let snapshot = self.update_restart_snapshot();
+        self.set_update_hint(Some(&format!("Downloading Paiku {tag}…")));
+        update_evidence(&format!("download_start tag={tag}"));
+        let runtime = self.ivars().runtime.borrow();
+        let Some(rt) = runtime.as_ref() else {
+            drop(runtime);
+            self.finish_update_download(Err("runtime not ready".into()), tag, page, snapshot);
+            return;
+        };
+        let this = self as *const AppDelegate as usize;
+        rt.spawn(async move {
+            let result = if updater::dev_fake_active() {
+                Err("simulated download (PAIKU_DEV_FAKE_REMOTE_VERSION)".to_string())
+            } else {
+                updater::download_dmg(&url).await
+            };
+            DispatchQueue::main().exec_async(move || {
+                let app = unsafe { &*(this as *const AppDelegate) };
+                app.finish_update_download(result, tag, page, snapshot);
+            });
+        });
+    }
+
+    fn finish_update_download(
+        &self,
+        result: Result<PathBuf, String>,
+        tag: String,
+        page: String,
+        snapshot: Option<(Vec<(String, Option<String>)>, String, usize)>,
+    ) {
+        self.set_update_hint(None);
+        let ok = result.is_ok();
+        self.ivars().update_flow.borrow_mut().on_download_finished(ok);
+        update_evidence(&format!("download_done ok={ok}"));
+        self.refresh_update_menu();
+        match result {
+            Ok(dmg) => {
+                if let Some((tabs, route, active)) = snapshot {
+                    show_update_alert(
+                        &format!("Downloaded {tag}.\nPaiku will quit and install the update."),
+                        &[],
+                    );
+                    // Install exits without applicationWillTerminate;
+                    // persist tabs + agent ids for relaunch resume.
+                    if let Some(state) = self.ivars().state.borrow().as_ref() {
+                        state.sync_hooks_from_disk();
+                        state.save_session();
+                    }
+                    if let Err(err) =
+                        updater::prepare_install_and_restart(&dmg, tabs, &route, active)
+                    {
+                        self.ivars().update_flow.borrow_mut().on_install_failed();
+                        self.refresh_update_menu();
+                        let _ = updater::open_path(&dmg);
+                        show_update_alert(
+                            &format!(
+                                "Auto-install of {tag} failed ({err}).\nOpened the DMG — drag Paiku to Applications, then relaunch."
+                            ),
+                            &[],
+                        );
+                    }
+                } else {
+                    self.ivars().update_flow.borrow_mut().on_install_failed();
+                    self.refresh_update_menu();
+                    let _ = updater::open_path(&dmg);
+                    show_update_alert(
+                        &format!(
+                            "Downloaded {tag}.\nOpened the DMG — drag Paiku to Applications, then relaunch."
+                        ),
+                        &[],
+                    );
+                }
+            }
+            Err(err) => {
+                open_update_page(&page);
+                show_update_alert(
+                    &format!("Update {tag} available but download failed: {err}\nOpened release page."),
+                    &[],
+                );
+            }
+        }
+        self.refresh_update_menu();
+    }
+
+    /// `PAIKU_DEV_SMOKE_UPDATER=1`: fire Check for Updates twice back-to-back, sample the
+    /// menu state while in flight, let alerts auto-answer, then write `SUMMARY.txt`.
+    fn run_dev_updater_smoke(&self) {
+        update_evidence("smoke_start");
+        let before = self.update_menu_enabled();
+        // Same entry point as the menu item (repeat = quick double click).
+        unsafe { let _: () = msg_send![self, checkForUpdates: std::ptr::null::<AnyObject>()]; }
+        unsafe { let _: () = msg_send![self, checkForUpdates: std::ptr::null::<AnyObject>()]; }
+        let during = self.update_menu_enabled();
+        let title_during = self.ivars().update_flow.borrow().menu_title();
+        update_evidence(&format!(
+            "smoke_sample before_enabled={before} during_enabled={during} during_title={title_during:?}"
+        ));
+        let me = self as *const AppDelegate as usize;
+        let wait_ms: u64 = std::env::var("PAIKU_DEV_SMOKE_UPDATER_WAIT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(5000);
+        if let Ok(when) = DispatchTime::try_from(Duration::from_millis(wait_ms)) {
+            let _ = DispatchQueue::main().after(when, move || {
+                let app = unsafe { &*(me as *const AppDelegate) };
+                let after = app.update_menu_enabled();
+                let title_after = app.ivars().update_flow.borrow().menu_title();
+                update_evidence(&format!(
+                    "smoke_end after_enabled={after} after_title={title_after:?}"
+                ));
+                write_update_smoke_summary(before, during, after);
+            });
+        }
+    }
+
+    /// ⌘⇧O opens the session picker, so the item is always enabled.
     fn refresh_restore_menu_enabled(&self) {
-        let enabled = paiku_host::session::has_restorable_previous_session();
         if let Some(item) = self.ivars().restore_menu.borrow().as_ref() {
-            menus::set_restore_previous_enabled(item, enabled);
+            menus::set_restore_previous_enabled(item, true);
         }
     }
 
@@ -3750,6 +3886,12 @@ for w in info {{
         let Some(state) = self.ivars().state.borrow().clone() else {
             return;
         };
+        let before: std::collections::HashMap<String, Option<String>> = state
+            .tabs
+            .lock()
+            .iter()
+            .map(|t| (t.id.clone(), t.agent_session_id.clone()))
+            .collect();
         let updated = state.sync_hooks_from_disk();
         if updated > 0 {
             let focused = state.focused_tab_id.lock().clone();
@@ -3761,9 +3903,19 @@ for w in info {{
                             term.note_agent_session_updated(&tab.id, sid);
                         }
                     }
-                    // Resume only the focused tab here; others resume on activate.
-                    if let Some(id) = focused {
-                        term.schedule_agent_resume_once(&id);
+                    // A session captured *live* is running in that tab right now (the hook
+                    // just fired there) — mark it resumed so activate never types
+                    // `claude --resume` into the running agent (also covers a picker resume
+                    // that comes back with a new session id). Relaunch resume still comes
+                    // from session.json / launch merge via activate.
+                    let _ = focused;
+                    for tab in &tabs {
+                        let changed = before.get(&tab.id) != Some(&tab.agent_session_id);
+                        if let (true, Some(sid)) = (changed, tab.agent_session_id.as_deref()) {
+                            if term.tab_has_live_pty(&tab.id) {
+                                state.mark_agent_resumed(&tab.id, sid);
+                            }
+                        }
                     }
                 }
             }
@@ -3802,6 +3954,7 @@ for w in info {{
                 .unwrap_or(false);
             if terminal_focused {
                 app.poll_agent_hooks(false);
+                app.refresh_subagent_badges();
             }
             app.drain_resumes_via_terminal();
             app.schedule_next_hook_poll();
@@ -4145,6 +4298,108 @@ fn schedule_resume_drain_for(this: usize) {
         let app = unsafe { &*(this as *const AppDelegate) };
         app.drain_resumes_via_terminal();
     });
+}
+
+/// Number of Paiku update alerts currently running modally (FR6: never > 1).
+static UPDATE_ALERT_DEPTH: AtomicUsize = AtomicUsize::new(0);
+static UPDATE_ALERT_MAX_DEPTH: AtomicUsize = AtomicUsize::new(0);
+
+/// Append one line to `$PAIKU_DEV_UPDATE_EVIDENCE/update-events.log` (QA only; no-op otherwise).
+fn update_evidence(line: &str) {
+    let Some(dir) = std::env::var_os("PAIKU_DEV_UPDATE_EVIDENCE") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let _ = std::fs::create_dir_all(&dir);
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("update-events.log"))
+    {
+        let _ = writeln!(f, "{} {line}", chrono::Utc::now().to_rfc3339());
+    }
+}
+
+fn open_update_page(page: &str) {
+    if updater::dev_fake_active() {
+        update_evidence(&format!("open_release_page (suppressed in fake mode) {page}"));
+    } else {
+        let _ = updater::open_url(page);
+    }
+}
+
+/// The only way update alerts are shown: main thread, serialized, depth-counted.
+/// `buttons` empty → single OK. Returns the modal response (1000 = first button).
+fn show_update_alert(message: &str, buttons: &[&str]) -> isize {
+    let Some(mtm) = MainThreadMarker::new() else {
+        eprintln!("Updates: {message}");
+        return 0;
+    };
+    let depth = UPDATE_ALERT_DEPTH.fetch_add(1, Ordering::SeqCst) + 1;
+    UPDATE_ALERT_MAX_DEPTH.fetch_max(depth, Ordering::SeqCst);
+    update_evidence(&format!(
+        "alert_show depth={depth} buttons={buttons:?} msg={:?}",
+        message.lines().next().unwrap_or("")
+    ));
+    let alert = objc2_app_kit::NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str("Updates"));
+    alert.setInformativeText(&NSString::from_str(message));
+    for b in buttons {
+        alert.addButtonWithTitle(&NSString::from_str(b));
+    }
+    // QA smoke: auto-answer by clicking a button from a timer in the modal run-loop mode
+    // (stopModal from GCD does not wake the modal loop until another event arrives).
+    if std::env::var_os("PAIKU_DEV_SMOKE_UPDATER").is_some() {
+        let idx: usize = match std::env::var("PAIKU_DEV_SMOKE_UPDATER_ANSWER").as_deref() {
+            Ok("install") => 0,
+            _ if buttons.len() >= 2 => 1,
+            _ => 0,
+        };
+        let alert_for_timer = alert.clone();
+        let block = RcBlock::new(move |_timer: *mut AnyObject| {
+            let buttons = alert_for_timer.buttons();
+            if idx < buttons.count() {
+                let b = buttons.objectAtIndex(idx);
+                update_evidence(&format!("smoke_click button={:?}", b.title().to_string()));
+                unsafe { b.performClick(None) };
+            }
+        });
+        unsafe {
+            let timer: *mut AnyObject = msg_send![
+                objc2::class!(NSTimer),
+                timerWithTimeInterval: 0.9f64,
+                repeats: false,
+                block: &*block
+            ];
+            let run_loop = objc2_foundation::NSRunLoop::mainRunLoop();
+            let mode = NSString::from_str("kCFRunLoopCommonModes");
+            let _: () = msg_send![&*run_loop, addTimer: timer, forMode: &*mode];
+        }
+    }
+    let response = alert.runModal();
+    UPDATE_ALERT_DEPTH.fetch_sub(1, Ordering::SeqCst);
+    update_evidence(&format!("alert_end response={response}"));
+    response
+}
+
+fn write_update_smoke_summary(before: bool, during: bool, after: bool) {
+    let Some(dir) = std::env::var_os("PAIKU_DEV_UPDATE_EVIDENCE") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let log = std::fs::read_to_string(dir.join("update-events.log")).unwrap_or_default();
+    let count = |needle: &str| log.lines().filter(|l| l.contains(needle)).count();
+    let checks = count(" check_start");
+    let ignored = count(" check_ignored_in_flight");
+    let alerts = count(" alert_show ");
+    let downloads = count(" download_start");
+    let max_depth = UPDATE_ALERT_MAX_DEPTH.load(Ordering::SeqCst);
+    let summary = format!(
+        "check_actions={}\nchecks_started={checks}\nchecks_ignored_in_flight={ignored}\nalerts_shown={alerts}\nmax_alert_depth={max_depth}\ndownloads_started={downloads}\nmenu_enabled_before={before}\nmenu_enabled_during={during}\nmenu_enabled_after={after}\n",
+        count(" check_action"),
+    );
+    let _ = std::fs::write(dir.join("SUMMARY.txt"), summary);
 }
 
 fn show_alert(title: &str, message: &str) {
@@ -4497,6 +4752,442 @@ fn selection_smoke_step(this: usize, step: u32) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// PAIKU_DEV_SMOKE_SCROLL — agent-scroll QA (2026-12-11). Real `scrollWheel:` NSEvents
+// (CGEvent line-wheel → NSEvent → NSWindow.sendEvent; direct TermView fallback logged).
+// ---------------------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SmokeCgPoint {
+    x: f64,
+    y: f64,
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventCreateScrollWheelEvent2(
+        source: *const std::ffi::c_void,
+        units: u32,
+        wheel_count: u32,
+        wheel1: i32,
+        wheel2: i32,
+        wheel3: i32,
+    ) -> *mut std::ffi::c_void;
+    fn CGEventSetLocation(event: *mut std::ffi::c_void, point: SmokeCgPoint);
+    fn CGEventSetFlags(event: *mut std::ffi::c_void, flags: u64);
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFRelease(cf: *const std::ffi::c_void);
+}
+
+/// Opaque `CGEventRef` with the ObjC type encoding AppKit expects (`^{__CGEvent=}`).
+#[repr(C)]
+struct SmokeCgEvent {
+    _private: [u8; 0],
+}
+unsafe impl objc2::encode::RefEncode for SmokeCgEvent {
+    const ENCODING_REF: objc2::encode::Encoding =
+        objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("__CGEvent", &[]));
+}
+
+static SCROLL_SMOKE_LOG: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+static SCROLL_SMOKE_STATE: parking_lot::Mutex<(u32, String)> =
+    parking_lot::Mutex::new((0, String::new()));
+
+fn scroll_smoke_step(this: usize, step: u32) {
+    let app_delegate = unsafe { &*(this as *const AppDelegate) };
+    let mtm = MainThreadMarker::from(app_delegate);
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(window) = app_delegate.ivars().window.borrow().clone() else {
+        return;
+    };
+    let evidence = PathBuf::from(
+        std::env::var("PAIKU_DEV_SMOKE_EVIDENCE")
+            .unwrap_or_else(|_| "/tmp/paiku-dev-evidence/agent-scroll".into()),
+    );
+    let _ = std::fs::create_dir_all(&evidence);
+    let ws = std::env::var("PAIKU_DEV_SMOKE_WORKSPACE").unwrap_or_else(|_| "/tmp".into());
+    // Mouse/alt-screen helper TUI (defaults to the in-repo dev script).
+    let tui = std::env::var("PAIKU_DEV_SMOKE_SCROLL_TUI").unwrap_or_else(|_| {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/dev-wheel-tui.py").to_string()
+    });
+
+    let log = |msg: String| {
+        eprintln!("paiku scroll-smoke {msg}");
+        SCROLL_SMOKE_LOG.lock().push_str(&format!("{msg}\n"));
+    };
+    let with_tv = |f: &mut dyn FnMut(&crate::term_view::TermViewHost)| {
+        if let Ok(slot) = app_delegate.ivars().terminal.try_borrow() {
+            if let Some(t) = slot.as_ref() {
+                f(t.term_view());
+            }
+        }
+    };
+    let viewport = || -> String {
+        let mut out = String::new();
+        with_tv(&mut |tv| out = tv.dev_viewport_text().unwrap_or_default());
+        out
+    };
+    let state = || -> (bool, usize, crate::wheel::WheelModes) {
+        let mut out = (true, 0, crate::wheel::WheelModes::default());
+        with_tv(&mut |tv| {
+            if let Some(s) = tv.dev_scroll_state() {
+                out = s;
+            }
+        });
+        out
+    };
+    let inject = |text: &str| {
+        if let Ok(slot) = app_delegate.ivars().terminal.try_borrow() {
+            if let Some(t) = slot.as_ref() {
+                t.inject_to_focused(text);
+            }
+        }
+    };
+    let save = |name: &str, text: &str| {
+        let _ = std::fs::write(evidence.join(name), text);
+    };
+    // One line-wheel notch per call; `up` reveals history. Returns delivery mode.
+    let wheel = |up: bool, shift: bool, notches: u32| -> &'static str {
+        let mut point = None;
+        with_tv(&mut |tv| point = tv.dev_cell_window_point(10, 20));
+        let Some(local) = point else {
+            return "no_point";
+        };
+        let screen_pt = window.convertPointToScreen(local);
+        let primary_h: f64 = unsafe {
+            let screens: *mut AnyObject = msg_send![objc2::class!(NSScreen), screens];
+            let first: *mut AnyObject = msg_send![screens, firstObject];
+            if first.is_null() {
+                900.0
+            } else {
+                let f: NSRect = msg_send![first, frame];
+                f.size.height
+            }
+        };
+        let mut mode = "window_sendEvent";
+        for _ in 0..notches {
+            let before = crate::term_view::dev_wheel_stats().0;
+            let ev = unsafe {
+                let cg = CGEventCreateScrollWheelEvent2(
+                    std::ptr::null(),
+                    1, // kCGScrollEventUnitLine
+                    1,
+                    if up { 1 } else { -1 },
+                    0,
+                    0,
+                );
+                if cg.is_null() {
+                    return "cg_null";
+                }
+                CGEventSetLocation(
+                    cg,
+                    SmokeCgPoint {
+                        x: screen_pt.x,
+                        y: primary_h - screen_pt.y,
+                    },
+                );
+                if shift {
+                    CGEventSetFlags(cg, 0x0002_0000); // kCGEventFlagMaskShift
+                }
+                let ns: *mut AnyObject = msg_send![objc2::class!(NSEvent), eventWithCGEvent: cg as *mut SmokeCgEvent];
+                let ns = Retained::<NSEvent>::retain(ns as *mut NSEvent);
+                CFRelease(cg as *const _);
+                ns
+            };
+            let Some(ev) = ev else {
+                return "nsevent_null";
+            };
+            window.sendEvent(&ev);
+            if crate::term_view::dev_wheel_stats().0 == before {
+                // Window did not route it to TermView (e.g. pointer outside / locked screen):
+                // deliver the same NSEvent to TermView's scrollWheel: directly.
+                with_tv(&mut |tv| {
+                    tv.dev_send_scroll(&ev);
+                });
+                mode = "direct_scrollWheel";
+            }
+        }
+        mode
+    };
+    let key = |text: &str, key_code: u16| {
+        let chars = NSString::from_str(text);
+        if let Some(ev) = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown,
+            NSPoint::new(0.0, 0.0),
+            NSEventModifierFlags::empty(),
+            0.0,
+            window.windowNumber(),
+            None,
+            &chars,
+            &chars,
+            false,
+            key_code,
+        ) {
+            app.sendEvent(&ev);
+        }
+    };
+    let next = |ms: u64| selection_smoke_after(ms, move || scroll_smoke_step(this, step + 1));
+    let rows_trimmed = |text: &str| -> Vec<String> {
+        text.lines().map(|l| l.trim().to_string()).collect()
+    };
+
+    match step {
+        0 => {
+            window.setContentSize(NSSize::new(1400.0, 860.0));
+            app_delegate.show_route(Route::Terminal);
+            window.makeKeyAndOrderFront(None);
+            if let Ok(mut slot) = app_delegate.ivars().terminal.try_borrow_mut() {
+                if let Some(t) = slot.as_mut() {
+                    t.set_workspace(PathBuf::from(&ws));
+                }
+            }
+            log(format!("step0 workspace={ws}"));
+            next(2500);
+        }
+        1 => {
+            inject("clear; seq 1 5000\r");
+            next(3000);
+        }
+        2 => {
+            let bottom = viewport();
+            save("seq-bottom.txt", &bottom);
+            let (active0, sb, modes) = state();
+            log(format!(
+                "seq_bottom ok={} viewport_active={active0} scrollback_rows={sb} modes={modes:?}",
+                bottom.lines().any(|l| l.trim() == "5000")
+            ));
+            let delivery = wheel(true, false, 1800);
+            let top = viewport();
+            save("seq-top.txt", &top);
+            let rows = rows_trimmed(&top);
+            let (active, _, _) = state();
+            let (n, last) = crate::term_view::dev_wheel_stats();
+            log(format!(
+                "seq_wheel_reaches_line_1 ok={} delivery={delivery} viewport_active={active} wheel_events={n} last={last:?}",
+                rows.iter().any(|r| r == "1") && rows.iter().any(|r| r == "2") && !active
+            ));
+            *SCROLL_SMOKE_STATE.lock() = (0, top);
+            // Output arrives while the user is scrolled up.
+            inject("sleep 1; echo NEWOUT; seq 1 30\r");
+            next(3500);
+        }
+        3 => {
+            let now = viewport();
+            let before = SCROLL_SMOKE_STATE.lock().1.clone();
+            let (active, _, _) = state();
+            log(format!(
+                "no_yank_while_scrolled_up ok={} viewport_active={active}",
+                !active && now.lines().any(|l| l.trim() == "1") && !now.contains("NEWOUT")
+                    && before.lines().next() == now.lines().next()
+            ));
+            save("seq-after-new-output.txt", &now);
+            key("x", 7);
+            next(800);
+        }
+        4 => {
+            let (active, _, _) = state();
+            let bottom = viewport();
+            log(format!(
+                "typing_snaps_to_bottom ok={} viewport_active={active}",
+                active && bottom.contains("NEWOUT")
+            ));
+            key("\u{7f}", 51);
+            if !std::path::Path::new(&tui).exists() {
+                log(format!("mouse_tui helper missing ({tui}) ok=false"));
+            }
+            inject(&format!(
+                "clear; python3 {tui} mouse {}\r",
+                evidence.join("mouse-tui.log").display()
+            ));
+            next(2500);
+        }
+        5 => {
+            let (active, _, modes) = state();
+            log(format!("mouse_tui_modes ok={} {modes:?}", modes.mouse_tracking && modes.sgr && modes.alt_screen));
+            let d1 = wheel(true, false, 2);
+            let d2 = wheel(false, false, 1);
+            let (_, last) = crate::term_view::dev_wheel_stats();
+            let (active2, _, _) = state();
+            log(format!(
+                "mouse_wheel_routes_to_pty ok={} delivery={d1}/{d2} viewport_active_before={active} after={active2} last={last:?}",
+                last.starts_with("pty(") && active2
+            ));
+            let d3 = wheel(true, true, 2);
+            let (_, last) = crate::term_view::dev_wheel_stats();
+            log(format!("shift_wheel_local ok={} delivery={d3} last={last:?}", last.starts_with("local(")));
+            inject("q");
+            next(1500);
+        }
+        6 => {
+            let raw = std::fs::read(evidence.join("mouse-tui.log")).unwrap_or_default();
+            let txt = String::from_utf8_lossy(&raw).to_string();
+            let ups = txt.matches("\u{1b}[<64;").count();
+            let downs = txt.matches("\u{1b}[<65;").count();
+            log(format!(
+                "mouse_tui_received_sgr_wheel ok={} up_reports={ups} down_reports={downs} (expect 6/3; shift sent none) raw={:?}",
+                ups == 6 && downs == 3,
+                txt.chars().take(80).collect::<String>()
+            ));
+            inject(&format!(
+                "clear; python3 {tui} alt {}\r",
+                evidence.join("alt-tui.log").display()
+            ));
+            next(2500);
+        }
+        7 => {
+            let (_, _, modes) = state();
+            let d = wheel(true, false, 2);
+            wheel(false, false, 1);
+            let (_, last) = crate::term_view::dev_wheel_stats();
+            log(format!("alt_tui_modes {modes:?} delivery={d} last={last:?}"));
+            inject("q");
+            next(1500);
+        }
+        8 => {
+            let raw = std::fs::read(evidence.join("alt-tui.log")).unwrap_or_default();
+            let txt = String::from_utf8_lossy(&raw).to_string();
+            let ups = txt.matches("\u{1b}OA").count();
+            let downs = txt.matches("\u{1b}OB").count();
+            log(format!(
+                "alt_scroll_arrows_decckm ok={} ss3_up={ups} ss3_down={downs} (expect 6/3)",
+                ups == 6 && downs == 3
+            ));
+            inject(&format!("clear; less {ws}/long.txt\r"));
+            next(2000);
+        }
+        9 => {
+            let before = viewport();
+            save("less-before.txt", &before);
+            wheel(false, false, 5);
+            next(1000);
+        }
+        10 => {
+            let after = viewport();
+            save("less-after.txt", &after);
+            let first = after.lines().next().unwrap_or("").trim().to_string();
+            let (active, _, modes) = state();
+            log(format!(
+                "less_wheel_scrolls_document ok={} first_row={first:?} viewport_active={active} modes={modes:?}",
+                first == "L0016" && active
+            ));
+            inject("q");
+            next(800);
+        }
+        11 => {
+            inject(&format!("clear; vim -u NONE -n {ws}/long.txt\r"));
+            next(2500);
+        }
+        12 => {
+            let before = viewport();
+            save("vim-before.txt", &before);
+            wheel(false, false, 20);
+            next(1200);
+        }
+        13 => {
+            let after = viewport();
+            save("vim-after.txt", &after);
+            let first = after.lines().next().unwrap_or("").trim().to_string();
+            let (active, _, modes) = state();
+            log(format!(
+                "vim_wheel_scrolls_document ok={} first_row={first:?} viewport_active={active} modes={modes:?}",
+                first != "L0001" && first.starts_with('L') && active
+            ));
+            inject("\u{1b}:q!\r");
+            next(1200);
+        }
+        14 => {
+            match std::env::var("PAIKU_DEV_SMOKE_CLAUDE_CMD") {
+                Ok(cmd) => {
+                    inject(&format!("clear; {cmd}\r"));
+                    let wait = std::env::var("PAIKU_DEV_SMOKE_CLAUDE_WAIT_MS")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(90_000u64);
+                    log(format!("claude_started wait_ms={wait}"));
+                    *SCROLL_SMOKE_STATE.lock() = (0, String::new());
+                    next(wait);
+                }
+                Err(_) => {
+                    log("claude skipped (PAIKU_DEV_SMOKE_CLAUDE_CMD unset)".into());
+                    selection_smoke_after(10, move || scroll_smoke_step(this, 99));
+                }
+            }
+        }
+        15 => {
+            // Wheel up in batches until the first answer line ("1") is on screen.
+            let batch = SCROLL_SMOKE_STATE.lock().0;
+            let text = viewport();
+            if batch == 0 {
+                save("claude-bottom.txt", &text);
+                let (active, sb, modes) = state();
+                log(format!("claude_bottom viewport_active={active} scrollback_rows={sb} modes={modes:?}"));
+            }
+            let found = text.lines().any(|l| {
+                let t = l.trim().trim_start_matches('⏺').trim();
+                t == "1"
+            });
+            if found || batch >= 40 {
+                save("claude-top.txt", &text);
+                let (active, _, _) = state();
+                let (n, last) = crate::term_view::dev_wheel_stats();
+                log(format!(
+                    "claude_wheel_reaches_first_line ok={found} batches={batch} viewport_active={active} wheel_events={n} last={last:?}"
+                ));
+                wheel(false, false, 30 * (batch + 1));
+                selection_smoke_after(1500, move || scroll_smoke_step(this, 16));
+                return;
+            }
+            let d = wheel(true, false, 10);
+            if batch == 0 {
+                log(format!("claude_wheel delivery={d}"));
+            }
+            SCROLL_SMOKE_STATE.lock().0 = batch + 1;
+            selection_smoke_after(350, move || scroll_smoke_step(this, 15));
+        }
+        16 => {
+            let text = viewport();
+            save("claude-bottom-again.txt", &text);
+            log(format!(
+                "claude_wheel_back_down ok={}",
+                text.lines().any(|l| l.trim() == "400" || l.trim().ends_with(" 400"))
+                    || text.to_lowercase().contains("explain")
+                    || text.contains("❯")
+            ));
+            inject("\u{3}");
+            selection_smoke_after(400, move || {
+                if let Ok(slot) = unsafe { &*(this as *const AppDelegate) }.ivars().terminal.try_borrow() {
+                    if let Some(t) = slot.as_ref() {
+                        t.inject_to_focused("\u{3}");
+                    }
+                }
+            });
+            selection_smoke_after(2000, move || scroll_smoke_step(this, 99));
+        }
+        _ => {
+            let wid = window.windowNumber();
+            let shot = evidence.join("agent-scroll.png");
+            let _ = std::process::Command::new("screencapture")
+                .args(["-x", "-l", &wid.to_string(), shot.to_str().unwrap_or("")])
+                .status();
+            let summary = SCROLL_SMOKE_LOG.lock().clone();
+            let pass = summary
+                .lines()
+                .filter(|l| l.contains(" ok="))
+                .all(|l| l.contains(" ok=true"));
+            let _ = std::fs::write(
+                evidence.join("SUMMARY.txt"),
+                format!("{summary}RESULT pass={pass}\n"),
+            );
+            eprintln!("paiku scroll-smoke RESULT pass={pass}");
+            app.terminate(None);
+        }
+    }
+}
+
 /// Synthesize a mouse drag via `NSApp.sendEvent` (window hit-tests mouseDown).
 fn nsevent_drag_at(
     app: &NSApplication,
@@ -4595,7 +5286,10 @@ pub fn run() {
         prefs: RefCell::new(None),
         quick_open: RefCell::new(None),
         pack_chooser: RefCell::new(None),
+        session_picker: RefCell::new(None),
         restore_menu: RefCell::new(None),
+        update_menu: RefCell::new(None),
+        update_flow: RefCell::new(UpdateFlow::new()),
         runtime: RefCell::new(None),
         layouting: Cell::new(false),
         bootstrapping: Cell::new(false),

@@ -59,6 +59,11 @@ pub struct AppState {
     pub pending_resumes: Mutex<Vec<(String, String)>>,
     /// Process-lifetime resume keys (`tabId:sessionId`).
     pub resumed_agent_keys: Mutex<std::collections::HashSet<String>>,
+    /// Tabs whose queued resume came from the session picker (⌘⇧O). These inject through the
+    /// shell-ready gate even when `autoResumeAgentSessions` is off (picker FR9/FR11).
+    pub picker_resume_tabs: Mutex<std::collections::HashSet<String>>,
+    /// Every resume command actually typed into a PTY this process (`tab_id`, command) — QA.
+    pub injected_resumes: Mutex<Vec<(String, String)>>,
 }
 
 impl AppState {
@@ -196,6 +201,8 @@ impl AppState {
             active_preview: Mutex::new(active_preview),
             pending_resumes: Mutex::new(Vec::new()),
             resumed_agent_keys: Mutex::new(std::collections::HashSet::new()),
+            picker_resume_tabs: Mutex::new(std::collections::HashSet::new()),
+            injected_resumes: Mutex::new(Vec::new()),
         })
     }
 
@@ -209,6 +216,24 @@ impl AppState {
             .lock()
             .push((tab_id.to_string(), command.to_string()));
         true
+    }
+
+    /// Session picker launch: queue `command` once for `tab_id` regardless of the
+    /// auto-resume pref. Marks the `tabId:sessionId` key so activate/poll never re-inject.
+    pub fn queue_picker_resume(&self, tab_id: &str, session_id: &str, command: &str) -> bool {
+        if !self.queue_agent_resume(tab_id, session_id, command) {
+            return false;
+        }
+        self.picker_resume_tabs.lock().insert(tab_id.to_string());
+        true
+    }
+
+    /// Mark `tabId:sessionId` as already resumed (a live capture: the agent is running in
+    /// that tab right now, so typing a resume command into it would be wrong).
+    pub fn mark_agent_resumed(&self, tab_id: &str, session_id: &str) {
+        self.resumed_agent_keys
+            .lock()
+            .insert(format!("{tab_id}:{session_id}"));
     }
 
     pub fn take_pending_resumes(&self) -> Vec<(String, String)> {
@@ -249,6 +274,10 @@ impl AppState {
                 && tab.agent_session_id.as_deref() == Some(agent_session_id)
             {
                 return;
+            }
+            // Subagent badge FR3: a different session in this tab → drop its running set.
+            if tab.agent_session_id.is_some() {
+                paiku_host::agent_subagents::clear_tab(&home_cwd(), tab_id);
             }
             tab.agent_kind = Some(agent_kind.to_string());
             tab.agent_session_id = Some(agent_session_id.to_string());
@@ -326,41 +355,6 @@ impl AppState {
 
     pub fn save_session(&self) {
         let _ = paiku_host::session::save_session(&self.snapshot_session());
-    }
-
-    /// Replace in-memory workspace/tabs from a previous-session snapshot (⌘⇧O).
-    pub fn apply_restored_session(&self, prev: &AppSession) {
-        *self.workspace_cwd.lock() = prev.workspace_cwd.as_ref().map(PathBuf::from);
-        *self.focused_tab_id.lock() = prev.focused_tab_id.clone();
-        *self.auto_resume.lock() = prev.auto_resume_agent_sessions;
-        if !prev.route.is_empty() {
-            *self.route.lock() = Route::from_str(&prev.route);
-        }
-        let mut tabs = self.tabs.lock();
-        tabs.clear();
-        for t in &prev.tabs {
-            tabs.push(TabState {
-                id: t.id.clone(),
-                title: t.title.clone(),
-                cwd: t
-                    .cwd
-                    .as_ref()
-                    .map(PathBuf::from)
-                    .unwrap_or_else(home_cwd),
-                agent_kind: t.agent_kind.clone(),
-                agent_session_id: t.agent_session_id.clone(),
-            });
-        }
-        if self.focused_tab_id.lock().is_none() {
-            *self.focused_tab_id.lock() = tabs.first().map(|t| t.id.clone());
-        }
-        // Keep terminal prefs workspace in sync so relaunch / other surfaces match.
-        let mut prefs = paiku_host::terminal_prefs::load_prefs();
-        prefs.workspace_cwd = prev.workspace_cwd.clone();
-        let _ = paiku_host::terminal_prefs::save_prefs(&prefs);
-        *self.tree_open.lock() = true;
-        *self.open_previews.lock() = prev.open_previews.clone();
-        *self.active_preview.lock() = prev.active_preview.clone();
     }
 }
 

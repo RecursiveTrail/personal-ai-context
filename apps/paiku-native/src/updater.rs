@@ -118,6 +118,68 @@ pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
     })
 }
 
+/// QA hooks (dev only): `PAIKU_DEV_FAKE_UPDATE_FAIL=1` → simulated network failure;
+/// `PAIKU_DEV_FAKE_REMOTE_VERSION=X.Y.Z` → skip GitHub and pretend the latest release is
+/// `vX.Y.Z` (with a fake native DMG unless `PAIKU_DEV_FAKE_NO_DMG=1`).
+/// `PAIKU_DEV_FAKE_UPDATE_DELAY_MS` delays the result (double-click tests).
+/// Without any of these set, this is exactly [`check_for_updates`].
+pub async fn check_for_updates_dev_aware() -> Result<UpdateCheckResult, String> {
+    let fail = std::env::var_os("PAIKU_DEV_FAKE_UPDATE_FAIL").is_some();
+    let fake = std::env::var("PAIKU_DEV_FAKE_REMOTE_VERSION").ok();
+    if !fail && fake.is_none() {
+        return check_for_updates().await;
+    }
+    let delay = std::env::var("PAIKU_DEV_FAKE_UPDATE_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(400);
+    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    let current = current_version().trim_start_matches('v');
+    if fail {
+        let _ = std::fs::create_dir_all(update_log_dir());
+        let _ = std::fs::write(
+            update_log_dir().join("paiku-update-check.log"),
+            format!("current={current} error=simulated network failure (PAIKU_DEV_FAKE_UPDATE_FAIL)\n"),
+        );
+        return Err("simulated network failure (PAIKU_DEV_FAKE_UPDATE_FAIL)".into());
+    }
+    let remote = fake.unwrap_or_default();
+    let remote = remote.trim_start_matches('v').to_string();
+    let newer = is_remote_newer(&remote, current);
+    let dmg = if std::env::var_os("PAIKU_DEV_FAKE_NO_DMG").is_some() {
+        None
+    } else {
+        Some((
+            format!("Paiku_native_{}_{}.dmg", remote, host_arch()),
+            format!("https://github.com/RecursiveTrail/personal-ai-context/releases/download/v{remote}/Paiku_native_{remote}_{}.dmg", host_arch()),
+        ))
+    };
+    let _ = std::fs::create_dir_all(update_log_dir());
+    let _ = std::fs::write(
+        update_log_dir().join("paiku-update-check.log"),
+        format!(
+            "current={current} remote={remote} newer={newer} dmg={:?} (PAIKU_DEV_FAKE_REMOTE_VERSION)\n",
+            dmg.as_ref().map(|(n, _)| n.as_str())
+        ),
+    );
+    Ok(UpdateCheckResult {
+        newer,
+        tag: format!("v{remote}"),
+        html_url: format!(
+            "https://github.com/RecursiveTrail/personal-ai-context/releases/tag/v{remote}"
+        ),
+        notes: String::new(),
+        dmg_name: dmg.as_ref().map(|(n, _)| n.clone()),
+        dmg_url: dmg.map(|(_, u)| u),
+    })
+}
+
+/// True when dev fake-update env vars are active (used to suppress opening browsers in QA).
+pub fn dev_fake_active() -> bool {
+    std::env::var_os("PAIKU_DEV_FAKE_UPDATE_FAIL").is_some()
+        || std::env::var_os("PAIKU_DEV_FAKE_REMOTE_VERSION").is_some()
+}
+
 fn update_log_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)

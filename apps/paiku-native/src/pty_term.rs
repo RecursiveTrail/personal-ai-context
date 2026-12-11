@@ -97,12 +97,25 @@ impl PtyHub {
                 },
             );
         }
+        // QA: `PAIKU_DEV_PTY_TRACE=<dir>` appends raw PTY output to `<dir>/<tab-id>.raw`.
+        let mut trace = std::env::var_os("PAIKU_DEV_PTY_TRACE").and_then(|dir| {
+            let dir = PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).ok()?;
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join(format!("{id}.raw")))
+                .ok()
+        });
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
+                        if let Some(f) = trace.as_mut() {
+                            let _ = f.write_all(&buf[..n]);
+                        }
                         output_bg.lock().extend_from_slice(&buf[..n]);
                         let ms = (created_at.elapsed().as_millis() as u64).max(1);
                         last_output_bg.store(ms, Ordering::Relaxed);
