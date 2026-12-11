@@ -2,6 +2,8 @@
 //! No UI / Tauri / AppKit.
 
 pub mod agent_hooks;
+pub mod agent_sessions;
+pub mod agent_subagents;
 pub mod clipboard;
 pub mod fs_write;
 pub mod http;

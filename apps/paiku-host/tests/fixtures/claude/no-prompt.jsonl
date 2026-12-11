@@ -1,0 +1,4 @@
+{"type":"permission-mode","permissionMode":"default","sessionId":"44444444-aaaa-4bbb-8ccc-000000000004"}
+{"parentUuid":null,"isSidechain":false,"type":"user","message":{"role":"user","content":"<command-name>/login</command-name>"},"sessionId":"44444444-aaaa-4bbb-8ccc-000000000004"}
+not json at all {
+{"parentUuid":"a","isSidechain":false,"type":"user","message":{"role":"user","content":"<local-command-stdout>Login successful</local-command-stdout>"},"sessionId":"44444444-aaaa-4bbb-8ccc-000000000004"}

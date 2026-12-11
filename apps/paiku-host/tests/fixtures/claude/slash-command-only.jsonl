@@ -1,0 +1,6 @@
+{"type":"permission-mode","permissionMode":"default","sessionId":"55555555-aaaa-4bbb-8ccc-000000000005"}
+{"parentUuid":null,"isSidechain":false,"type":"user","message":{"role":"user","content":"<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args>claude-opus-5</command-args>"},"sessionId":"55555555-aaaa-4bbb-8ccc-000000000005"}
+{"parentUuid":"a","isSidechain":false,"type":"user","message":{"role":"user","content":"<local-command-stdout>Set model to claude-opus-5</local-command-stdout>"},"sessionId":"55555555-aaaa-4bbb-8ccc-000000000005"}
+{"parentUuid":"b","isSidechain":false,"type":"user","message":{"role":"user","content":"<command-message>p-ceo</command-message>\n<command-name>/p-ceo</command-name>\n<command-args>continue on   fixes\nand improvement</command-args>"},"sessionId":"55555555-aaaa-4bbb-8ccc-000000000005"}
+{"parentUuid":"c","isSidechain":false,"type":"user","isMeta":true,"message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /x/p-ceo ..."}]},"sessionId":"55555555-aaaa-4bbb-8ccc-000000000005"}
+{"parentUuid":"d","isSidechain":false,"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"On it."}]},"sessionId":"55555555-aaaa-4bbb-8ccc-000000000005"}
