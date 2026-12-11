@@ -121,7 +121,8 @@ When PM is invoked on an open slice: **pm may drive qa and send back to dev** un
 - [x] Save layout on quit: tabs, cwd, focus, workspace → `~/.paiku/session.json`
 - [x] Hooks persist Claude / Codex / Cursor CLI session IDs under `~/.paiku/` (`*-hook-sessions.json`; **Paiku → Install Agent Hooks…**)
 - [x] Auto-resume on relaunch via native resume commands after shell ready (resume-once; Ghostty + TermView)
-- [x] Manual **Restore Previous Session** (⌘⇧O)
+- [x] Manual **Restore Previous Session…** (⌘⇧O) → Claude session picker (2026-12-11; replaces `previous-session.json` apply)
+- [x] Terminal tab pill `⚙ N` running-Claude-subagent badge (2026-12-11)
 - [x] Pref to disable auto-resume (`autoResumeAgentSessions`) — layout still restores; no inject
 
 ### Shelves

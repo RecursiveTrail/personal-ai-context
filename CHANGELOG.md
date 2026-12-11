@@ -4,6 +4,29 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+### Added
+
+- **File → Restore Previous Session…** (⌘⇧O) now opens a **Claude session picker**: every Claude Code session started in a Paiku Terminal tab is listed newest first with its title, first prompt (or first slash command, e.g. `/p-ceo continue …`), folder and time. Filter, ↑/↓, Enter / click to open. Opening a session starts a new Terminal tab in its folder and runs `claude --resume <id>` once the shell is ready; a session already open in a tab is focused instead. The menu item is always enabled.
+- Picker empty state offers **Enable Claude session capture** (Claude-only hook in `~/.claude/settings.json`, idempotent). Before anything is captured, the picker lists recent Claude sessions for the open Terminal folder ("From Claude history").
+- Terminal tab pills show a muted **`⚙ N`** capsule while N Claude subagents are running in that tab (tooltip "N Claude subagents running"); it disappears at 0, when the tab closes, when Claude exits (new `SessionEnd` hook), or when the tab's Claude session changes.
+
+### Changed
+
+- The old `previous-session.json` layout restore is no longer applied from ⌘⇧O (normal launch restore of tabs / previews is unchanged).
+
+### Fixed
+
+- Terminal: the mouse wheel / trackpad now scrolls full-screen AI agents (Claude Code, which runs on the alternate screen with mouse reporting). Wheel events are reported to the app (SGR 1006 or legacy X10) when it enables mouse tracking; on the alternate screen without mouse tracking (less, vim) the wheel sends ↑/↓ (alternate scroll, DECCKM-aware). **Shift+wheel** always scrolls Paiku's own scrollback.
+- Terminal: new output no longer moves the view while you are scrolled up; typing / paste still snaps to the live bottom.
+- Terminal: scrollback budget raised to 40 MiB / 20,000 lines so long, wide agent sessions keep their first lines.
+- Agent hooks: a Claude session captured *live* in a tab is no longer followed by a `claude --resume` typed into that same running session.
+- **Paiku → Check for Updates…** shows at most one dialog: no blocking "Checking…" alert, the menu item reads "Checking for Updates…" and is disabled while a check or download runs (a second click does nothing), and each check ends in one result alert or one **Download & Install** / **Later** prompt.
+
+### Developer
+
+- QA hooks: `PAIKU_DEV_PTY_TRACE=<dir>` (raw PTY bytes per tab), `PAIKU_DEV_SMOKE_SCROLL=1` (wheel smoke, `apps/paiku-native/scripts/dev-wheel-tui.py`), `PAIKU_DEV_SMOKE_UPDATER=1` with `PAIKU_DEV_FAKE_REMOTE_VERSION` / `PAIKU_DEV_FAKE_NO_DMG` / `PAIKU_DEV_FAKE_UPDATE_FAIL` / `PAIKU_DEV_FAKE_UPDATE_DELAY_MS`.
+- QA hooks: `PAIKU_DEV_SMOKE_SESSION_PICKER=1` (+ `PAIKU_DEV_SMOKE_AUTO_RESUME_OFF=1`) and `PAIKU_DEV_SMOKE_SUBAGENT_BADGE=1` — both refuse to run unless `HOME` is a temp dir.
+
 ## [0.4.21] - 2026-12-09
 
 ### Added
