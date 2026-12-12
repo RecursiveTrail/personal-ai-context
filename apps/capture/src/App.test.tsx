@@ -115,6 +115,9 @@ describe("landing page", () => {
     expect(container.textContent).toContain("p-ceo");
     expect(container.textContent).toContain("p-feature-skill");
     expect(container.textContent).toContain("personal-os-mcp");
+    expect(
+      container.querySelector('a[href="https://buymeacoffee.com/recursivetrail"]')?.textContent
+    ).toBe("Buy me a coffee");
     expect(container.querySelector('a[href="#capture"]')).toBeNull();
     expect(container.textContent).not.toContain("Quick capture");
   });

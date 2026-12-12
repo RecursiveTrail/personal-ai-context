@@ -5,6 +5,7 @@ const INSTALL_LATEST =
   "curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku.sh | bash";
 
 const RELEASES_URL = "https://github.com/RecursiveTrail/paiku-app/releases";
+const COFFEE_URL = "https://buymeacoffee.com/recursivetrail";
 
 const BUNDLED_SKILLS = [
   ["p-ceo", "Set direction and write requirements"],
@@ -166,6 +167,10 @@ export function LandingPage({
               setup prompt. Agents can also read the pack folder on disk and leave MCP off.
             </p>
           </section>
+
+          <p className="landingCoffee">
+            <a href={COFFEE_URL}>Buy me a coffee</a>
+          </p>
         </article>
     </div>
   );
