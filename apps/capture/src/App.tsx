@@ -4,6 +4,7 @@ import { Modal } from "./components/Modal.js";
 import { SettingsPanel } from "./components/SettingsPanel.js";
 import { AudioCapture } from "./components/AudioCapture.js";
 import { HowTo } from "./components/HowTo.js";
+import { LandingPage } from "./components/LandingPage.js";
 import { InstallGuide } from "./components/InstallGuide.js";
 import { LedgerView } from "./components/LedgerView.js";
 import { ColorSwatches, ShelfDetail } from "./components/ShelfDetail.js";
@@ -94,6 +95,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    document.title = route.view === "landing" ? "Paiku" : "Personal OS";
+  }, [route.view]);
+
+  useEffect(() => {
     if (!menuOpen) return;
     function onPointer(event: MouseEvent) {
       if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
@@ -178,6 +183,12 @@ export default function App() {
       ? shelves.find((shelf) => shelf.slug === route.slug)
       : undefined;
 
+  if (route.view === "landing") {
+    return (
+      <LandingPage colorMode={colorMode} onToggleColorMode={toggleColorMode} />
+    );
+  }
+
   return (
     <div className="app">
       <header className="topbar">
@@ -189,13 +200,16 @@ export default function App() {
               type="button"
               className="brandHome"
               aria-label="Home"
-              onClick={() => go("#/")}
+              onClick={() => go("#capture")}
             />
           </div>
+          <button type="button" className="landingReturn" onClick={() => go("#/")}>
+            Paiku
+          </button>
           <nav className="deskNav" aria-label="Desk">
             {(
               [
-                ["hub", "#/", "Desk"],
+                ["hub", "#capture", "Desk"],
                 ["ledger", "#/ledger", "Ledger"],
                 ["audio", "#/audio", "Audio Capture"],
                 ["guide", "#/guide", "How to use"],
@@ -375,18 +389,18 @@ export default function App() {
             shelf={activeShelf}
             notes={notes.filter((note) => note.shelf === activeShelf.slug)}
             shelves={shelves}
-            onBack={() => go("#/")}
+            onBack={() => go("#capture")}
             onChanged={reload}
             onStorageError={setBanner}
             onDeleted={() => {
               reload();
-              go("#/");
+              go("#capture");
             }}
           />
         ) : (
           <div className="missingShelf">
             <p>This shelf is not in this browser.</p>
-            <button type="button" className="buttonSecondary" onClick={() => go("#/")}>
+            <button type="button" className="buttonSecondary" onClick={() => go("#capture")}>
               All shelves
             </button>
           </div>
@@ -464,7 +478,7 @@ export default function App() {
                 reload();
                 setClearOpen(false);
                 setBanner(null);
-                go("#/");
+                go("#capture");
               }}
             >
               Clear ledger

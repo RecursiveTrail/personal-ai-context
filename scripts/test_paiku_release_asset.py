@@ -37,7 +37,7 @@ def test_missing_asset_fails():
     assert r.returncode != 0
 
 
-CANONICAL_SCRIPTS = "https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/"
+CANONICAL_SCRIPTS = "https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/"
 
 
 def release_install_block() -> str:

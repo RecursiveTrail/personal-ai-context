@@ -53,6 +53,10 @@ afterEach(() => {
 });
 
 describe("App companion status", () => {
+  beforeEach(() => {
+    window.location.hash = "#capture";
+  });
+
   it("shows offline when the companion is unreachable", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("down")));
     act(() => root.render(<App />));
@@ -79,7 +83,33 @@ describe("App companion status", () => {
   });
 });
 
+describe("landing page", () => {
+  it("shows Paiku, the latest-install command, and a Capture link", () => {
+    act(() => root.render(<App />));
+    expect(document.title).toBe("Paiku");
+    expect(container.querySelector("h1")?.textContent).toBe("Paiku");
+    expect(container.textContent).toContain("local desktop app");
+    expect(container.textContent).toContain(
+      "curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku.sh | bash"
+    );
+    expect(container.textContent).not.toContain("PAIKU_VERSION");
+    expect(container.textContent).not.toContain("install-paiku-linux");
+    expect(container.textContent).toContain("Shelves");
+    expect(container.textContent).toContain("preferences");
+    expect(container.textContent).toContain("skills/<slug>/SKILL.md");
+    expect(container.textContent).toContain("p-ceo");
+    expect(container.textContent).toContain("p-feature-skill");
+    expect(container.textContent).toContain("personal-os-mcp");
+    expect(container.querySelector('a[href="#capture"]')?.textContent).toBe("Capture");
+    expect(container.textContent).not.toContain("Quick capture");
+  });
+});
+
 describe("App", () => {
+  beforeEach(() => {
+    window.location.hash = "#capture";
+  });
+
   it("keeps the selected color mode for the next visit", () => {
     act(() => root.render(<App />));
     const toggle = () =>
@@ -157,7 +187,7 @@ describe("App", () => {
       container.querySelector<HTMLButtonElement>(".brandHome")!.click();
     });
 
-    expect(window.location.hash).toBe("#/");
+    expect(window.location.hash).toBe("#capture");
     expect(container.textContent).toContain("Quick capture");
     expect(container.textContent).not.toContain("Add note to shelf");
   });
@@ -280,7 +310,7 @@ describe("App", () => {
         .find((button) => button.textContent?.trim() === "Desk")!
         .click();
     });
-    expect(window.location.hash).toBe("#/");
+    expect(window.location.hash).toBe("#capture");
     expect(container.querySelector("#how-to-heading")).toBeNull();
 
     act(() => {

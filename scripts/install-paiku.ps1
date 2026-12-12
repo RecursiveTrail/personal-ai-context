@@ -1,7 +1,7 @@
 # Install the latest Paiku Windows build from GitHub Releases (NSIS).
 #
 # Usage (PowerShell):
-#   irm https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.ps1 | iex
+#   irm https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku.ps1 | iex
 #
 # Optional:
 #   $env:PAIKU_VERSION = '0.2.2'
@@ -9,7 +9,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$Repo = if ($env:PAIKU_REPO) { $env:PAIKU_REPO } else { 'RecursiveTrail/personal-ai-context' }
+$Repo = if ($env:PAIKU_REPO) { $env:PAIKU_REPO } else { 'RecursiveTrail/paiku-app' }
 $Ua = 'paiku-install-script'
 
 if (-not [Environment]::Is64BitOperatingSystem) {

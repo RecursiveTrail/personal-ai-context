@@ -2,7 +2,7 @@
 # Install the latest Paiku Linux AppImage from GitHub Releases.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku-linux.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku-linux.sh | bash
 #
 # Optional:
 #   PAIKU_VERSION=0.2.2
@@ -11,7 +11,7 @@
 
 set -euo pipefail
 
-REPO="${PAIKU_REPO:-RecursiveTrail/personal-ai-context}"
+REPO="${PAIKU_REPO:-RecursiveTrail/paiku-app}"
 BIN_DIR="${PAIKU_BIN_DIR:-${HOME}/.local/bin}"
 DEST="${BIN_DIR}/Paiku.AppImage"
 DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"

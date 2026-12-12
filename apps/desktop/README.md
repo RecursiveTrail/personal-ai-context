@@ -25,19 +25,19 @@ Release builds are unsigned/ad-hoc. Prefer the CLI installers so OS warnings are
 **macOS**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.sh | bash
+curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku.sh | bash
 ```
 
 **Linux (x86_64)**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku-linux.sh | bash
+curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku-linux.sh | bash
 ```
 
 **Windows (x64, PowerShell)**
 
 ```powershell
-irm https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.ps1 | iex
+irm https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku.ps1 | iex
 ```
 
 Optional version pin: `PAIKU_VERSION=x.y.z` (Unix) or `$env:PAIKU_VERSION='x.y.z'` (Windows). Full install notes are in the [root README](../../README.md#install).

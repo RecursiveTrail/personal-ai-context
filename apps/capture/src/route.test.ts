@@ -2,9 +2,14 @@ import { describe, expect, it } from "vitest";
 import { parseRoute, shelfHash } from "./route.js";
 
 describe("parseRoute", () => {
-  it("treats an empty hash as the hub", () => {
-    expect(parseRoute("")).toEqual({ view: "hub" });
-    expect(parseRoute("#/")).toEqual({ view: "hub" });
+  it("treats an empty hash as the landing page", () => {
+    expect(parseRoute("")).toEqual({ view: "landing" });
+    expect(parseRoute("#/")).toEqual({ view: "landing" });
+    expect(parseRoute("#")).toEqual({ view: "landing" });
+  });
+
+  it("reads the capture desk at #capture", () => {
+    expect(parseRoute("#capture")).toEqual({ view: "hub" });
   });
 
   it("reads ledger and audio capture routes", () => {

@@ -110,7 +110,7 @@ Avoid transport-specific business logic. If an operation changes pack semantics,
 - Manual capture → export → unpack → MCP search succeeds when behavior changed across that boundary.
 - When shipping a Paiku desktop build for the in-app updater: tag semver matching `apps/desktop` (`0.2.1` or `v0.2.1`). Attach macOS DMGs (`Paiku_<ver>_aarch64.dmg`, etc.). Pushing the tag runs CI for `Paiku_<ver>_amd64.AppImage` and `Paiku_<ver>_x64-setup.exe` when the desktop release workflow is enabled.
 - Paste this install block **verbatim** into the GitHub Release body. Do not add a `PAIKU_VERSION=…` prefix and do not change the repo owner. Pinned or wrong-owner snippets 404, and the scripts already install `/releases/latest`. Version pins stay in the script header comments for advanced users only.
-- Before publishing, verify that the script URL returns HTTP 200: `curl -sI https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.sh | head -1`. `python3 scripts/test_paiku_release_asset.py` guards the block below.
+- Before publishing, verify that the script URL returns HTTP 200: `curl -sI https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku.sh | head -1`. `python3 scripts/test_paiku_release_asset.py` guards the block below.
 
 <!-- release-install-block:start -->
 ````markdown
@@ -118,17 +118,17 @@ Avoid transport-specific business logic. If an operation changes pack semantics,
 
 **macOS**
 ```sh
-curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.sh | bash
+curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku.sh | bash
 ```
 
 **Linux (x86_64)**
 ```sh
-curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku-linux.sh | bash
+curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku-linux.sh | bash
 ```
 
 **Windows (x64, PowerShell)**
 ```powershell
-irm https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.ps1 | iex
+irm https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku.ps1 | iex
 ```
 ````
 <!-- release-install-block:end -->

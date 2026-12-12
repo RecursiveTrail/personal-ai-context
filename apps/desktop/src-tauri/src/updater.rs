@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter, State};
 use tokio::io::AsyncWriteExt;
 
 const RELEASES_LATEST_URL: &str =
-    "https://api.github.com/repos/RecursiveTrail/personal-ai-context/releases/latest";
+    "https://api.github.com/repos/RecursiveTrail/paiku-app/releases/latest";
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);

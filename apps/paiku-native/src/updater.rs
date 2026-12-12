@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use tokio::io::AsyncWriteExt;
 
 const RELEASES_URL: &str =
-    "https://api.github.com/repos/RecursiveTrail/personal-ai-context/releases/latest";
+    "https://api.github.com/repos/RecursiveTrail/paiku-app/releases/latest";
 
 #[derive(Debug, Clone)]
 pub struct UpdateCheckResult {
@@ -151,7 +151,7 @@ pub async fn check_for_updates_dev_aware() -> Result<UpdateCheckResult, String> 
     } else {
         Some((
             format!("Paiku_native_{}_{}.dmg", remote, host_arch()),
-            format!("https://github.com/RecursiveTrail/personal-ai-context/releases/download/v{remote}/Paiku_native_{remote}_{}.dmg", host_arch()),
+            format!("https://github.com/RecursiveTrail/paiku-app/releases/download/v{remote}/Paiku_native_{remote}_{}.dmg", host_arch()),
         ))
     };
     let _ = std::fs::create_dir_all(update_log_dir());
@@ -166,7 +166,7 @@ pub async fn check_for_updates_dev_aware() -> Result<UpdateCheckResult, String> 
         newer,
         tag: format!("v{remote}"),
         html_url: format!(
-            "https://github.com/RecursiveTrail/personal-ai-context/releases/tag/v{remote}"
+            "https://github.com/RecursiveTrail/paiku-app/releases/tag/v{remote}"
         ),
         notes: String::new(),
         dmg_name: dmg.as_ref().map(|(n, _)| n.clone()),

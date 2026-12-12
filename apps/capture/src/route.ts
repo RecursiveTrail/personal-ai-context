@@ -1,4 +1,5 @@
 export type DeskRoute =
+  | { view: "landing" }
   | { view: "hub" }
   | { view: "ledger" }
   | { view: "audio" }
@@ -7,6 +8,8 @@ export type DeskRoute =
   | { view: "shelf"; slug: string };
 
 export function parseRoute(hash: string): DeskRoute {
+  if (hash === "" || hash === "#" || hash === "#/") return { view: "landing" };
+  if (hash === "#capture") return { view: "hub" };
   if (hash === "#/ledger") return { view: "ledger" };
   if (hash === "#/audio") return { view: "audio" };
   if (hash === "#/install") return { view: "install" };

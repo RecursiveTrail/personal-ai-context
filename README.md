@@ -1,10 +1,12 @@
 # Paiku
 
+Public page: [https://recursivetrail.github.io/paiku-app/](https://recursivetrail.github.io/paiku-app/). Capture is at `#capture`.
+
 **Paiku** is a local AI workbench: a desktop app for your personal context pack, plus a terminal, skills, and MCP so agents can read and write that context on your machine.
 
 It is not a chat app. Notes live as Markdown shelves on disk (`~/Paiku` by default). You edit them in Paiku, run CLIs in its terminal, and connect Cursor / Claude Code / similar tools over MCP.
 
-This GitHub repository (`RecursiveTrail/personal-ai-context`) also contains the shared **Personal Context OS** pack format, a browser capture app, and a Node MCP server used for plugin-zip workflows.
+This GitHub repository (`RecursiveTrail/paiku-app`) also contains the shared **Personal Context OS** pack format, a browser capture app, and a Node MCP server used for plugin-zip workflows.
 
 Paiku desktop builds are published for **macOS** (Apple Silicon today), **Linux** (x86_64 AppImage), and **Windows** (x64). Node.js 20+ is only needed if you develop from source or use the capture/plugin path.
 
@@ -31,26 +33,26 @@ Release builds are unsigned/ad-hoc. Prefer the CLI installers so OS warnings are
 **macOS**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.sh | bash
+curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku.sh | bash
 ```
 
 **Linux (x86_64)**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku-linux.sh | bash
+curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku-linux.sh | bash
 ```
 
 **Windows (x64, PowerShell)**
 
 ```powershell
-irm https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.ps1 | iex
+irm https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku.ps1 | iex
 ```
 
 Optional version pin: `PAIKU_VERSION=x.y.z` (Unix) or `$env:PAIKU_VERSION='x.y.z'` (Windows).
 
 Linux/Windows assets ship on releases built after the desktop release workflow lands; older tags may be macOS-only.
 
-Releases: [github.com/RecursiveTrail/personal-ai-context/releases](https://github.com/RecursiveTrail/personal-ai-context/releases)
+Releases: [github.com/RecursiveTrail/paiku-app/releases](https://github.com/RecursiveTrail/paiku-app/releases)
 
 ---
 

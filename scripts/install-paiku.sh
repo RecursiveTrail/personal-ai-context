@@ -3,7 +3,7 @@
 # then clear Gatekeeper quarantine (unsigned/ad-hoc builds otherwise show as "damaged").
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/personal-ai-context/main/scripts/install-paiku.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku.sh | bash
 #
 # Optional:
 #   PAIKU_VERSION=0.2.2  # install a specific release tag (with or without leading v)
@@ -16,7 +16,7 @@
 #
 set -euo pipefail
 
-REPO="${PAIKU_REPO:-RecursiveTrail/personal-ai-context}"
+REPO="${PAIKU_REPO:-RecursiveTrail/paiku-app}"
 APP_DIR="${PAIKU_APP_DIR:-/Applications}"
 APP_NAME="Paiku.app"
 DEST="${APP_DIR}/${APP_NAME}"

@@ -9,7 +9,7 @@ Personal Context OS joins apps with a **filesystem pack** contract. Capture writ
 | Component | Responsibility |
 |-----------|----------------|
 | `packages/pack-core` | Note/manifest/shelf-file types, serialize/parse, search, Node filesystem load |
-| `apps/capture` | Speech, typing, and text-layer PDF import into the note field; `localStorage`, library edit, plugin zip export and import; syncs to Paiku when `127.0.0.1:8787` is up |
+| `apps/capture` | GitHub Pages public landing page at `/` (Capture desk at `#capture`); speech, typing, and text-layer PDF import; `localStorage`, library edit, plugin zip export and import; syncs to Paiku when `127.0.0.1:8787` is up |
 | `apps/context-mcp` | Load pack at startup; MCP stdio + optional HTTP; business logic in `packService.ts`; bundled into the plugin zip |
 | `apps/paiku-host` | Shared Rust host: pack store/watch, `:8787` HTTP + Capture `/sync`, skills, workspace_fs, session/hooks, terminal prefs |
 | `apps/paiku-native` (**Paiku macOS**) | Greenfield AppKit app: Terminal (Ghostty), Shelves, Skills, Connect MCP, menus, updater; no WKWebView. Invariants: [`paiku-terminal.md`](paiku-terminal.md) |

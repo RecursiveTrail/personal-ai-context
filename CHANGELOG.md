@@ -4,6 +4,10 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+### Changed
+
+- The public GitHub project is `RecursiveTrail/paiku-app`. The GitHub Pages site opens on a Paiku landing page; Capture is at `#capture`.
+
 ## [0.4.22] - 2026-12-12
 
 ### Added

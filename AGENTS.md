@@ -18,7 +18,7 @@ Do not treat this file or `docs/agent-kb/` as a second source of truth for pack 
 | Path | Role |
 |------|------|
 | [`packages/pack-core`](packages/pack-core/README.md) | Shared pack types, parse/serialize, manifest, search, Node loader |
-| [`apps/capture`](apps/capture/README.md) | React/Vite capture UI, `localStorage`, plugin zip export/import; syncs to Paiku at `127.0.0.1:8787` when online |
+| [`apps/capture`](apps/capture/README.md) | GitHub Pages landing page for Paiku (`/`) plus Capture at `#capture`; `localStorage`, plugin zip export/import; syncs to Paiku at `127.0.0.1:8787` when online |
 | [`apps/context-mcp`](apps/context-mcp/README.md) | stdio MCP server + optional read-only HTTP API; also bundled into the plugin zip |
 | [`apps/paiku-host`](apps/paiku-host) | Shared Rust host library: pack store, `:8787` HTTP, skills, workspace_fs, session/hooks, terminal prefs |
 | [`apps/paiku-native`](apps/paiku-native) | **macOS Paiku.app (greenfield):** Rust + AppKit, Ghostty panes, Shelves/Skills as pack explorers + read-only MD preview, MCP, menus, updater; no WKWebView |
