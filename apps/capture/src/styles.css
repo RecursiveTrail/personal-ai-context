@@ -1716,6 +1716,118 @@ input:focus, textarea:focus, select:focus {
   height: auto;
 }
 
+.landingShotStage {
+  position: relative;
+  padding: 20px 16px 16px;
+  background:
+    radial-gradient(circle at 0 0, color-mix(in srgb, var(--ld-primary) 16%, transparent), transparent 42%),
+    radial-gradient(circle at 100% 100%, color-mix(in srgb, var(--ld-accent) 18%, transparent), transparent 46%),
+    linear-gradient(135deg, var(--ld-container), var(--ld-low));
+}
+
+.landingShotFrame {
+  overflow: hidden;
+  border: 1px solid var(--ld-line);
+  border-radius: 12px;
+  background: var(--ld-lowest);
+  box-shadow: var(--ld-shadow);
+}
+
+.landingCallouts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.landingCallouts li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--ld-line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ld-lowest) 92%, transparent);
+  color: var(--ld-primary);
+}
+
+.landingCallouts .landingCalloutCopy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  color: var(--ld-muted);
+  font-family: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  font-size: 0.75rem;
+}
+
+.landingCallouts strong {
+  color: var(--ld-ink);
+  font-family: Inter, system-ui, sans-serif;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.landingRoutePills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.landingRoutePills button {
+  margin: 0;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ld-muted);
+  font-family: Inter, system-ui, sans-serif;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.landingRoutePills button[aria-selected="true"] {
+  border-color: var(--ld-line);
+  background: var(--ld-lowest);
+  color: var(--ld-primary);
+}
+
+.landingDeskMcp {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 24px;
+}
+
+.landingDeskMcp h3 {
+  margin: 0;
+  font-family: "Space Grotesk", Inter, sans-serif;
+  font-size: 1.25rem;
+}
+
+.landingDeskMcp p {
+  margin: 0;
+  color: var(--ld-muted);
+}
+
+.landingDeskMcp pre {
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--ld-line);
+  border-radius: 8px;
+  background: var(--ld-low);
+  font-family: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  font-size: 0.75rem;
+  white-space: pre-wrap;
+}
+
+.landingDeskMcp pre span {
+  color: var(--ld-primary);
+}
+
 .landingDeskBar,
 .landingTreeHead,
 .landingPreviewHead,
@@ -1778,8 +1890,21 @@ input:focus, textarea:focus, select:focus {
 
 .landingDeskGrid {
   display: grid;
-  grid-template-columns: minmax(220px, 4fr) minmax(0, 8fr);
+  grid-template-columns: minmax(180px, 4fr) minmax(0, 8fr);
   min-height: 24rem;
+}
+
+.landingDeskGrid.isTerminal {
+  grid-template-columns: minmax(160px, 2.6fr) minmax(0, 4.4fr) minmax(200px, 3.4fr);
+}
+
+.landingDeskGrid.isTerminal .landingPreview {
+  border-bottom: 0;
+  border-right: 1px solid var(--ld-line);
+}
+
+.landingDeskGrid.isMcp {
+  grid-template-columns: 1fr;
 }
 
 .landingTree {
@@ -2202,8 +2327,15 @@ input:focus, textarea:focus, select:focus {
   .landingSplit,
   .landingShelfGrid,
   .landingMcp,
-  .landingDeskGrid {
+  .landingDeskGrid,
+  .landingDeskGrid.isTerminal,
+  .landingCallouts {
     grid-template-columns: 1fr;
+  }
+
+  .landingDeskGrid.isTerminal .landingPreview {
+    border-right: 0;
+    border-bottom: 1px solid var(--ld-line);
   }
 
   .landingTree {

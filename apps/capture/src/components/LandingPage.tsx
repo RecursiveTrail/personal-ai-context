@@ -57,65 +57,88 @@ const SHELVES = [
   },
 ] as const;
 
-const DESK_FILES = [
+const PROJECT_FILES = [
   {
-    id: "preferences",
-    path: "~/Paiku/shelves/preferences/style.md",
-    label: "shelves/preferences/style.md",
+    id: "readme",
+    label: "README.md",
     icon: "description",
+    path: "my-app/README.md",
     lines: [
-      "# Engineering Preferences",
-      "- Keep functions small and pure where possible.",
-      "- Prefer explicit types over implicit inference in public APIs.",
-      "- Never add dependencies without checking if stdlib covers it.",
+      "# my-app",
+      "The folder you opened in Terminal.",
+      "Markdown opens in the preview beside the shell.",
+      "Notes and skills stay in ~/Paiku, not in this repo.",
     ],
   },
   {
-    id: "ai-collab",
-    path: "~/Paiku/shelves/ai-collaboration/rules.md",
-    label: "shelves/ai-collaboration/rules.md",
+    id: "notes",
+    label: "docs/notes.md",
     icon: "description",
+    path: "my-app/docs/notes.md",
     lines: [
-      "# AI Collaboration Rules",
-      "- Always read existing tests before proposing a refactor.",
-      "- Ask before running destructive git or database commands.",
-      "- Summarize changed files at the end of each task.",
+      "# Notes",
+      "A project file the agent can read because it is in this folder.",
+      "Your lasting instructions live in ~/Paiku/shelves.",
+    ],
+  },
+  {
+    id: "main",
+    label: "src/main.ts",
+    icon: "code",
+    path: "my-app/src/main.ts",
+    lines: ["export function main() {", "  // Claude or Codex runs in the terminal next to this file.", "}"],
+  },
+] as const;
+
+const SHELF_FILES = [
+  {
+    id: "preferences",
+    label: "preferences/how-i-work.md",
+    icon: "description",
+    path: "~/Paiku/shelves/preferences/how-i-work.md",
+    lines: [
+      "# How I work",
+      "An example note you write. Paiku does not invent this file.",
+      "Every agent that can read ~/Paiku sees the same Markdown.",
     ],
   },
   {
     id: "routines",
-    path: "~/Paiku/shelves/routines/daily.md",
-    label: "shelves/routines/daily.md",
+    label: "routines/daily.md",
     icon: "description",
-    lines: [
-      "# Daily Routines",
-      "- Morning: review open PRs and check overnight CI runs.",
-      "- End of day: log open threads in shelves/work/handoff.md.",
-    ],
+    path: "~/Paiku/shelves/routines/daily.md",
+    lines: ["# Daily", "Morning review, then the handoff you want agents to follow."],
   },
   {
+    id: "goals",
+    label: "goals/now.md",
+    icon: "description",
+    path: "~/Paiku/shelves/goals/now.md",
+    lines: ["# Now", "The outcome you are actually shipping."],
+  },
+] as const;
+
+const SKILL_FILES = [
+  {
     id: "p-ceo",
-    path: "~/Paiku/skills/p-ceo/SKILL.md",
-    label: "skills/p-ceo/SKILL.md",
+    label: "p-ceo/SKILL.md",
     icon: "bolt",
-    lines: [
-      "--- name: p-ceo ---",
-      "# Set direction and write requirements",
-      "1. Clarify the user outcome and non-goals before scoping tasks.",
-      "2. Write crisp acceptance criteria for /p-pm and /p-dev.",
-    ],
+    path: "~/Paiku/skills/p-ceo/SKILL.md",
+    lines: ["# p-ceo", "Set direction and write requirements.", "Paiku links this folder into Claude, Cursor, and Codex."],
   },
   {
     id: "p-dev",
-    path: "~/Paiku/skills/p-dev/SKILL.md",
-    label: "skills/p-dev/SKILL.md",
+    label: "p-dev/SKILL.md",
     icon: "bolt",
-    lines: [
-      "--- name: p-dev ---",
-      "# Implement what the requirements say",
-      "1. Read shelves/preferences/ and the slice spec.",
-      "2. Build the smallest clean diff and run verification.",
-    ],
+    path: "~/Paiku/skills/p-dev/SKILL.md",
+    lines: ["# p-dev", "Implement what the requirements say.", "You edit the file in ~/Paiku. The link still points at it."],
+  },
+  {
+    id: "p-qa",
+    label: "p-qa/SKILL.md",
+    icon: "bolt",
+    path: "~/Paiku/skills/p-qa/SKILL.md",
+    lines: ["# p-qa", "Check the result against the requirements."],
   },
 ] as const;
 
@@ -136,26 +159,27 @@ const AGENTS = [
   },
   {
     id: "other",
-    label: "Other Agents",
+    label: "Codex",
     icon: "terminal",
-    from: "~/.agents/skills",
-    to: "~/Paiku/skills",
+    from: "~/.agents/skills/p-dev",
+    to: "~/Paiku/skills/p-dev",
   },
 ] as const;
 
 const TERM_PRESETS = {
-  claude: `~/project $ claude "Run /p-dev on the auth slice"
-> Reading ~/Paiku/shelves/preferences/style.md ...
-> Following linked skill ~/Paiku/skills/p-dev/SKILL.md
-> Ready beside your files.`,
-  cursor: `~/project $ cursor .
-> Detected linked skills in ~/.cursor/skills -> ~/Paiku/skills
-> Context loaded: preferences, ai-collaboration, work`,
-  sync: `~/project $ ls -la ~/.claude/skills
-lrwxr-xr-x  p-ceo -> ~/Paiku/skills/p-ceo
-lrwxr-xr-x  p-dev -> ~/Paiku/skills/p-dev
-lrwxr-xr-x  p-qa  -> ~/Paiku/skills/p-qa`,
+  claude: `my-app $ claude
+Claude Code is running in this folder.
+Linked skill: ~/Paiku/skills/p-dev
+Shelves it can read: ~/Paiku/shelves`,
+  codex: `my-app $ codex
+Codex is running in this folder, beside the open files.
+Linked skill: ~/.agents/skills/p-dev -> ~/Paiku/skills/p-dev`,
+  links: `~/.claude/skills/p-dev -> ~/Paiku/skills/p-dev
+~/.cursor/skills/p-dev -> ~/Paiku/skills/p-dev
+~/.agents/skills/p-dev -> ~/Paiku/skills/p-dev`,
 } as const;
+
+const DESK_ROUTES = ["terminal", "shelves", "skills", "mcp"] as const;
 
 function Icon({ name }: { name: string }) {
   return (
@@ -174,7 +198,8 @@ export function LandingPage({
 }) {
   const [copied, setCopied] = useState(false);
   const [preview, setPreview] = useState<"shot" | "live">("shot");
-  const [fileId, setFileId] = useState<(typeof DESK_FILES)[number]["id"]>("preferences");
+  const [deskRoute, setDeskRoute] = useState<(typeof DESK_ROUTES)[number]>("terminal");
+  const [fileId, setFileId] = useState("readme");
   const [termId, setTermId] = useState<keyof typeof TERM_PRESETS>("claude");
   const [agentId, setAgentId] = useState<(typeof AGENTS)[number]["id"]>("claude");
   const [shelfId, setShelfId] = useState<(typeof SHELVES)[number]["id"]>("preferences");
@@ -217,7 +242,9 @@ export function LandingPage({
     setCopied(ok);
   }
 
-  const file = DESK_FILES.find((item) => item.id === fileId) ?? DESK_FILES[0];
+  const deskFiles =
+    deskRoute === "shelves" ? SHELF_FILES : deskRoute === "skills" ? SKILL_FILES : PROJECT_FILES;
+  const file = deskFiles.find((item) => item.id === fileId) ?? deskFiles[0];
   const agent = AGENTS.find((item) => item.id === agentId) ?? AGENTS[0];
   const shelf = SHELVES.find((item) => item.id === shelfId) ?? SHELVES[0];
 
@@ -268,7 +295,10 @@ export function LandingPage({
               Native macOS · Local ~/Paiku folder · No account
             </p>
             <div className="landingHeadline">
-              <h1>A light native desk for Claude Code, Cursor, and the terminal.</h1>
+              <h1>
+                A light native desk with a built-in terminal for Claude Code, Cursor, and the
+                agents you already run.
+              </h1>
               <p>
                 Paiku stays small while those agents run, and keeps the notes and instructions
                 they should already know in a folder on your machine (<code>~/Paiku</code>). No
@@ -328,10 +358,37 @@ export function LandingPage({
 
               <div className="landingWindow">
                 {preview === "shot" ? (
-                  <img
-                    src={windowShot}
-                    alt="Paiku window with a folder, a Markdown note, and a terminal"
-                  />
+                  <div className="landingShotStage">
+                    <div className="landingShotFrame">
+                      <img
+                        src={windowShot}
+                        alt="Paiku window with a folder, a Markdown note, and a terminal"
+                      />
+                    </div>
+                    <ul className="landingCallouts">
+                      <li>
+                        <Icon name="account_tree" />
+                        <span className="landingCalloutCopy">
+                          <strong>File tree</strong>
+                          The folder you opened
+                        </span>
+                      </li>
+                      <li>
+                        <Icon name="menu_book" />
+                        <span className="landingCalloutCopy">
+                          <strong>Markdown preview</strong>
+                          Read-only, beside the terminal
+                        </span>
+                      </li>
+                      <li>
+                        <Icon name="terminal" />
+                        <span className="landingCalloutCopy">
+                          <strong>Terminal</strong>
+                          Claude and Codex in this window
+                        </span>
+                      </li>
+                    </ul>
+                  </div>
                 ) : (
                   <div className="landingDesk">
                     <div className="landingDeskBar">
@@ -342,69 +399,105 @@ export function LandingPage({
                       </span>
                       <span className="landingDeskPath">
                         <Icon name="folder" />
-                        ~/Paiku
+                        {deskRoute === "terminal" ? "my-app" : "~/Paiku"}
                       </span>
-                      <span className="landingDeskBadge">Linked: Claude · Cursor</span>
-                    </div>
-                    <div className="landingDeskGrid">
-                      <div className="landingTree" role="listbox" aria-label="Paiku pack files">
-                        <div className="landingTreeHead">
-                          <span>Pack Explorer</span>
-                          <span>Markdown</span>
-                        </div>
-                        {DESK_FILES.map((item) => (
+                      <div className="landingRoutePills" role="tablist" aria-label="Paiku routes">
+                        {DESK_ROUTES.map((route) => (
                           <button
-                            key={item.id}
+                            key={route}
                             type="button"
-                            className="landingFile"
-                            aria-selected={item.id === file.id}
-                            onClick={() => setFileId(item.id)}
+                            role="tab"
+                            aria-selected={deskRoute === route}
+                            onClick={() => {
+                              setDeskRoute(route);
+                              setFileId(
+                                route === "shelves" ? "preferences" : route === "skills" ? "p-ceo" : "readme"
+                              );
+                            }}
                           >
-                            <Icon name={item.icon} />
-                            <span>{item.label}</span>
+                            {route === "mcp" ? "MCP" : route[0].toUpperCase() + route.slice(1)}
                           </button>
                         ))}
                       </div>
-                      <div className="landingDeskMain">
-                        <div className="landingPreview">
-                          <div className="landingPreviewHead">
-                            <code>{file.path}</code>
-                            <span>Click files on the left to inspect</span>
-                          </div>
-                          <div className="landingPreviewBody">
-                            {file.lines.map((line) => (
-                              <div key={line}>{line}</div>
+                    </div>
+                    <div
+                      className={`landingDeskGrid${deskRoute === "terminal" ? " isTerminal" : ""}${deskRoute === "mcp" ? " isMcp" : ""}`}
+                    >
+                      {deskRoute === "mcp" ? (
+                        <div className="landingDeskMcp">
+                          <h3>Connect</h3>
+                          <p>
+                            personal-os-mcp can list shelves, search notes, and write them. The
+                            Connect screen has the setup prompt. Agents can also read ~/Paiku on
+                            disk and leave MCP off.
+                          </p>
+                          <pre>
+                            <span>server:</span> personal-os-mcp{"\n"}
+                            <span>tools:</span> list_shelves, search_context, get_note, upsert_note
+                          </pre>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="landingTree" role="listbox" aria-label="Open files">
+                            <div className="landingTreeHead">
+                              <span>{deskRoute === "terminal" ? "Folder" : deskRoute}</span>
+                              <span>{deskRoute === "terminal" ? "Files" : "Markdown"}</span>
+                            </div>
+                            {deskFiles.map((item) => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                className="landingFile"
+                                aria-selected={item.id === file.id}
+                                onClick={() => setFileId(item.id)}
+                              >
+                                <Icon name={item.icon} />
+                                <span>{item.label}</span>
+                              </button>
                             ))}
                           </div>
-                        </div>
-                        <div className="landingTerm">
-                          <div className="landingTermHead">
-                            <span>
-                              <Icon name="terminal" />
-                              Embedded Terminal — zsh
-                            </span>
-                            <span className="landingTermPresets">
-                              {(
-                                [
-                                  ["claude", "claude"],
-                                  ["cursor", "cursor"],
-                                  ["sync", "ls -la ~/.claude/skills"],
-                                ] as const
-                              ).map(([id, label]) => (
-                                <button
-                                  key={id}
-                                  type="button"
-                                  aria-pressed={termId === id}
-                                  onClick={() => setTermId(id)}
-                                >
-                                  {label}
-                                </button>
+                          <div className="landingPreview">
+                            <div className="landingPreviewHead">
+                              <code>{file.path}</code>
+                              <span>Read-only preview</span>
+                            </div>
+                            <div className="landingPreviewBody">
+                              {file.lines.map((line) => (
+                                <div key={line}>{line}</div>
                               ))}
-                            </span>
+                            </div>
                           </div>
-                          <pre>{TERM_PRESETS[termId]}</pre>
-                        </div>
-                      </div>
+                          {deskRoute === "terminal" ? (
+                            <div className="landingTerm">
+                              <div className="landingTermHead">
+                                <span>
+                                  <Icon name="terminal" />
+                                  Terminal
+                                </span>
+                                <span className="landingTermPresets">
+                                  {(
+                                    [
+                                      ["claude", "claude"],
+                                      ["codex", "codex"],
+                                      ["links", "skill links"],
+                                    ] as const
+                                  ).map(([id, label]) => (
+                                    <button
+                                      key={id}
+                                      type="button"
+                                      aria-pressed={termId === id}
+                                      onClick={() => setTermId(id)}
+                                    >
+                                      {label}
+                                    </button>
+                                  ))}
+                                </span>
+                              </div>
+                              <pre>{TERM_PRESETS[termId]}</pre>
+                            </div>
+                          ) : null}
+                        </>
+                      )}
                     </div>
                   </div>
                 )}
