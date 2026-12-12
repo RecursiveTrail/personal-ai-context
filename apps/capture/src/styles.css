@@ -2233,6 +2233,18 @@ input:focus, textarea:focus, select:focus {
   color: var(--ld-muted);
 }
 
+.landingSkillPrompt {
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--ld-line);
+  border-radius: 8px;
+  background: var(--ld-low);
+  color: var(--ld-ink);
+  font-family: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
 .landingSkillExample ol {
   display: grid;
   gap: 12px;

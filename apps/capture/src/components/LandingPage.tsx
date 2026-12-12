@@ -613,35 +613,46 @@ export function LandingPage({
             <p>These come with Paiku, seeded once. Change them or delete them. They stay yours.</p>
           </div>
           <div className="landingSkillExample">
-            <h3>One requirement, one agency</h3>
+            <h3>What you type</h3>
             <p>
-              You hand a requirement to <code>p-ceo</code>. The team skills work like a small
-              software agency.
+              Open the project in Claude Code, Cursor, or Codex and tell the agent to follow{" "}
+              <code>p-ceo</code>. In Claude that is <code>/p-ceo</code>.
+            </p>
+            <p className="landingSkillPrompt">
+              Add annual billing. Teams pay once a year and can invite five people.
             </p>
             <ol>
               <li>
                 <span>
-                  <code>p-ceo</code> reads it. If the goal, the limits, or done-when are unclear, it
-                  runs <code>p-grill</code> and keeps asking until the requirement is solid.
+                  That sentence is clear enough to start. If you had typed “make billing better”,{" "}
+                  <code>p-grill</code> would ask who pays, what done looks like, and what to leave
+                  out. You answer in the chat. Nothing is built until those answers are solid.
                 </span>
               </li>
               <li>
                 <span>
-                  <code>p-ceo</code> breaks that requirement into features and writes what each one
-                  must do.
+                  <code>p-ceo</code> splits it into features: the pricing page, yearly checkout, and
+                  inviting five teammates. It writes what each one must do.
                 </span>
               </li>
               <li>
                 <span>
-                  Each feature gets a team led by <code>p-pm</code>. <code>p-dev</code> builds it.{" "}
-                  <code>p-qa</code> checks it. The PM keeps that team going until the check passes.
+                  Each feature gets a team led by <code>p-pm</code>. <code>p-dev</code> builds it
+                  in the repo. <code>p-qa</code> checks it against that write-up. The PM keeps the
+                  team going until the check passes.
                 </span>
               </li>
             </ol>
             <p>
-              <code>p-helper</code> keeps research and notes for the team.{" "}
-              <code>p-writing-skill</code> and <code>p-feature-skill</code> are for writing skills,
-              not for shipping the feature.
+              A bug is the same conversation: “Checkout fails when the card is expired.” For a
+              one-line fix you can skip the split and say follow <code>p-dev</code>, with the
+              problem in one paragraph. <code>p-qa</code> still checks it.
+            </p>
+            <p>
+              <code>p-helper</code> is how you say “remember that we ship on Thursdays.”{" "}
+              <code>p-writing-skill</code> writes a new skill, such as your release checklist.{" "}
+              <code>p-feature-skill</code> keeps the research for one feature, such as annual
+              billing, in a folder the next session can read.
             </p>
           </div>
           <ul className="landingSkills">
