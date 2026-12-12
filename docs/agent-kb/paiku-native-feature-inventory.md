@@ -110,8 +110,8 @@ Non-P0 caveats (do not pretend PASS): clean Ghostty `surface ok` on Metal-wedged
 | A3 | Hook capture → tab `agentKind` + `agentSessionId` | Hook write associates id onto the tab named by `PAIKU_TAB_ID` (not broadcast; `tabId: null` entries from outside Paiku, e.g. Cursor IDE, never bind) | **PASS** | Agent-restore AC2; 0.4.17 QA live bind ≤3 s + PM `restore/` hooks case (null-tab IDE entry ignored) |
 | A4 | Auto-resume once when `autoResumeAgentSessions` on | Relaunch injects resume cmd once per tab+session after shell ready (output + quiet; requeue) | **PASS** | AC3 pref-on/off logs; 0.4.17 QA 9/9 launches exactly 1 inject; PM `restore/SUMMARY.txt` |
 | A5 | Pref off → layout only, no inject | Prefs off → no resume lines | **PASS** | AC3 |
-| A6 | **Restore Previous Session…** (⌘⇧O) | Always enabled; opens the Claude session picker → new tab + `claude --resume <id>` once (focus if already open); empty state offers **Enable Claude session capture** (2026-12-11; old layout apply retired) | **PASS** | `/tmp/paiku-dev-evidence/session-picker/SUMMARY.txt` |
-| A7 | Terminal tab **subagent badge** | Muted `⚙ N` capsule while N Claude subagents run in the tab; clears at 0 / tab close / Claude exit | **PASS** | `/tmp/paiku-dev-evidence/subagent-badge/SUMMARY.txt` |
+| A6 | **Restore Previous Session…** (⌘⇧O, 0.4.22) | Always enabled; opens the Claude session picker → new tab + `claude --resume <id>` once (focus if already open); empty state offers **Enable Claude session capture** (old layout apply retired) | **PASS** | `/tmp/paiku-dev-evidence/session-picker/SUMMARY.txt` |
+| A7 | Terminal tab **subagent badge** (0.4.22) | Muted `⚙ N` capsule while N Claude subagents run in the tab; clears at 0 / tab close / Claude exit | **PASS** | `/tmp/paiku-dev-evidence/subagent-badge/SUMMARY.txt` |
 
 ---
 

@@ -4,6 +4,8 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.22] - 2026-12-12
+
 ### Added
 
 - **File → Restore Previous Session…** (⌘⇧O) now opens a **Claude session picker**: every Claude Code session started in a Paiku Terminal tab is listed newest first with its title, first prompt (or first slash command, e.g. `/p-ceo continue …`), folder and time. Filter, ↑/↓, Enter / click to open. Opening a session starts a new Terminal tab in its folder and runs `claude --resume <id>` once the shell is ready; a session already open in a tab is focused instead. The menu item is always enabled.
@@ -26,6 +28,8 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 - QA hooks: `PAIKU_DEV_PTY_TRACE=<dir>` (raw PTY bytes per tab), `PAIKU_DEV_SMOKE_SCROLL=1` (wheel smoke, `apps/paiku-native/scripts/dev-wheel-tui.py`), `PAIKU_DEV_SMOKE_UPDATER=1` with `PAIKU_DEV_FAKE_REMOTE_VERSION` / `PAIKU_DEV_FAKE_NO_DMG` / `PAIKU_DEV_FAKE_UPDATE_FAIL` / `PAIKU_DEV_FAKE_UPDATE_DELAY_MS`.
 - QA hooks: `PAIKU_DEV_SMOKE_SESSION_PICKER=1` (+ `PAIKU_DEV_SMOKE_AUTO_RESUME_OFF=1`) and `PAIKU_DEV_SMOKE_SUBAGENT_BADGE=1` — both refuse to run unless `HOME` is a temp dir.
+
+Pack format: **unchanged**.
 
 ## [0.4.21] - 2026-12-09
 

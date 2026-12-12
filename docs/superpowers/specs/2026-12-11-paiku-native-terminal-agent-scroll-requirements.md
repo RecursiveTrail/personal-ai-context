@@ -1,6 +1,6 @@
 # Paiku native — Terminal scroll works for AI agent output (requirements)
 
-Status: **p-qa PASS (2026-12-11, unreleased)** — HID spot-check with a physical mouse/trackpad still recommended · Owner: p-ceo · Date: 2026-12-11 · Priority: **P0** (core product path)
+Status: **Shipped 0.4.22** (p-qa PASS 2026-12-11) — HID spot-check with a physical mouse/trackpad still recommended · Owner: p-ceo · Date: 2026-12-11 · Priority: **P0** (core product path)
 
 ## Problem
 

@@ -1,6 +1,6 @@
 # Paiku native — Check for Updates shows one dialog (requirements)
 
-Status: **p-qa PASS (2026-12-11, unreleased)** — real menu-click HID pass still recommended · Owner: p-ceo · Date: 2026-12-11 · Size: small bugfix
+Status: **Shipped 0.4.22** (p-qa PASS 2026-12-11) — real menu-click HID pass still recommended · Owner: p-ceo · Date: 2026-12-11 · Size: small bugfix
 
 ## Problem
 

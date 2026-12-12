@@ -1,6 +1,6 @@
 # Paiku native — running Claude subagent count per Terminal tab (requirements)
 
-Status: **PM PASS (Unreleased, 2026-12-11)** — live in-Paiku real-`claude` run marked human-check · Owner: p-ceo · Date: 2026-12-11 · Size: small · Depends on: the session-picker Claude hook (`2026-12-11-paiku-native-claude-session-picker-requirements.md`)
+Status: **Shipped 0.4.22** (PM PASS 2026-12-11) — live in-Paiku real-`claude` run marked human-check · Owner: p-ceo · Date: 2026-12-11 · Size: small · Depends on: the session-picker Claude hook (`2026-12-11-paiku-native-claude-session-picker-requirements.md`)
 
 ## Problem
 

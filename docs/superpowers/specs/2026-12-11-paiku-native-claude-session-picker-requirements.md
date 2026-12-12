@@ -1,6 +1,6 @@
 # Paiku native — Claude session picker replaces "Restore Previous Session" (requirements)
 
-Status: **PM PASS (Unreleased, 2026-12-11)** — native UI shipped; real-`claude`-in-a-Paiku-tab items marked human-check · Owner: p-ceo · Date: 2026-12-11 · Priority: P1 (core flow, currently broken)
+Status: **Shipped 0.4.22** (PM PASS 2026-12-11) — native UI shipped; real-`claude`-in-a-Paiku-tab items marked human-check · Owner: p-ceo · Date: 2026-12-11 · Priority: P1 (core flow, currently broken)
 
 ## Problem
 

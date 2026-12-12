@@ -1,6 +1,6 @@
 # Claude sessions, ⌘⇧O picker, subagent badge — maintenance notes
 
-Shipped as Unreleased (2026-12-11). Requirements:
+Shipped **0.4.22** (2026-12-12). Requirements:
 [session picker](../superpowers/specs/2026-12-11-paiku-native-claude-session-picker-requirements.md),
 [subagent badge](../superpowers/specs/2026-12-11-paiku-native-subagent-count-badge-requirements.md).
 Terminal invariants: [`paiku-terminal.md`](paiku-terminal.md) items 9, 9a, 9b.
