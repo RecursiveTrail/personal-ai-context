@@ -50,7 +50,7 @@ pub const DEFAULT_SKILLS: &[DefaultSkill] = &[
     DefaultSkill {
         slug: "p-ceo",
         version: 1,
-        description: "CEO / Product Owner: prioritize, write requirements, spawn PM→Dev→QA teams. Project-agnostic; read AGENTS.md/CLAUDE.md first.",
+        description: "CEO / Product Owner: take a requirement, run p-grill until it is solid, split it into features, and assign each feature to a PM team of p-dev and p-qa. Read AGENTS.md/CLAUDE.md first.",
         tags: &["paiku", "team", "ceo"],
         body: include_str!("../resources/default-skills/p-ceo/SKILL.md"),
     },

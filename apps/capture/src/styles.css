@@ -1566,9 +1566,14 @@ input:focus, textarea:focus, select:focus {
   font-size: 0.92em;
 }
 
+.landingSkillExample code {
+  white-space: nowrap;
+}
+
 .landingHeadline code,
 .landingCardTitle code,
 .landingSectionHead code,
+.landingSkillExample code,
 .landing h2 code {
   padding: 1px 6px;
   border-radius: 4px;
@@ -2205,6 +2210,64 @@ input:focus, textarea:focus, select:focus {
   font-weight: 500;
   letter-spacing: 0;
   vertical-align: middle;
+}
+
+.landingSkillExample {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 24px;
+  border: 1px solid var(--ld-line);
+  border-radius: 12px;
+  background: var(--ld-lowest);
+}
+
+.landingSkillExample h3 {
+  margin: 0;
+  font-family: "Space Grotesk", Inter, sans-serif;
+  font-size: 1.25rem;
+}
+
+.landingSkillExample p {
+  margin: 0;
+  color: var(--ld-muted);
+}
+
+.landingSkillExample ol {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: skill-step;
+}
+
+.landingSkillExample li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  color: var(--ld-muted);
+}
+
+.landingSkillExample li > span {
+  min-width: 0;
+}
+
+.landingSkillExample li::before {
+  counter-increment: skill-step;
+  content: counter(skill-step);
+  flex: 0 0 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--ld-container);
+  color: var(--ld-primary);
+  font-family: Inter, system-ui, sans-serif;
+  font-size: 0.75rem;
+  font-weight: 600;
 }
 
 .landingSkills {

@@ -8,14 +8,14 @@ const RELEASES_URL = "https://github.com/RecursiveTrail/paiku-app/releases";
 const COFFEE_URL = "https://buymeacoffee.com/recursivetrail";
 
 const BUNDLED_SKILLS = [
-  ["p-ceo", "Set direction and write requirements"],
-  ["p-grill", "Ask until the work is clear"],
-  ["p-pm", "Drive a slice until it passes"],
-  ["p-dev", "Implement what the requirements say"],
-  ["p-qa", "Check the result against the requirements"],
-  ["p-helper", "Save and look up notes in the pack"],
-  ["p-writing-skill", "Write or edit a skill"],
-  ["p-feature-skill", "Start a skill that keeps research and decisions for one feature"],
+  ["p-ceo", "Takes the requirement, runs p-grill until it is solid, then splits it into features"],
+  ["p-grill", "Asks until the goal, the limits, and done-when are solid"],
+  ["p-pm", "Leads one feature: p-dev builds it and p-qa checks it, until that check passes"],
+  ["p-dev", "Builds the feature the requirements describe"],
+  ["p-qa", "Checks the feature against the requirements and blocks a false done"],
+  ["p-helper", "Saves research and the notes the team should remember"],
+  ["p-writing-skill", "Writes or edits a skill"],
+  ["p-feature-skill", "Keeps research and decisions for one feature"],
 ] as const;
 
 const SHELVES = [
@@ -611,6 +611,38 @@ export function LandingPage({
               Bundled skills <span className="landingCount">8</span>
             </h2>
             <p>These come with Paiku, seeded once. Change them or delete them. They stay yours.</p>
+          </div>
+          <div className="landingSkillExample">
+            <h3>One requirement, one agency</h3>
+            <p>
+              You hand a requirement to <code>p-ceo</code>. The team skills work like a small
+              software agency.
+            </p>
+            <ol>
+              <li>
+                <span>
+                  <code>p-ceo</code> reads it. If the goal, the limits, or done-when are unclear, it
+                  runs <code>p-grill</code> and keeps asking until the requirement is solid.
+                </span>
+              </li>
+              <li>
+                <span>
+                  <code>p-ceo</code> breaks that requirement into features and writes what each one
+                  must do.
+                </span>
+              </li>
+              <li>
+                <span>
+                  Each feature gets a team led by <code>p-pm</code>. <code>p-dev</code> builds it.{" "}
+                  <code>p-qa</code> checks it. The PM keeps that team going until the check passes.
+                </span>
+              </li>
+            </ol>
+            <p>
+              <code>p-helper</code> keeps research and notes for the team.{" "}
+              <code>p-writing-skill</code> and <code>p-feature-skill</code> are for writing skills,
+              not for shipping the feature.
+            </p>
           </div>
           <ul className="landingSkills">
             {BUNDLED_SKILLS.map(([slug, line]) => (

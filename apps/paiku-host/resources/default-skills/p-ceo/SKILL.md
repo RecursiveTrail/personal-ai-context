@@ -73,3 +73,11 @@ When requirements are **Ready for p-dev**:
 | `p-pm` | Feature manager — completion + may spawn Dev–QA teams |
 | `p-dev` | Implement against requirements |
 | `p-qa` | Verify; block false “done” |
+
+## Example
+
+User: "Add login."
+
+1. The ask does not say who logs in, or what done looks like. Invoke **`p-grill`** and do not lock requirements until goal, non-goals, and done-when are explicit.
+2. Break the solid requirement into features. Write a requirements doc for each feature.
+3. For each feature, spawn a team led by **`p-pm`**, with **`p-dev`** implementing and **`p-qa`** checking. You do not mark the feature complete.
