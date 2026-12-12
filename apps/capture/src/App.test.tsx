@@ -115,9 +115,12 @@ describe("landing page", () => {
     expect(container.textContent).toContain("p-ceo");
     expect(container.textContent).toContain("p-feature-skill");
     expect(container.textContent).toContain("personal-os-mcp");
-    expect(
-      container.querySelector('a[href="https://buymeacoffee.com/recursivetrail"]')?.textContent
-    ).toBe("Buy me a coffee");
+    const coffee = container.querySelector<HTMLAnchorElement>(
+      'a[href="https://buymeacoffee.com/recursivetrail"]'
+    );
+    expect(coffee?.textContent).toContain("Buy me a coffee");
+    expect(coffee?.className).toContain("landingBmc");
+    expect(coffee?.target).toBe("_blank");
     expect(container.querySelector('a[href="#capture"]')).toBeNull();
     expect(container.textContent).not.toContain("Quick capture");
   });

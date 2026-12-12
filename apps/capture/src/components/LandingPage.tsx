@@ -33,6 +33,16 @@ export function LandingPage({
     return () => window.clearTimeout(timer);
   }, [copied]);
 
+  useEffect(() => {
+    const id = "bmc-cookie-font";
+    if (document.getElementById(id)) return;
+    const link = document.createElement("link");
+    link.id = id;
+    link.rel = "stylesheet";
+    link.href = "https://fonts.googleapis.com/css?family=Cookie&display=swap";
+    document.head.append(link);
+  }, []);
+
   async function copyInstall() {
     try {
       await navigator.clipboard.writeText(INSTALL_LATEST);
@@ -169,7 +179,17 @@ export function LandingPage({
           </section>
 
           <p className="landingCoffee">
-            <a href={COFFEE_URL}>Buy me a coffee</a>
+            <a
+              className="landingBmc"
+              href={COFFEE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span className="landingBmcMark" aria-hidden="true">
+                ☕
+              </span>
+              Buy me a coffee
+            </a>
           </p>
         </article>
     </div>
