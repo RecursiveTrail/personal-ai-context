@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import windowShot from "../assets/paiku-window.png";
 
 const INSTALL_LATEST =
@@ -23,6 +24,34 @@ export function LandingPage({
   colorMode: "light" | "dark";
   onToggleColorMode: () => void;
 }) {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1600);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  async function copyInstall() {
+    try {
+      await navigator.clipboard.writeText(INSTALL_LATEST);
+      setCopied(true);
+      return;
+    } catch {
+      // The clipboard API can refuse when the page is unfocused. Fall back.
+    }
+    const area = document.createElement("textarea");
+    area.value = INSTALL_LATEST;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.left = "-9999px";
+    document.body.append(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    setCopied(ok);
+  }
+
   return (
     <div className="landing">
       <div className="landingBackdrop">
@@ -52,36 +81,56 @@ export function LandingPage({
       <div className="landingIntro">
         <h1>Paiku</h1>
         <p className="landingLede">
-          Your agents should already know how you work. Paiku keeps your notes and their
-          instructions in a folder on your machine (default <code>~/Paiku</code>) and puts a
-          terminal right beside those files. No account. The folder stays yours.
+          A light native desk for Claude Code, Cursor, and the terminal. Paiku stays small
+          while those agents run, and keeps the notes and instructions they should already
+          know in a folder on your machine (default <code>~/Paiku</code>). No account. The
+          folder stays yours.
         </p>
       </div>
 
       <article className="landingCopy">
           <section aria-labelledby="install-heading">
             <h2 id="install-heading">Install</h2>
-            <p>This installs the latest macOS build.</p>
-            <pre className="landingInstall">
-              <code>{INSTALL_LATEST}</code>
-            </pre>
+            <p>One command installs the latest macOS build. A native app, ready to sit beside the agents you already run.</p>
+            <div className="landingInstall">
+              <pre>
+                <code>{INSTALL_LATEST}</code>
+              </pre>
+              <button
+                type="button"
+                className="landingCopyBtn"
+                aria-label="Copy install command"
+                onClick={() => void copyInstall()}
+              >
+                {copied ? "Copied" : "Copy"}
+              </button>
+            </div>
             <p>
               To install a specific version, open the{" "}
               <a href={RELEASES_URL}>releases page</a>.
             </p>
           </section>
 
+          <section aria-labelledby="light-heading">
+            <h2 id="light-heading">Light on purpose</h2>
+            <p>
+              Paiku is a native Mac app: a real window, a real file tree, and a real terminal.
+              It stays light while Claude Code, Cursor, or another agent does the heavy work
+              right beside your files.
+            </p>
+          </section>
+
           <section aria-labelledby="shelves-heading">
             <h2 id="shelves-heading">Shelves</h2>
             <p>
-              A shelf is a topic you want agents to remember: how you like to work, routines,
-              goals, work, and personal life.
+              Give every agent the same memory. A shelf is a topic you want them to remember:
+              how you like to work, routines, goals, work, and personal life.
             </p>
             <p>
               Each note is a Markdown file in <code>shelves/&lt;shelf&gt;/</code> inside the pack
               folder. Paiku reads that folder. The usual shelves are <code>preferences</code>,{" "}
               <code>routines</code>, <code>ai-collaboration</code>, <code>goals</code>,{" "}
-              <code>work</code>, and <code>personal</code>. You can add your own. Agents see those
+              <code>work</code>, and <code>personal</code>. Add your own. Every agent sees the
               same files.
             </p>
           </section>
@@ -89,16 +138,16 @@ export function LandingPage({
           <section aria-labelledby="skills-heading">
             <h2 id="skills-heading">Skills</h2>
             <p>
-              A skill is one job, written as Markdown at <code>skills/&lt;slug&gt;/SKILL.md</code>.
-              Paiku links each skill folder into the agent skill directories (Claude, Cursor, and
-              the other agent folders it already links) so the agent can follow that file. You
-              edit the file in the pack; the link still points at it.
+              A skill is one job, written once as Markdown at{" "}
+              <code>skills/&lt;slug&gt;/SKILL.md</code>. Paiku links that folder into Claude,
+              Cursor, and the other agents it already connects, so they can follow the file.
+              Edit it in the pack. The link still points at it.
             </p>
           </section>
 
           <section aria-labelledby="bundled-heading">
             <h2 id="bundled-heading">Bundled skills</h2>
-            <p>Paiku seeds these once. Your edits and deletes stay yours.</p>
+            <p>These come with Paiku, seeded once. Change them or delete them. They stay yours.</p>
             <ul className="landingSkills">
               {BUNDLED_SKILLS.map(([slug, line]) => (
                 <li key={slug}>
@@ -112,9 +161,9 @@ export function LandingPage({
           <section aria-labelledby="mcp-heading">
             <h2 id="mcp-heading">MCP server</h2>
             <p>
-              Paiku includes the Personal OS MCP server (<code>personal-os-mcp</code>). It lists,
-              searches, reads, and writes the same pack. The app’s Connect screen has the setup
-              prompt. Agents can also read the pack folder on disk without turning MCP on.
+              When an agent should search and update those notes itself, Paiku includes the
+              Personal OS MCP server (<code>personal-os-mcp</code>). The Connect screen has the
+              setup prompt. Agents can also read the pack folder on disk and leave MCP off.
             </p>
           </section>
         </article>

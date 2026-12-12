@@ -84,12 +84,26 @@ describe("App companion status", () => {
 });
 
 describe("landing page", () => {
-  it("shows Paiku and the latest-install command", () => {
+  it("shows Paiku and the latest-install command", async () => {
     act(() => root.render(<App />));
     expect(document.title).toBe("Paiku");
     expect(container.querySelector("h1")?.textContent).toBe("Paiku");
     expect(container.querySelector("img")?.getAttribute("alt")).toContain("Paiku window");
-    expect(container.textContent).toContain("already know how you work");
+    expect(container.textContent).toContain("light native desk");
+    expect(container.textContent).toContain("Light on purpose");
+    const copy = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Copy install command"]'
+    );
+    expect(copy?.textContent).toBe("Copy");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    await act(async () => {
+      copy?.click();
+    });
+    expect(writeText).toHaveBeenCalledWith(
+      "curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku.sh | bash"
+    );
+    expect(copy?.textContent).toBe("Copied");
     expect(container.textContent).toContain(
       "curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku.sh | bash"
     );
