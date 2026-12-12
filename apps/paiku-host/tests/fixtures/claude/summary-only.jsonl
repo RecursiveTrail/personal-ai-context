@@ -1,0 +1,3 @@
+{"type":"summary","summary":"Old summary","leafUuid":"x0"}
+{"parentUuid":null,"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"Refactor the billing exporter"}]},"cwd":"/tmp/paiku-fixture/ws","sessionId":"22222222-aaaa-4bbb-8ccc-000000000002"}
+{"type":"summary","summary":"Billing exporter refactor","leafUuid":"x1"}

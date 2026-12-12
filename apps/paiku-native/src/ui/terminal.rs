@@ -87,6 +87,8 @@ pub struct TerminalController {
     tab_target: Option<*const AnyObject>,
     /// Transient non-blocking hint shown in the status label (survives pane activation).
     status_hint: Option<String>,
+    /// Running Claude subagents per tab id (badge FR4); refreshed by the hook poll.
+    subagent_counts: std::collections::HashMap<String, usize>,
 }
 
 impl TerminalController {
@@ -278,6 +280,7 @@ impl TerminalController {
             mtm,
             tab_target: None,
             status_hint: None,
+            subagent_counts: std::collections::HashMap::new(),
         };
         // Layout panes first; activate again after makeKeyAndOrderFront when windowed.
         me.relayout();
@@ -783,6 +786,77 @@ impl TerminalController {
         self.state.save_session();
     }
 
+    /// Session picker launch (FR9): new Terminal tab in `cwd`, pre-tagged with the agent
+    /// session so poll/activate never re-inject. Returns the new tab id.
+    pub fn add_agent_tab(
+        &mut self,
+        cwd: PathBuf,
+        title: &str,
+        agent_kind: &str,
+        agent_session_id: &str,
+    ) -> String {
+        let id = Uuid::new_v4().to_string();
+        self.state.tabs.lock().push(TabState {
+            id: id.clone(),
+            title: title.to_string(),
+            cwd,
+            agent_kind: Some(agent_kind.to_string()),
+            agent_session_id: Some(agent_session_id.to_string()),
+        });
+        *self.state.focused_tab_id.lock() = Some(id.clone());
+        self.rebuild_tabs();
+        self.relayout();
+        self.activate_focused();
+        self.focus_terminal_pane();
+        self.state.save_session();
+        id
+    }
+
+    /// Focus an existing tab by id (session picker: session already open). False if gone.
+    pub fn focus_tab_id(&mut self, id: &str) -> bool {
+        let idx = self.state.tabs.lock().iter().position(|t| t.id == id);
+        match idx {
+            Some(i) => {
+                self.focus_tab_at(i + 1);
+                self.focus_terminal_pane();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Subagent badge (FR3/FR4): prune markers of closed tabs, re-count running subagents
+    /// per live tab, and repaint the tab strip only when a count changed. Cheap dir reads;
+    /// called from the ≥250 ms hook poll — never from the key path.
+    pub fn refresh_subagent_counts(&mut self) -> bool {
+        let home = home_cwd();
+        let ids: Vec<String> = self.state.tabs.lock().iter().map(|t| t.id.clone()).collect();
+        let live: Vec<&str> = ids.iter().map(String::as_str).collect();
+        paiku_host::agent_subagents::prune_closed_tabs(&home, &live);
+        let mut next = std::collections::HashMap::new();
+        for id in &ids {
+            let n = paiku_host::agent_subagents::running_subagent_count(&home, id);
+            if n > 0 {
+                next.insert(id.clone(), n);
+            }
+        }
+        if next == self.subagent_counts {
+            return false;
+        }
+        self.subagent_counts = next;
+        self.rebuild_tabs();
+        true
+    }
+
+    /// True when the tab's PTY exists (shell spawned this process).
+    pub fn tab_has_live_pty(&self, tab_id: &str) -> bool {
+        self.pty.age(tab_id).is_some()
+    }
+
+    pub fn subagent_count(&self, tab_id: &str) -> usize {
+        self.subagent_counts.get(tab_id).copied().unwrap_or(0)
+    }
+
     pub fn close_focused_tab(&mut self) {
         let focused = self.state.focused_tab_id.lock().clone();
         if let Some(id) = focused {
@@ -828,6 +902,9 @@ impl TerminalController {
         };
         self.term_view.remove(id);
         self.pty.close(id);
+        // Subagent badge FR3: a closed tab's running set is gone with it.
+        paiku_host::agent_subagents::clear_tab(&home_cwd(), id);
+        self.subagent_counts.remove(id);
         if was_last {
             self.ensure_initial_tab();
             self.state.save_session();
@@ -889,7 +966,15 @@ impl TerminalController {
         for (i, tab) in tabs.iter().enumerate() {
             let selected = Some(&tab.id) == focused.as_ref();
             let title = tab.title.clone();
-            let w = (title.len() as f64 * 7.5 + 44.0).clamp(92.0, 188.0);
+            let subagents = self.subagent_counts.get(&tab.id).copied().unwrap_or(0);
+            let badge_text = subagent_badge_text(subagents);
+            let badge_w = badge_text
+                .as_ref()
+                .map(|t| t.chars().count() as f64 * 6.5 + 12.0)
+                .unwrap_or(0.0);
+            // Title stays centered: grow both sides by the badge slot so it never overlaps.
+            let base_w = (title.chars().count() as f64 * 7.5 + 44.0).clamp(92.0, 188.0);
+            let w = if badge_w > 0.0 { base_w + 2.0 * (badge_w + 4.0) } else { base_w };
             let btn = pill_button(
                 self.mtm,
                 &title,
@@ -927,6 +1012,32 @@ impl TerminalController {
                 }
                 self.tab_bar.addSubview(&btn);
                 self.tab_bar.addSubview(&close_btn);
+            }
+            if let Some(text) = badge_text.as_deref() {
+                let tip = subagent_badge_tooltip(subagents);
+                let badge = crate::ui::widgets::label(
+                    self.mtm,
+                    text,
+                    NSRect::new(
+                        NSPoint::new(x + w - 22.0 - badge_w - 4.0, 7.0),
+                        NSSize::new(badge_w, 16.0),
+                    ),
+                );
+                let muted = wb.workbench.ink_muted;
+                let fill = crate::ui::theme::Rgb {
+                    r: (wb.workbench.surface.r * 0.84 + muted.r * 0.16).clamp(0.0, 1.0),
+                    g: (wb.workbench.surface.g * 0.84 + muted.g * 0.16).clamp(0.0, 1.0),
+                    b: (wb.workbench.surface.b * 0.84 + muted.b * 0.16).clamp(0.0, 1.0),
+                };
+                unsafe {
+                    badge.setFont(Some(&crate::ui::fonts::ui_font(tokens::FONT_SMALL - 1.0)));
+                    badge.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+                    let _: () = msg_send![&*badge, setToolTip: &*NSString::from_str(&tip)];
+                    let _: () = msg_send![&*btn, setToolTip: &*NSString::from_str(&tip)];
+                }
+                apply_label_ink(&badge, muted);
+                paint_pill(badge.as_ref(), fill, 16.0);
+                { self.tab_bar.addSubview(&badge) };
             }
             x += w + 6.0;
         }
@@ -1075,8 +1186,15 @@ impl TerminalController {
     /// quiet). Not-ready entries stay queued; tabs without a PTY wait for activation.
     pub fn drain_pending_resumes(&mut self) {
         if !*self.state.auto_resume.lock() {
-            self.state.pending_resumes.lock().clear();
-            return;
+            // Auto-resume off: only session-picker launches (⌘⇧O) still inject.
+            let picker = self.state.picker_resume_tabs.lock().clone();
+            self.state
+                .pending_resumes
+                .lock()
+                .retain(|(tab, _)| picker.contains(tab));
+            if self.state.pending_resumes.lock().is_empty() {
+                return;
+            }
         }
         let pending = self.state.take_pending_resumes();
         let mut waiting = Vec::new();
@@ -1127,6 +1245,11 @@ impl TerminalController {
                 );
             }
             eprintln!("paiku agent-resume inject tab={tab_id} cmd={}", cmd.trim());
+            self.state.picker_resume_tabs.lock().remove(&tab_id);
+            self.state
+                .injected_resumes
+                .lock()
+                .push((tab_id.clone(), cmd.trim().to_string()));
         }
         if !waiting.is_empty() {
             self.state.pending_resumes.lock().extend(waiting);
@@ -1795,24 +1918,6 @@ impl TerminalController {
         }
     }
 
-    /// Refresh Terminal chrome after `AppState.apply_restored_session`.
-    pub fn rebuild_after_session_restore(&mut self) {
-        *self.state.tree_open.lock() = true;
-        self.explorer_collapsed = false;
-        // Allow FR3 resume again after manual ⌘⇧O (FR4).
-        self.state.clear_resume_marks();
-        if self.state.tabs.lock().is_empty() {
-            self.ensure_initial_tab();
-            return;
-        }
-        self.rebuild_tabs();
-        self.reload_tree();
-        self.activate_focused();
-        self.restore_preview_tabs_from_state();
-        self.relayout();
-        self.set_status("");
-    }
-
     /// FR5: reopen persisted preview paths (skip missing); restore active when possible.
     pub fn restore_preview_tabs_from_state(&mut self) {
         let paths = self.state.open_previews.lock().clone();
@@ -1853,18 +1958,19 @@ impl TerminalController {
         *self.state.open_previews.lock() = self.open_previews.clone();
         *self.state.active_preview.lock() = self.selected_rel.clone();
     }
+}
 
-    pub fn restore_previous_session(&mut self) {
-        let Some(prev) = paiku_host::session::load_previous_session() else {
-            self.set_status("No previous session.");
-            return;
-        };
-        if !paiku_host::session::session_is_restorable(&prev) {
-            self.set_status("No previous session.");
-            return;
-        }
-        self.state.apply_restored_session(&prev);
-        self.rebuild_after_session_restore();
+/// Subagent badge capsule text (`⚙ 2`); `None` at 0 (badge hidden).
+pub fn subagent_badge_text(count: usize) -> Option<String> {
+    (count > 0).then(|| format!("⚙ {count}"))
+}
+
+/// Badge tooltip: `N Claude subagents running` (singular for 1).
+pub fn subagent_badge_tooltip(count: usize) -> String {
+    if count == 1 {
+        "1 Claude subagent running".into()
+    } else {
+        format!("{count} Claude subagents running")
     }
 }
 
@@ -1937,7 +2043,15 @@ fn truncate_ellipsis(s: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_browser_openable_path, truncate_ellipsis};
+    use super::{is_browser_openable_path, subagent_badge_text, subagent_badge_tooltip, truncate_ellipsis};
+
+    #[test]
+    fn subagent_badge_hidden_at_zero_and_counts_otherwise() {
+        assert_eq!(subagent_badge_text(0), None);
+        assert_eq!(subagent_badge_text(2).as_deref(), Some("⚙ 2"));
+        assert_eq!(subagent_badge_tooltip(2), "2 Claude subagents running");
+        assert_eq!(subagent_badge_tooltip(1), "1 Claude subagent running");
+    }
 
     #[test]
     fn browser_openable_extensions() {

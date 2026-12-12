@@ -1,7 +1,9 @@
 //! Install agent session-capture hooks (Claude / Codex / Cursor CLI).
 //!
 //! Hook file locations (Paiku-owned entry only; re-install is idempotent):
-//! - Claude: `~/.claude/settings.json` → `hooks.SessionStart` command
+//! - Claude: `~/.claude/settings.json` → `hooks.SessionStart` / `SubagentStart` / `SubagentStop`
+//!   → `~/.paiku/hooks/paiku-claude-hook.sh <Event>` (Claude-only script; acts only when
+//!   `PAIKU_TAB_ID` is set; writes `~/.paiku/claude-sessions.json` — see `agent_sessions`)
 //! - Codex: `~/.codex/hooks.json` (+ `[features] hooks = true` in `config.toml`)
 //! - Cursor CLI: `~/.cursor/hooks.json` → `beforeShellExecution` (+ `sessionStart`)
 //!
@@ -200,7 +202,7 @@ pub fn install_agent_hooks_at(
 fn install_one(home: &Path, agent: &str, binary: &str, _bin_path: &Path) -> Result<String, String> {
     let script = write_capture_script(home)?;
     match agent {
-        "claude" => install_claude_hook(home, &script)?,
+        "claude" => install_claude_hook(home, &write_claude_hook_script(home)?)?,
         "codex" => install_codex_hook(home, &script)?,
         "cursor" => install_cursor_hook(home, &script)?,
         _ => return Err(format!("unsupported agent: {agent}")),
@@ -345,32 +347,260 @@ fi
     )
 }
 
+/// Claude hook events Paiku registers (one Paiku matcher group per event, marker-idempotent).
+/// `SessionStart` feeds the session picker registry; `SubagentStart` / `SubagentStop` feed the
+/// per-tab subagent badge (`agent_subagents`); `SessionEnd` (Claude exits / `/clear`) clears the
+/// tab's running-subagent markers so the badge never sticks after Claude quits mid-run.
+pub const CLAUDE_HOOK_EVENTS: &[&str] = &["SessionStart", "SubagentStart", "SubagentStop", "SessionEnd"];
+
+/// Claude-only hook script (argv[1] = Claude hook event name).
+pub const CLAUDE_HOOK_SCRIPT: &str = "paiku-claude-hook.sh";
+
+pub fn claude_settings_path(home: &Path) -> PathBuf {
+    home.join(".claude").join("settings.json")
+}
+
+pub fn claude_hook_script_path(home: &Path) -> PathBuf {
+    home.join(".paiku").join("hooks").join(CLAUDE_HOOK_SCRIPT)
+}
+
+fn write_executable(path: &Path, body: &str) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    }
+    fs::write(path, body).map_err(|e| format!("write {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("chmod {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn write_claude_hook_script(home: &Path) -> Result<PathBuf, String> {
+    let path = claude_hook_script_path(home);
+    write_executable(&path, &claude_hook_script_source())?;
+    Ok(path)
+}
+
+/// Claude hook script. Does nothing (no output, exit 0) unless `PAIKU_TAB_ID` is set, i.e. the
+/// `claude` process was started inside a Paiku Terminal tab.
+///
+/// - `SessionStart`: upsert `~/.paiku/claude-sessions.json` (session picker registry; flock +
+///   atomic rename; cap 200) and the legacy `~/.paiku/claude-hook-sessions.json` (tab
+///   association for auto-resume); clear the tab's subagent markers unless `source=compact`.
+/// - `SessionEnd`: drop the tab's subagent markers (Claude quit mid-run → badge clears).
+/// - `SubagentStart` / `SubagentStop`: create / remove
+///   `~/.paiku/claude-subagents/<tabId>/<agentId>` (pure bash, no python).
+///
+/// Every removal path is built from `${VAR:?}` guards over non-empty sanitized ids.
+pub fn claude_hook_script_source() -> String {
+    format!(
+        r#"#!/usr/bin/env bash
+# {PAIKU_HOOK_MARKER} — Paiku Claude hook (session picker registry + subagent badge).
+# Managed by Paiku (Install Agent Hooks / Enable Claude session capture). Safe to re-install.
+# Only acts inside Paiku Terminal tabs (PAIKU_TAB_ID set). Never prints, always exits 0.
+EVENT="${{1:-}}"
+# Builtins only on the subagent path (process spawns are slow on some Macs): Claude waits on us.
+INPUT=""
+IFS= read -r -d '' INPUT 2>/dev/null
+if [ -z "${{PAIKU_TAB_ID:-}}" ] || [ -z "${{HOME:-}}" ]; then
+  exit 0
+fi
+TAB="${{PAIKU_TAB_ID//[^A-Za-z0-9_-]/}}"
+[ -n "$TAB" ] || exit 0
+SUBAGENTS="${{HOME:?}}/.paiku/claude-subagents"
+# json_field KEY → FIELD (first string value of "KEY"; no subshell).
+json_field() {{
+  FIELD=""
+  local re="\"$1\"[[:space:]]*:[[:space:]]*\"([^\"]*)\""
+  if [[ $INPUT =~ $re ]]; then FIELD="${{BASH_REMATCH[1]}}"; fi
+}}
+case "$EVENT" in
+  SubagentStart|SubagentStop)
+    json_field agent_id
+    AGENT_ID="${{FIELD//[^A-Za-z0-9_-]/}}"
+    [ -n "$AGENT_ID" ] || exit 0
+    if [ "$EVENT" = "SubagentStart" ]; then
+      [ -d "$SUBAGENTS/$TAB" ] || mkdir -p "$SUBAGENTS/$TAB" 2>/dev/null
+      : > "$SUBAGENTS/$TAB/$AGENT_ID" 2>/dev/null
+    else
+      rm -f -- "${{SUBAGENTS:?}}/${{TAB:?}}/${{AGENT_ID:?}}" 2>/dev/null
+    fi
+    exit 0
+    ;;
+  SessionEnd)
+    rm -rf -- "${{SUBAGENTS:?}}/${{TAB:?}}" 2>/dev/null
+    exit 0
+    ;;
+  SessionStart) ;;
+  *) exit 0 ;;
+esac
+json_field source
+if [ "$FIELD" != "compact" ]; then
+  rm -rf -- "${{SUBAGENTS:?}}/${{TAB:?}}" 2>/dev/null
+fi
+command -v python3 >/dev/null 2>&1 || exit 0
+PAIKU_HOOK_INPUT="$INPUT" python3 - >/dev/null 2>&1 <<'PY'
+import datetime, fcntl, json, os, pathlib, tempfile
+
+raw = os.environ.get("PAIKU_HOOK_INPUT", "") or ""
+tab = os.environ.get("PAIKU_TAB_ID") or None
+try:
+    data = json.loads(raw) if raw.strip() else {{}}
+except Exception:
+    data = {{}}
+if not isinstance(data, dict):
+    data = {{}}
+
+def s(key):
+    v = data.get(key)
+    return v.strip() if isinstance(v, str) and v.strip() else None
+
+sid = s("session_id")
+if not sid:
+    raise SystemExit(0)
+cwd = s("cwd") or os.getcwd()
+transcript = s("transcript_path")
+source = s("source")
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+d = pathlib.Path.home() / ".paiku"
+d.mkdir(parents=True, exist_ok=True)
+
+def load(path, key):
+    try:
+        obj = json.loads(path.read_text())
+    except Exception:
+        return []
+    rows = obj.get(key) if isinstance(obj, dict) else None
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+def atomic_write(path, obj):
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix="." + path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(obj, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except Exception:
+            pass
+        raise
+
+with open(d / ".claude-sessions.lock", "a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    reg = d / "claude-sessions.json"
+    rows = load(reg, "sessions")
+    prev = next((r for r in rows if r.get("sessionId") == sid), {{}})
+    rows = [r for r in rows if r.get("sessionId") != sid]
+    entry = {{
+        "agent": "claude",
+        "sessionId": sid,
+        "cwd": cwd,
+        "transcriptPath": transcript or prev.get("transcriptPath"),
+        "tabId": tab,
+        "createdAt": prev.get("createdAt") or now,
+        "lastSeenAt": now,
+        "source": source,
+    }}
+    rows.insert(0, {{k: v for k, v in entry.items() if v is not None}})
+    rows.sort(key=lambda r: str(r.get("lastSeenAt") or ""), reverse=True)
+    atomic_write(reg, {{"version": 1, "sessions": rows[:200]}})
+
+    legacy = d / "claude-hook-sessions.json"
+    entries = load(legacy, "entries")
+    hook_entry = {{"agentSessionId": sid, "tabId": tab, "cwd": cwd, "lifecycle": "SessionStart"}}
+    entries = [e for e in entries if e.get("tabId") != tab and e.get("agentSessionId") != sid]
+    entries.append(hook_entry)
+    atomic_write(legacy, {{"entries": entries}})
+PY
+exit 0
+"#
+    )
+}
+
+/// Claude-only install for the session picker's **Enable Claude session capture** button:
+/// writes the Claude hook script and one Paiku group per [`CLAUDE_HOOK_EVENTS`] event in
+/// `~/.claude/settings.json`. Idempotent; never touches Codex / Cursor configs and does not
+/// require `claude` on PATH.
+pub fn install_claude_session_capture_at(home: &Path) -> Result<PathBuf, String> {
+    let script = write_claude_hook_script(home)?;
+    install_claude_hook(home, &script)?;
+    Ok(script)
+}
+
+pub fn install_claude_session_capture() -> Result<PathBuf, String> {
+    install_claude_session_capture_at(&home_dir()?)
+}
+
+/// True when `~/.claude/settings.json` has a Paiku group calling the Claude hook script for
+/// **every** [`CLAUDE_HOOK_EVENTS`] event. A pre-picker install (`paiku-record-session.sh
+/// claude`, which never writes the picker registry) reports false so the picker offers
+/// **Enable Claude session capture** to upgrade it.
+pub fn claude_session_capture_installed_at(home: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(claude_settings_path(home)) else {
+        return false;
+    };
+    let Ok(root) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    CLAUDE_HOOK_EVENTS.iter().all(|event| {
+        root.get("hooks")
+            .and_then(|h| h.get(*event))
+            .and_then(Value::as_array)
+            .is_some_and(|groups| {
+                groups
+                    .iter()
+                    .any(|g| json_contains_marker(g) && json_contains_str(g, CLAUDE_HOOK_SCRIPT))
+            })
+    })
+}
+
+pub fn claude_session_capture_installed() -> bool {
+    home_dir()
+        .map(|h| claude_session_capture_installed_at(&h))
+        .unwrap_or(false)
+}
+
+fn json_contains_str(value: &Value, needle: &str) -> bool {
+    match value {
+        Value::String(s) => s.contains(needle),
+        Value::Array(arr) => arr.iter().any(|v| json_contains_str(v, needle)),
+        Value::Object(map) => map.values().any(|v| json_contains_str(v, needle)),
+        _ => false,
+    }
+}
+
 fn install_claude_hook(home: &Path, script: &Path) -> Result<(), String> {
-    let path = home.join(".claude").join("settings.json");
-    let cmd = format!(
-        "{} claude  # {PAIKU_HOOK_MARKER}",
-        shell_quote(&script.display().to_string())
-    );
+    let path = claude_settings_path(home);
     let mut root = read_json_object(&path)?;
     let hooks = root
         .entry("hooks")
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .ok_or("claude settings hooks must be an object")?;
-    let session_start = hooks
-        .entry("SessionStart")
-        .or_insert_with(|| json!([]));
-    let arr = session_start
-        .as_array_mut()
-        .ok_or("claude SessionStart must be an array")?;
-    // Remove prior Paiku matcher groups.
-    arr.retain(|item| !json_contains_marker(item));
-    arr.push(json!({
-        "hooks": [{
-            "type": "command",
-            "command": cmd,
-        }]
-    }));
+    for &event in CLAUDE_HOOK_EVENTS {
+        let cmd = format!(
+            "{} {event}  # {PAIKU_HOOK_MARKER}",
+            shell_quote(&script.display().to_string())
+        );
+        let arr = hooks
+            .entry(event)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| format!("claude {event} must be an array"))?;
+        // Replace prior Paiku matcher groups (incl. the pre-picker `paiku-record-session.sh`).
+        arr.retain(|item| !json_contains_marker(item));
+        arr.push(json!({
+            "hooks": [{
+                "type": "command",
+                "command": cmd,
+            }]
+        }));
+    }
     write_json(&path, &root)
 }
 
@@ -517,12 +747,7 @@ fn write_json(path: &Path, root: &serde_json::Map<String, Value>) -> Result<(), 
 }
 
 fn json_contains_marker(value: &Value) -> bool {
-    match value {
-        Value::String(s) => s.contains(PAIKU_HOOK_MARKER),
-        Value::Array(arr) => arr.iter().any(json_contains_marker),
-        Value::Object(map) => map.values().any(json_contains_marker),
-        _ => false,
-    }
+    json_contains_str(value, PAIKU_HOOK_MARKER)
 }
 
 fn shell_quote(s: &str) -> String {
@@ -613,11 +838,19 @@ pub fn ensure_agent_hooks_healthy_at(home: &Path) -> HookHealthReport {
         return HookHealthReport::default();
     }
     let current = fs::read_to_string(capture_script_path(home)).ok();
-    let script_repaired = if current.as_deref() == Some(capture_script_source().as_str()) {
+    let mut script_repaired = if current.as_deref() == Some(capture_script_source().as_str()) {
         false
     } else {
         write_capture_script(home).is_ok()
     };
+    // Claude configs installed since the session picker call the Claude-only script.
+    let claude_settings = fs::read_to_string(claude_settings_path(home)).unwrap_or_default();
+    if claude_settings.contains(CLAUDE_HOOK_SCRIPT) {
+        let current = fs::read_to_string(claude_hook_script_path(home)).ok();
+        if current.as_deref() != Some(claude_hook_script_source().as_str()) {
+            script_repaired |= write_claude_hook_script(home).is_ok();
+        }
+    }
     HookHealthReport {
         configs_installed,
         script_repaired,
@@ -811,7 +1044,15 @@ mod tests {
         let report2 = install_agent_hooks_at(home, lookup);
         assert!(report2.any_installed());
         let settings2 = fs::read_to_string(home.join(".claude/settings.json")).unwrap();
-        assert_eq!(settings2.matches(PAIKU_HOOK_MARKER).count(), 1);
+        // One Paiku group per Claude event (SessionStart + SubagentStart + SubagentStop).
+        assert_eq!(
+            settings2.matches(PAIKU_HOOK_MARKER).count(),
+            CLAUDE_HOOK_EVENTS.len()
+        );
+        let root2: Value = serde_json::from_str(&settings2).unwrap();
+        assert_eq!(root2["hooks"]["SessionStart"].as_array().unwrap().len(), 2);
+        assert!(claude_session_capture_installed_at(home));
+        assert!(home.join(".paiku/hooks/paiku-claude-hook.sh").is_file());
         assert!(settings2.contains("echo unrelated"));
     }
 
@@ -1155,5 +1396,316 @@ mod tests {
         assert_eq!(assoc.len(), 1, "{assoc:?}");
         assert_eq!(assoc[0].agent_kind, "claude");
         assert_eq!(assoc[0].agent_session_id, "real-claude");
+    }
+
+    // ---- Claude session capture (session picker FR2) + subagent badge hooks ----
+
+    use std::io::Write as _;
+    use std::process::{Output, Stdio};
+
+    fn hook_fixture(name: &str) -> String {
+        fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/claude")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    /// Pipe `input` into the installed Claude hook script under an isolated HOME.
+    fn run_claude_hook(home: &Path, event: &str, tab: Option<&str>, input: &str) -> Output {
+        let mut cmd = Command::new("bash");
+        cmd.arg(claude_hook_script_path(home))
+            .arg(event)
+            .env("HOME", home)
+            .env_remove("PAIKU_TAB_ID")
+            .current_dir(home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(t) = tab {
+            cmd.env("PAIKU_TAB_ID", t);
+        }
+        let mut child = cmd.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "hook failed: {out:?}");
+        assert!(out.stdout.is_empty(), "hook must not print: {out:?}");
+        out
+    }
+
+    fn snapshot(path: &Path) -> Option<String> {
+        fs::read_to_string(path).ok()
+    }
+
+    #[test]
+    fn claude_capture_install_is_idempotent_and_claude_only() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        // Pre-existing user config + a pre-picker Paiku install of the shared script.
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::write(
+            claude_settings_path(home),
+            serde_json::to_string_pretty(&json!({
+                "model": "opus",
+                "hooks": {
+                    "SessionStart": [
+                        {"hooks": [{"type": "command", "command": "echo user-hook"}]},
+                        {"hooks": [{"type": "command",
+                          "command": format!("/x/.paiku/hooks/paiku-record-session.sh claude  # {PAIKU_HOOK_MARKER}")}]}
+                    ],
+                    "PreToolUse": [{"hooks": [{"type": "command", "command": "echo keep"}]}]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        fs::write(home.join(".codex/hooks.json"), "{\"user\":true}").unwrap();
+        let cursor_before = snapshot(&home.join(".cursor/hooks.json"));
+        let codex_cfg_before = snapshot(&home.join(".codex/config.toml"));
+
+        assert!(!claude_session_capture_installed_at(home), "legacy install needs upgrade");
+        let script = install_claude_session_capture_at(home).unwrap();
+        assert_eq!(script, claude_hook_script_path(home));
+        let first = fs::read_to_string(claude_settings_path(home)).unwrap();
+        install_claude_session_capture_at(home).unwrap();
+        let second = fs::read_to_string(claude_settings_path(home)).unwrap();
+        assert_eq!(first, second, "re-install is byte-identical");
+        assert!(claude_session_capture_installed_at(home));
+
+        let root: Value = serde_json::from_str(&second).unwrap();
+        assert_eq!(root["model"], "opus");
+        for event in CLAUDE_HOOK_EVENTS {
+            let groups = root["hooks"][*event].as_array().unwrap();
+            let paiku: Vec<_> = groups.iter().filter(|g| json_contains_marker(g)).collect();
+            assert_eq!(paiku.len(), 1, "{event}: exactly one Paiku entry");
+            let cmd = paiku[0]["hooks"][0]["command"].as_str().unwrap();
+            assert!(cmd.contains(CLAUDE_HOOK_SCRIPT) && cmd.contains(event), "{cmd}");
+        }
+        let ss = root["hooks"]["SessionStart"].as_array().unwrap();
+        assert_eq!(ss.len(), 2, "user hook kept, legacy Paiku hook replaced");
+        assert!(second.contains("echo user-hook") && second.contains("echo keep"));
+        assert!(!second.contains("paiku-record-session.sh"));
+
+        // Codex / Cursor untouched.
+        assert_eq!(
+            fs::read_to_string(home.join(".codex/hooks.json")).unwrap(),
+            "{\"user\":true}"
+        );
+        assert_eq!(snapshot(&home.join(".codex/config.toml")), codex_cfg_before);
+        assert_eq!(snapshot(&home.join(".cursor/hooks.json")), cursor_before);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&script).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111, 0o111);
+        }
+    }
+
+    #[test]
+    fn claude_capture_not_installed_on_fresh_home() {
+        let dir = tempdir().unwrap();
+        assert!(!claude_session_capture_installed_at(dir.path()));
+        assert!(!dir.path().join(".claude").exists());
+    }
+
+    #[test]
+    fn hook_records_only_when_paiku_tab_id_is_set() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        install_claude_session_capture_at(home).unwrap();
+        let input = hook_fixture("session-start-hook.json");
+
+        // Outside Paiku (e.g. Terminal.app): nothing written.
+        run_claude_hook(home, "SessionStart", None, &input);
+        assert!(!home.join(".paiku/claude-sessions.json").exists());
+        assert!(!home.join(".paiku/claude-hook-sessions.json").exists());
+
+        // Inside a Paiku tab: registry + legacy tab association.
+        run_claude_hook(home, "SessionStart", Some("tab-abc"), &input);
+        let rows = crate::agent_sessions::load_registry(home);
+        assert_eq!(rows.len(), 1);
+        let r = &rows[0];
+        assert_eq!(r.session_id, "55555555-aaaa-4bbb-8ccc-000000000005");
+        assert_eq!(r.cwd, "/tmp/paiku-fixture/ws");
+        assert_eq!(r.tab_id.as_deref(), Some("tab-abc"));
+        assert_eq!(r.agent, "claude");
+        assert_eq!(r.source.as_deref(), Some("startup"));
+        assert!(r.transcript_path.as_deref().unwrap().ends_with("000000000005.jsonl"));
+
+        let legacy: HookSessionFile = serde_json::from_str(
+            &fs::read_to_string(home.join(".paiku/claude-hook-sessions.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(legacy.entries.len(), 1);
+        assert_eq!(legacy.entries[0].tab_id.as_deref(), Some("tab-abc"));
+
+        // Resume of the same session: upsert (createdAt kept, lastSeenAt bumped).
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        run_claude_hook(
+            home,
+            "SessionStart",
+            Some("tab-abc"),
+            &input.replace("\"startup\"", "\"resume\""),
+        );
+        let again = crate::agent_sessions::load_registry(home);
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].created_at, r.created_at);
+        assert!(again[0].last_seen_at > r.last_seen_at);
+        assert_eq!(again[0].source.as_deref(), Some("resume"));
+
+        // Garbage / empty stdin never fails or prints.
+        run_claude_hook(home, "SessionStart", Some("tab-abc"), "not json");
+        run_claude_hook(home, "SessionStart", Some("tab-abc"), "");
+        run_claude_hook(home, "Unknown", Some("tab-abc"), &input);
+        assert_eq!(crate::agent_sessions::load_registry(home).len(), 1);
+        // No tmp leftovers from atomic writes.
+        let stray: Vec<_> = fs::read_dir(home.join(".paiku"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(stray.is_empty(), "{stray:?}");
+    }
+
+    #[test]
+    fn hook_registry_caps_at_200() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        install_claude_session_capture_at(home).unwrap();
+        // Seed 200 older rows via the Rust writer, then one more through the script.
+        let old = chrono::Utc::now() - chrono::Duration::days(1);
+        for i in 0..crate::agent_sessions::REGISTRY_CAP {
+            let mut r = crate::agent_sessions::SessionRecord::new_claude(&format!("s{i}"), "/w");
+            r.created_at = old + chrono::Duration::seconds(i as i64);
+            r.last_seen_at = r.created_at;
+            crate::agent_sessions::upsert_session_at(home, r).unwrap();
+        }
+        run_claude_hook(
+            home,
+            "SessionStart",
+            Some("t"),
+            r#"{"session_id":"newest","cwd":"/w","source":"startup"}"#,
+        );
+        let rows = crate::agent_sessions::load_registry(home);
+        assert_eq!(rows.len(), crate::agent_sessions::REGISTRY_CAP);
+        assert_eq!(rows[0].session_id, "newest");
+        assert!(rows.iter().all(|r| r.session_id != "s0"), "oldest dropped");
+    }
+
+    #[test]
+    fn hook_tracks_subagents_per_tab_and_resets_on_session_start() {
+        use crate::agent_subagents::running_subagent_count;
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        install_claude_session_capture_at(home).unwrap();
+        let start = |id: &str| format!(r#"{{"session_id":"s","agent_id":"{id}","hook_event_name":"SubagentStart"}}"#);
+
+        run_claude_hook(home, "SubagentStart", None, &start("a1"));
+        assert!(
+            !home.join(".paiku/claude-subagents").exists(),
+            "no PAIKU_TAB_ID → no state"
+        );
+
+        run_claude_hook(home, "SubagentStart", Some("tab-1"), &start("a1"));
+        run_claude_hook(home, "SubagentStart", Some("tab-1"), &start("a2"));
+        run_claude_hook(home, "SubagentStart", Some("tab-2"), &start("b1"));
+        assert_eq!(running_subagent_count(home, "tab-1"), 2);
+        assert_eq!(running_subagent_count(home, "tab-2"), 1);
+
+        run_claude_hook(home, "SubagentStop", Some("tab-1"), &start("a1"));
+        run_claude_hook(home, "SubagentStop", Some("tab-1"), &start("zzz"));
+        assert_eq!(running_subagent_count(home, "tab-1"), 1);
+
+        // Traversal attempt in ids is neutralised.
+        run_claude_hook(home, "SubagentStart", Some("../.."), &start("../x"));
+        assert!(!home.join("x").exists());
+
+        // Compact keeps running subagents; a new/cleared session resets the tab.
+        run_claude_hook(home, "SessionStart", Some("tab-1"), r#"{"session_id":"s","source":"compact"}"#);
+        assert_eq!(running_subagent_count(home, "tab-1"), 1);
+        run_claude_hook(home, "SessionStart", Some("tab-1"), r#"{"session_id":"s2","source":"startup"}"#);
+        assert_eq!(running_subagent_count(home, "tab-1"), 0);
+        assert_eq!(running_subagent_count(home, "tab-2"), 1, "other tabs unaffected");
+    }
+
+    #[test]
+    fn hook_session_end_clears_tab_subagents_only() {
+        use crate::agent_subagents::running_subagent_count;
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        install_claude_session_capture_at(home).unwrap();
+        let start = |id: &str| format!(r#"{{"session_id":"s","agent_id":"{id}"}}"#);
+        run_claude_hook(home, "SubagentStart", Some("tab-1"), &start("a1"));
+        run_claude_hook(home, "SubagentStart", Some("tab-1"), &start("a2"));
+        run_claude_hook(home, "SubagentStart", Some("tab-2"), &start("b1"));
+        // Claude quit mid-run: no SubagentStop ever arrives.
+        run_claude_hook(home, "SessionEnd", None, r#"{"session_id":"s","reason":"other"}"#);
+        assert_eq!(running_subagent_count(home, "tab-1"), 2, "no PAIKU_TAB_ID → no-op");
+        run_claude_hook(home, "SessionEnd", Some("tab-1"), r#"{"session_id":"s","reason":"prompt_input_exit"}"#);
+        assert_eq!(running_subagent_count(home, "tab-1"), 0);
+        assert_eq!(running_subagent_count(home, "tab-2"), 1, "other tabs unaffected");
+    }
+
+    #[test]
+    fn subagent_hook_is_fast() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        install_claude_session_capture_at(home).unwrap();
+        let input = r#"{"session_id":"s","agent_id":"a1"}"#;
+        // Badge spec FR1: each call < 50 ms. Best of 5 per event so parallel test load
+        // does not make this flaky.
+        let best = |event: &str| {
+            (0..5)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    run_claude_hook(home, event, Some("t"), input);
+                    t.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let start = best("SubagentStart");
+        let stop = best("SubagentStop");
+        let outside = {
+            let t = std::time::Instant::now();
+            run_claude_hook(home, "SessionStart", None, input);
+            t.elapsed()
+        };
+        // Strict 50 ms: run this test alone with `PAIKU_STRICT_HOOK_TIMING=1` (parallel suite
+        // load inflates process-spawn time). In-suite we only catch gross regressions such as
+        // the subagent path starting python.
+        let limit = std::time::Duration::from_millis(
+            if std::env::var_os("PAIKU_STRICT_HOOK_TIMING").is_some() { 50 } else { 250 },
+        );
+        assert!(start < limit && stop < limit && outside < limit, "{start:?} {stop:?} {outside:?}");
+        // Subagent path must stay builtin-only apart from mkdir / rm.
+        let src = claude_hook_script_source();
+        let sub = &src[src.find("SubagentStart|SubagentStop)").unwrap()..src.find("SessionStart) ;;").unwrap()];
+        for forbidden in ["python", "$(", " | ", "sed ", "tr ", "cat "] {
+            assert!(!sub.contains(forbidden), "subagent path uses `{forbidden}`");
+        }
+    }
+
+    #[test]
+    fn health_repairs_claude_hook_script() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        install_claude_session_capture_at(home).unwrap();
+        let script = claude_hook_script_path(home);
+        fs::write(&script, "#!/bin/sh\n# stale\n").unwrap();
+        let report = ensure_agent_hooks_healthy_at(home);
+        assert!(report.configs_installed);
+        assert!(report.script_repaired);
+        assert_eq!(fs::read_to_string(&script).unwrap(), claude_hook_script_source());
+        assert!(!ensure_agent_hooks_healthy_at(home).script_repaired);
     }
 }

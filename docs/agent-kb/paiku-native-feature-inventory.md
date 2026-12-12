@@ -110,7 +110,8 @@ Non-P0 caveats (do not pretend PASS): clean Ghostty `surface ok` on Metal-wedged
 | A3 | Hook capture → tab `agentKind` + `agentSessionId` | Hook write associates id onto the tab named by `PAIKU_TAB_ID` (not broadcast; `tabId: null` entries from outside Paiku, e.g. Cursor IDE, never bind) | **PASS** | Agent-restore AC2; 0.4.17 QA live bind ≤3 s + PM `restore/` hooks case (null-tab IDE entry ignored) |
 | A4 | Auto-resume once when `autoResumeAgentSessions` on | Relaunch injects resume cmd once per tab+session after shell ready (output + quiet; requeue) | **PASS** | AC3 pref-on/off logs; 0.4.17 QA 9/9 launches exactly 1 inject; PM `restore/SUMMARY.txt` |
 | A5 | Pref off → layout only, no inject | Prefs off → no resume lines | **PASS** | AC3 |
-| A6 | **Restore Previous Session** (⌘⇧O) | Enabled only when restorable; applies layout → Terminal | **PASS** | AC4 AX restore; menus `restore_previous_enabled=true` |
+| A6 | **Restore Previous Session…** (⌘⇧O) | Always enabled; opens the Claude session picker → new tab + `claude --resume <id>` once (focus if already open); empty state offers **Enable Claude session capture** (2026-12-11; old layout apply retired) | **PASS** | `/tmp/paiku-dev-evidence/session-picker/SUMMARY.txt` |
+| A7 | Terminal tab **subagent badge** | Muted `⚙ N` capsule while N Claude subagents run in the tab; clears at 0 / tab close / Claude exit | **PASS** | `/tmp/paiku-dev-evidence/subagent-badge/SUMMARY.txt` |
 
 ---
 
@@ -167,7 +168,7 @@ Non-P0 caveats (do not pretend PASS): clean Ghostty `surface ok` on Metal-wedged
 | MN1 | **Paiku → Quit Paiku** (⌘Q) | Quits; session save on terminate | **PASS** | Menus `Quit=terminate:`; clean quit in smoke |
 | MN2 | File → Open Terminal Folder… / Change Pack Folder…; View → Open Pack Folder | Open folder refreshes workspace + Terminal | **PASS** | Wired + modules workspace open |
 | MN3 | File → Go to File… (⌘P); New Terminal Tab (⌘T); Close Tab (⌘W) | Shortcuts perform documented actions | **PASS** | Prior 0.4.7/0.4.8; menus present |
-| MN4 | Restore Previous Session; Install Agent Hooks; Preferences; Check for Updates | Each menu item reachable; enablement correct for Restore | **PASS** | `menus.txt` + hooks summary |
+| MN4 | Restore Previous Session; Install Agent Hooks; Preferences; Check for Updates | Each menu item reachable; Restore always enabled (opens picker) | **PASS** | `menus.txt` + hooks summary |
 | MN5 | Preferences themes apply on Save | Save changes visible chrome/preview/term colors | **PASS** | `prefs-apply.txt` |
 
 ---

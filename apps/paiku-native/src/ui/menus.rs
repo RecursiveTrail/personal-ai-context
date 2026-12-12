@@ -38,6 +38,7 @@ impl MenuActions {
 
 pub struct InstalledMenus {
     pub restore_previous: Retained<NSMenuItem>,
+    pub check_updates: Retained<NSMenuItem>,
 }
 
 pub fn install_menus(
@@ -50,6 +51,7 @@ pub fn install_menus(
 
     let app_menu_item = NSMenuItem::new(mtm);
     let app_menu = NSMenu::new(mtm);
+    let check_updates;
     unsafe {
         // Standard About panel (name + CFBundleShortVersionString from Info.plist).
         app_menu.addItem(&NSMenuItem::initWithTitle_action_keyEquivalent(
@@ -67,6 +69,7 @@ pub fn install_menus(
         );
         check.setTarget(Some(target));
         app_menu.addItem(&check);
+        check_updates = check;
         let prefs = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
             &NSString::from_str("Preferences…"),
@@ -178,7 +181,10 @@ pub fn install_menus(
         app.setMainMenu(Some(&menubar));
     }
     let _: Retained<NSMenu> = menubar;
-    InstalledMenus { restore_previous }
+    InstalledMenus {
+        restore_previous,
+        check_updates,
+    }
 }
 
 pub fn set_restore_previous_enabled(item: &NSMenuItem, enabled: bool) {
