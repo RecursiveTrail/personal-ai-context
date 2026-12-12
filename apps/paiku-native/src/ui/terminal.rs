@@ -330,7 +330,16 @@ impl TerminalController {
         self.split_tree.paint(workbench.workbench.outline_or_line());
         self.split_preview.paint(workbench.workbench.outline_or_line());
         // Product Vt/TermView pane visibly tracks theme Save.
+        self.term_view.apply_font_size(terminal.font_size);
         self.term_view.apply_theme(&term_bg, &term_fg, &term_cursor);
+        unsafe {
+            self.workspace_label
+                .setFont(Some(&crate::ui::fonts::ui_font_bold(tokens::font_ui())));
+        }
+        self.file_tree.apply_type_scale();
+        self.rebuild_tabs();
+        self.rebuild_preview_tabs();
+        self.relayout();
         let _ = (dark_term, term_dark);
     }
 
@@ -474,7 +483,7 @@ impl TerminalController {
         let h = bounds.size.height;
         // One chrome owner is the app nav. Terminal only keeps the tab strip.
         let toolbar_h = 0.0;
-        let tab_h = tokens::TAB_H;
+        let tab_h = tokens::tab_h();
         let status_h = 0.0;
         let body_y = 0.0;
         let body_h = (h - tab_h).max(40.0);
@@ -525,7 +534,7 @@ impl TerminalController {
             ));
 
             // Folder name + Collapse/Expand above the outline.
-            let tree_header_h = tokens::TAB_H;
+            let tree_header_h = tokens::tab_h();
             let tree_list_h = (body_h - tree_header_h).max(0.0);
             self.workspace_label.setFrame(NSRect::new(
                 NSPoint::new(tokens::SPACE_2, body_y + tree_list_h),
@@ -554,7 +563,7 @@ impl TerminalController {
             let preview_visible = has_preview;
             let preview_x = tw + SPLIT_W;
             let preview_tabs_h = if preview_visible {
-                tokens::TAB_H
+                tokens::tab_h()
             } else {
                 0.0
             };
@@ -942,6 +951,13 @@ impl TerminalController {
         }
     }
 
+    fn pill_origin_and_height() -> (f64, f64) {
+        let bar = tokens::tab_h();
+        let h = (bar - 6.0).max(24.0);
+        let y = ((bar - h) * 0.5).max(0.0);
+        (y, h)
+    }
+
     fn rebuild_tabs(&mut self) {
         unsafe {
             // Remove prior tab pills only (keep + which is a field on tab_bar).
@@ -975,10 +991,11 @@ impl TerminalController {
             // Title stays centered: grow both sides by the badge slot so it never overlaps.
             let base_w = (title.chars().count() as f64 * 7.5 + 44.0).clamp(92.0, 188.0);
             let w = if badge_w > 0.0 { base_w + 2.0 * (badge_w + 4.0) } else { base_w };
+            let (pill_y, pill_h) = Self::pill_origin_and_height();
             let btn = pill_button(
                 self.mtm,
                 &title,
-                NSRect::new(NSPoint::new(x, 3.0), NSSize::new(w, 24.0)),
+                NSRect::new(NSPoint::new(x, pill_y), NSSize::new(w, pill_h)),
             );
             style_session_pill(
                 &btn,
@@ -1030,7 +1047,7 @@ impl TerminalController {
                     b: (wb.workbench.surface.b * 0.84 + muted.b * 0.16).clamp(0.0, 1.0),
                 };
                 unsafe {
-                    badge.setFont(Some(&crate::ui::fonts::ui_font(tokens::FONT_SMALL - 1.0)));
+                    badge.setFont(Some(&crate::ui::fonts::ui_font(tokens::font_small())));
                     badge.setAlignment(objc2_app_kit::NSTextAlignment::Center);
                     let _: () = msg_send![&*badge, setToolTip: &*NSString::from_str(&tip)];
                     let _: () = msg_send![&*btn, setToolTip: &*NSString::from_str(&tip)];
@@ -1053,8 +1070,11 @@ impl TerminalController {
 
     fn layout_tab_controls(&self) {
         unsafe {
-            self.btn_add_tab
-                .setFrame(NSRect::new(NSPoint::new(8.0, 2.0), NSSize::new(28.0, 26.0)));
+            let (pill_y, pill_h) = Self::pill_origin_and_height();
+            self.btn_add_tab.setFrame(NSRect::new(
+                NSPoint::new(8.0, pill_y),
+                NSSize::new(28.0, pill_h),
+            ));
         }
     }
 
@@ -1074,6 +1094,11 @@ impl TerminalController {
             .find(|t| t.id == id)
             .map(|t| t.cwd.display().to_string())
             .unwrap_or_default();
+        let cwd = if cwd.is_empty() || !std::path::Path::new(&cwd).is_dir() {
+            home_cwd().display().to_string()
+        } else {
+            cwd
+        };
 
         self.start_vt_product_pane(&id, &cwd);
         // Keep tree/preview splitters above the term grid.
@@ -1527,10 +1552,11 @@ impl TerminalController {
             // Reserve trailing × column so the title never paints under the close control.
             let title_max_chars = ((w - close_w - 16.0) / 7.2).floor().max(4.0) as usize;
             let label = truncate_ellipsis(base, title_max_chars);
+            let (pill_y, pill_h) = Self::pill_origin_and_height();
             let btn = pill_button(
                 self.mtm,
                 &label,
-                NSRect::new(NSPoint::new(x, 3.0), NSSize::new(w, 24.0)),
+                NSRect::new(NSPoint::new(x, pill_y), NSSize::new(w, pill_h)),
             );
             style_session_pill(
                 &btn,
@@ -1584,7 +1610,12 @@ impl TerminalController {
         };
         match workspace_fs::read_file(&root, relative) {
             Ok(workspace_fs::FileContent::Text { content, .. }) => {
-                preview_text::set_text_file_preview(&self.preview, relative, &content);
+                let abs = std::path::Path::new(&root).join(relative);
+                preview_text::set_text_file_preview(
+                    &self.preview,
+                    &abs.to_string_lossy(),
+                    &content,
+                );
             }
             Ok(_) => preview_text::set_plain_preview(
                 &self.preview,

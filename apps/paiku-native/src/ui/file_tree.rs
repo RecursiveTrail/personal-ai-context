@@ -414,7 +414,7 @@ impl FileTreePanel {
             // Inset (not SourceList): SourceList requires view-based tables and can
             // SIGABRT/crash cell-based outlines when expanding disclosure triangles.
             o.setStyle(NSTableViewStyle::Inset);
-            o.setRowHeight(tokens::ROW_H);
+            o.setRowHeight(tokens::row_h());
             o.setAllowsMultipleSelection(false);
             o.setAllowsEmptySelection(true);
             o.setBackgroundColor(&tokens::cream());
@@ -460,6 +460,23 @@ impl FileTreePanel {
             self.scroll.setDrawsBackground(true);
             self.scroll.setBackgroundColor(&color);
             self.outline.setBackgroundColor(&color);
+        }
+        self.apply_type_scale();
+    }
+
+    pub fn apply_type_scale(&self) {
+        let font = crate::ui::fonts::ui_font(tokens::font_tree());
+        unsafe {
+            self.outline.setRowHeight(tokens::row_h());
+            let columns = self.outline.tableColumns();
+            if columns.count() > 0 {
+                let column = columns.objectAtIndex(0);
+                let cell: *mut AnyObject = msg_send![&*column, dataCell];
+                if !cell.is_null() {
+                    let _: () = msg_send![cell, setFont: &*font];
+                }
+            }
+            self.outline.reloadData();
         }
     }
 

@@ -1,3 +1,5 @@
+import windowShot from "../assets/paiku-window.png";
+
 const INSTALL_LATEST =
   "curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku.sh | bash";
 
@@ -23,13 +25,16 @@ export function LandingPage({
 }) {
   return (
     <div className="landing">
+      <div className="landingBackdrop">
+        <img
+          src={windowShot}
+          alt="Paiku window with a folder, a Markdown note, and a terminal"
+        />
+      </div>
       <header className="landingBar">
-        <a className="landingBrand" href="#/">
-          Paiku
-        </a>
-        <div className="landingBarTools">
-          <a className="landingCapture" href="#capture">
-            Capture
+        <div className="landingFrame">
+          <a className="landingBrand" href="#/">
+            Paiku
           </a>
           <button
             type="button"
@@ -44,21 +49,16 @@ export function LandingPage({
         </div>
       </header>
 
-      <div className="landingStage">
-        <div className="landingScene" aria-hidden="true">
-          <div className="landingPlane landingPlaneA">shelves/</div>
-          <div className="landingPlane landingPlaneB">skills/</div>
-          <div className="landingPlane landingPlaneC">mcp</div>
-        </div>
+      <div className="landingIntro">
+        <h1>Paiku</h1>
+        <p className="landingLede">
+          Your agents should already know how you work. Paiku keeps your notes and their
+          instructions in a folder on your machine (default <code>~/Paiku</code>) and puts a
+          terminal right beside those files. No account. The folder stays yours.
+        </p>
+      </div>
 
-        <article className="landingCopy">
-          <h1>Paiku</h1>
-          <p className="landingLede">
-            Paiku is a local desktop app. Your notes and agent instructions live in a folder on
-            your machine (default <code>~/Paiku</code>). You run agents next to that folder. No
-            account.
-          </p>
-
+      <article className="landingCopy">
           <section aria-labelledby="install-heading">
             <h2 id="install-heading">Install</h2>
             <p>This installs the latest macOS build.</p>
@@ -117,12 +117,7 @@ export function LandingPage({
               prompt. Agents can also read the pack folder on disk without turning MCP on.
             </p>
           </section>
-
-          <p className="landingEnd">
-            <a href="#capture">Capture</a>
-          </p>
         </article>
-      </div>
     </div>
   );
 }

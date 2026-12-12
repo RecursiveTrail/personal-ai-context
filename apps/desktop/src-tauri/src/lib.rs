@@ -431,6 +431,8 @@ fn normalize_prefs(prefs: TerminalPrefs) -> Result<TerminalPrefs, String> {
             prefs.editor_theme_id
         },
         clipboard_access: terminal_prefs::normalize_clipboard_access(&prefs.clipboard_access),
+        workbench_font_size: prefs.workbench_font_size.clamp(11, 18),
+        editor_font_size: prefs.editor_font_size.clamp(11, 24),
     })
 }
 

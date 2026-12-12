@@ -9,6 +9,8 @@ pub const DEFAULT_FONT_FAMILY: &str =
     "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 pub const MIN_FONT_SIZE: u32 = 10;
 pub const MAX_FONT_SIZE: u32 = 32;
+pub const DEFAULT_WORKBENCH_FONT_SIZE: u32 = 13;
+pub const DEFAULT_EDITOR_FONT_SIZE: u32 = 14;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +38,12 @@ pub struct TerminalPrefs {
     /// File preview / editor theme preset id.
     #[serde(default = "default_theme_id")]
     pub editor_theme_id: String,
+    /// Chrome type size. Round-trips the native prefs file.
+    #[serde(default = "default_workbench_font_size")]
+    pub workbench_font_size: u32,
+    /// File preview type size. Round-trips the native prefs file.
+    #[serde(default = "default_editor_font_size")]
+    pub editor_font_size: u32,
     /// `ask`, `allow`, or `deny`. Ask prompts on paste and on program clipboard requests.
     #[serde(default = "default_clipboard_access")]
     pub clipboard_access: String,
@@ -47,6 +55,22 @@ fn default_true() -> bool {
 
 fn default_theme_id() -> String {
     "paiku-soft".into()
+}
+
+fn default_workbench_font_size() -> u32 {
+    DEFAULT_WORKBENCH_FONT_SIZE
+}
+
+fn default_editor_font_size() -> u32 {
+    DEFAULT_EDITOR_FONT_SIZE
+}
+
+fn clamp_workbench_font_size(size: u32) -> u32 {
+    size.clamp(11, 18)
+}
+
+fn clamp_editor_font_size(size: u32) -> u32 {
+    size.clamp(11, 24)
 }
 
 pub fn default_clipboard_access() -> String {
@@ -91,6 +115,8 @@ pub fn default_prefs() -> TerminalPrefs {
         file_tree_open: true,
         workbench_theme_id: default_theme_id(),
         editor_theme_id: default_theme_id(),
+        workbench_font_size: DEFAULT_WORKBENCH_FONT_SIZE,
+        editor_font_size: DEFAULT_EDITOR_FONT_SIZE,
         clipboard_access: default_clipboard_access(),
     }
 }
@@ -117,6 +143,12 @@ pub fn load_prefs_from(path: &Path) -> TerminalPrefs {
     fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str::<TerminalPrefs>(&s).ok())
+        .map(|mut prefs| {
+            prefs.workbench_font_size = clamp_workbench_font_size(prefs.workbench_font_size);
+            prefs.editor_font_size = clamp_editor_font_size(prefs.editor_font_size);
+            prefs.theme.font_size = prefs.theme.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+            prefs
+        })
         .unwrap_or_else(default_prefs)
 }
 

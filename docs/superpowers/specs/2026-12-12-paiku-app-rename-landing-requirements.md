@@ -11,16 +11,18 @@ The public GitHub project is `RecursiveTrail/personal-ai-context`. That name des
 
 GitHub Pages already deploys the capture web app (`apps/capture`) on every push to `main`. That site opens on the Capture desk (branded **Personal OS**). Visitors who want Paiku land in the note tool.
 
-The user chose the GitHub project name **`paiku-app`**. The product name stays **Paiku**. The landing page is this existing Pages site. Capture moves behind a **`#capture`** link.
+The user chose the GitHub project name **`paiku-app`**. The product name stays **Paiku**. The landing page is this existing Pages site.
+
+**Revision (same day):** the landing page does not link to Capture. `#capture` still opens the desk for a direct visit. The layout is one reading column. The tilted cards are gone. The local checkout is `/Volumes/T7/ex-work/work/paiku-app`, and the dev-smoke fallbacks in `app.rs` use that path.
 
 ## Goals
 
 - The public repo is `RecursiveTrail/paiku-app`.
 - The existing GitHub Pages site is the Paiku landing page. The same Vite app, the same Pages workflow.
-- The seven landing sections in FR4 are **must**. None of them may be dropped.
-- The landing view may look modern, with depth and 3D. **Readability wins** when an effect fights the text.
+- The six landing sections in FR4 are **must**. None of them may be dropped.
+- The landing view is a single reading column. **Readability wins.**
 - Opening the site with an empty hash or `#/` shows the landing page.
-- **Capture** is a link to `#capture`, which opens the current Capture desk.
+- The landing page does not link to Capture. `#capture` still opens the desk.
 - New install scripts and source that talks to GitHub Releases use `RecursiveTrail/paiku-app`.
 - People already on **0.4.22** can still run **Check for Updates** and the install commands printed on the `v0.4.22` release. Those strings still say `personal-ai-context`.
 
@@ -28,10 +30,8 @@ The user chose the GitHub project name **`paiku-app`**. The product name stays *
 
 - A second site, a custom domain, or a new Pages project. Do not add a separate static site beside `apps/capture`.
 - Renaming the app, menu bar name, bundle id (`com.recursivetrail.paiku`), `~/Paiku`, or `~/.paiku`.
-- Renaming the local checkout folder.
 - Screenshots (follow-up once someone captures them).
 - Rewriting historical specs and plans that record the old URL as history.
-- Changing local dev-machine path fallbacks in `apps/paiku-native/src/app.rs` that happen to contain the checkout directory name.
 - Pack format, MCP tool names, `personal-os-mcp`, Capture storage (`personal-os.notes.v1`), or `:8787` sync behavior.
 - Moving Ledger, Audio, How to use, Install guide, or shelf hashes. Those stay `#/ledger`, `#/audio`, `#/guide`, `#/install`, `#/shelf/<slug>`.
 - A new app release solely to ship the URL string. Source updates land on `main`. The next normal release picks them up. This slice does not tag a version.
@@ -40,8 +40,8 @@ The user chose the GitHub project name **`paiku-app`**. The product name stays *
 
 1. Someone opens the GitHub Pages URL (after the rename, `https://recursivetrail.github.io/paiku-app/`). They read what Paiku is, then the shelves, skills, bundled skills, and the built-in MCP server.
 2. They run the single curl command on that page and get the **latest** release. A specific version is a link to the GitHub releases page, not a second command.
-3. They choose **Capture**, which goes to `#capture` and shows the current desk (shelves, ledger, audio, how-to). Companion sync still runs there.
-4. From Capture they can return to the landing page.
+3. Someone who already knows `#capture` still reaches the desk (shelves, ledger, audio, how-to). Companion sync still runs there. The landing page does not offer that link.
+4. From the desk, **Paiku** returns to the landing page.
 5. Someone who already has the `v0.4.22` install command (old raw URL) still gets a script that installs Paiku.
 6. Paiku **0.4.22** → **Check for Updates…** still reaches the latest GitHub release after the rename.
 
@@ -49,7 +49,7 @@ The user chose the GitHub project name **`paiku-app`**. The product name stays *
 
 - Product title on the landing page: **Paiku**. Document `<title>` on that view: **Paiku**.
 - Repo name: **paiku-app**. Say that once, as the GitHub project. Do not title the page "paiku-app" or "Personal OS".
-- Page order is fixed: **what Paiku is**, **install**, **shelves**, **skills**, **bundled skills**, **built-in MCP server**, then the **Capture** link.
+- Page order is fixed: **what Paiku is**, **install**, **shelves**, **skills**, **bundled skills**, **built-in MCP server**.
 - What Paiku is: a local desktop app. Notes and agent instructions live in a folder on the machine (default `~/Paiku`). You run agents next to that folder. No account.
 - Install: one command, the macOS curl script that installs **latest**. No `PAIKU_VERSION=`. No Linux or Windows commands on this page. Specific versions (and other platform builds) are a link to the releases page.
 - Capture link label: **Capture**. Target hash: **`#capture`**. It sits after the product sections, not in place of them.

@@ -26,7 +26,11 @@ use std::ptr::NonNull;
 
 const PANEL_W: f64 = 640.0;
 const PANEL_H: f64 = 460.0;
-const ROW_H: f64 = 58.0;
+fn list_row_h() -> f64 {
+    (58.0 * crate::ui::tokens::font_ui() / crate::ui::tokens::FONT_UI)
+        .round()
+        .max(58.0)
+}
 const LIST_TOP_PAD: f64 = 92.0;
 const LIST_BOTTOM: f64 = 52.0;
 const KEY_RETURN: u16 = 36;
@@ -228,7 +232,7 @@ impl SessionPickerController {
             f.setPlaceholderString(Some(&NSString::from_str(
                 "Filter Claude sessions by title, prompt or folder…",
             )));
-            f.setFont(Some(&ui_font(tokens::FONT_UI)));
+            f.setFont(Some(&ui_font(tokens::font_ui())));
             f
         };
 
@@ -241,7 +245,7 @@ impl SessionPickerController {
             ),
         );
         {
-            subtitle.setFont(Some(&ui_font(tokens::FONT_SMALL)));
+            subtitle.setFont(Some(&ui_font(tokens::font_small())));
             subtitle.setTextColor(Some(&muted()));
         }
         single_line(&subtitle);
@@ -393,6 +397,8 @@ impl SessionPickerController {
     /// Show the panel in its loading state; returns the generation the caller must pass to
     /// [`Self::set_entries`] once the background load finishes.
     pub fn show_loading(&self, parent: &NSWindow) -> u64 {
+        self.search
+            .setFont(Some(&ui_font(tokens::font_ui())));
         let gen = self.generation.get().wrapping_add(1);
         self.generation.set(gen);
         *self.pending.borrow_mut() = None;
@@ -583,12 +589,12 @@ impl SessionPickerController {
         if len == 0 {
             return;
         }
-        let content_h = (len as f64 * ROW_H).max(1.0);
-        let y = content_h - ((self.selected.get() as f64 + 1.0) * ROW_H);
+        let content_h = (len as f64 * list_row_h()).max(1.0);
+        let y = content_h - ((self.selected.get() as f64 + 1.0) * list_row_h());
         unsafe {
             let _: Bool = msg_send![
                 &*self.list_host,
-                scrollRectToVisible: NSRect::new(NSPoint::new(0.0, y), NSSize::new(10.0, ROW_H))
+                scrollRectToVisible: NSRect::new(NSPoint::new(0.0, y), NSSize::new(10.0, list_row_h()))
             ];
         }
     }
@@ -603,7 +609,7 @@ impl SessionPickerController {
         let selected = self.selected.get();
         let width = PANEL_W - 2.0 * tokens::SPACE_3;
         let list_h = PANEL_H - LIST_TOP_PAD - LIST_BOTTOM;
-        let content_h = (rows.len() as f64 * ROW_H).max(list_h);
+        let content_h = (rows.len() as f64 * list_row_h()).max(list_h);
         {
             self.list_host
                 .setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, content_h)));
@@ -611,12 +617,12 @@ impl SessionPickerController {
         let now = Utc::now();
         let text_w = width - 2.0 * tokens::SPACE_3;
         for (i, entry) in rows.iter().enumerate() {
-            let y = content_h - ((i as f64 + 1.0) * ROW_H);
+            let y = content_h - ((i as f64 + 1.0) * list_row_h());
             let row = unsafe {
                 let v = NSView::alloc(self.mtm);
                 let v: Retained<NSView> = msg_send![
                     v,
-                    initWithFrame: NSRect::new(NSPoint::new(0.0, y), NSSize::new(width, ROW_H - 2.0))
+                    initWithFrame: NSRect::new(NSPoint::new(0.0, y), NSSize::new(width, list_row_h() - 2.0))
                 ];
                 v
             };
@@ -633,7 +639,7 @@ impl SessionPickerController {
                 &entry.title,
                 NSRect::new(NSPoint::new(tokens::SPACE_3, 34.0), NSSize::new(text_w, 18.0)),
             );
-            { title.setFont(Some(&ui_font_bold(tokens::FONT_UI))) };
+            { title.setFont(Some(&ui_font_bold(tokens::font_ui()))) };
             single_line(&title);
             let desc_text = if entry.description.is_empty() {
                 "(no prompt yet)".to_string()
@@ -652,7 +658,7 @@ impl SessionPickerController {
             );
             for f in [&desc, &meta] {
                 {
-                    f.setFont(Some(&ui_font(tokens::FONT_SMALL)));
+                    f.setFont(Some(&ui_font(tokens::font_small())));
                     f.setTextColor(Some(&muted()));
                 }
                 single_line(f);
@@ -661,7 +667,7 @@ impl SessionPickerController {
             let hit = rounded_button(
                 self.mtm,
                 "",
-                NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, ROW_H - 2.0)),
+                NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, list_row_h() - 2.0)),
             );
             unsafe {
                 let _: () = msg_send![&*hit, setTransparent: true];

@@ -23,7 +23,11 @@ use std::path::Path;
 
 const PANEL_W: f64 = 520.0;
 const PANEL_H: f64 = 360.0;
-const ROW_H: f64 = 28.0;
+fn list_row_h() -> f64 {
+    (28.0 * crate::ui::tokens::font_ui() / crate::ui::tokens::FONT_UI)
+        .round()
+        .max(28.0)
+}
 /// Carbon / AppKit virtual key codes (charactersIgnoringModifiers is empty for many synthetic keys).
 const KEY_RETURN: u16 = 36;
 const KEY_ESCAPE: u16 = 53;
@@ -148,7 +152,7 @@ impl QuickOpenController {
                 )
             ];
             f.setPlaceholderString(Some(&NSString::from_str("Type a file path…")));
-            f.setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_UI)));
+            f.setFont(Some(&NSFont::systemFontOfSize(tokens::font_ui())));
             f
         };
 
@@ -295,6 +299,8 @@ impl QuickOpenController {
 
     /// Show panel; re-index workspace when `cwd` is Some. Empty-state when None (FR1).
     pub fn show(&self, parent: &NSWindow, cwd: Option<&Path>) {
+        self.search
+            .setFont(Some(&NSFont::systemFontOfSize(tokens::font_ui())));
         *self.pending_path.borrow_mut() = None;
         self.search.setStringValue(&NSString::from_str(""));
         self.selected.set(0);
@@ -456,7 +462,7 @@ impl QuickOpenController {
         let filtered = self.filtered.borrow().clone();
         let selected = self.selected.get();
         let row_count = filtered.len().max(1);
-        let content_h = (row_count as f64 * ROW_H).max(ROW_H);
+        let content_h = (row_count as f64 * list_row_h()).max(list_row_h());
         let width = PANEL_W - 24.0;
         unsafe {
             self.list_host.setFrame(NSRect::new(
@@ -465,7 +471,7 @@ impl QuickOpenController {
             ));
         }
         for (i, path) in filtered.iter().enumerate() {
-            let y = content_h - ((i as f64 + 1.0) * ROW_H);
+            let y = content_h - ((i as f64 + 1.0) * list_row_h());
             let title = if i == selected {
                 format!("● {path}")
             } else {
@@ -474,11 +480,11 @@ impl QuickOpenController {
             let btn = rounded_button(
                 self.mtm,
                 &title,
-                NSRect::new(NSPoint::new(4.0, y), NSSize::new(width - 8.0, ROW_H - 2.0)),
+                NSRect::new(NSPoint::new(4.0, y), NSSize::new(width - 8.0, list_row_h() - 2.0)),
             );
             unsafe {
                 btn.setTag((i as isize) + 1);
-                btn.setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_SMALL)));
+                btn.setFont(Some(&NSFont::systemFontOfSize(tokens::font_small())));
                 if i == selected {
                     paint_rgb(
                         btn.as_ref(),

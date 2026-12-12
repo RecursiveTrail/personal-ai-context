@@ -180,11 +180,25 @@ impl ConnectController {
         apply_label_ink(&self.prompt_label, workbench.workbench.ink_muted);
         apply_label_ink(&self.json_label, workbench.workbench.ink_muted);
         unsafe {
+            self.heading
+                .setFont(Some(&NSFont::boldSystemFontOfSize(tokens::font_ui() + 5.0)));
+            self.blurb
+                .setFont(Some(&NSFont::systemFontOfSize(tokens::font_ui())));
+            self.prompt_label
+                .setFont(Some(&NSFont::boldSystemFontOfSize(tokens::font_small())));
+            self.json_label
+                .setFont(Some(&NSFont::boldSystemFontOfSize(tokens::font_small())));
+            self.prompt
+                .setFont(Some(&NSFont::systemFontOfSize(tokens::font_ui())));
+            let mono = NSFont::userFixedPitchFontOfSize(tokens::font_tree())
+                .unwrap_or_else(|| NSFont::systemFontOfSize(tokens::font_tree()));
+            self.json.setFont(Some(&mono));
             self.btn_copy_prompt
-                .setFont(Some(&NSFont::boldSystemFontOfSize(tokens::FONT_UI)));
+                .setFont(Some(&NSFont::boldSystemFontOfSize(tokens::font_ui())));
             self.btn_copy_json
-                .setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_UI)));
+                .setFont(Some(&NSFont::systemFontOfSize(tokens::font_ui())));
         }
+        self.relayout();
         tint_chrome_button(&self.btn_copy_prompt, workbench.workbench.surface);
         paint_pill_styled(
             self.btn_copy_prompt.as_ref(),
@@ -261,9 +275,10 @@ impl ConnectController {
                 NSPoint::new(pad + 336.0, h - 119.0),
                 NSSize::new((content_w - 336.0).max(120.0), 18.0),
             ));
+            let label_h = (tokens::font_small() + 6.0).max(16.0);
             self.prompt_label.setFrame(NSRect::new(
                 NSPoint::new(pad, prompt_y + card_h + 4.0),
-                NSSize::new(content_w, 16.0),
+                NSSize::new(content_w, label_h),
             ));
             self.prompt_scroll.setFrame(NSRect::new(
                 NSPoint::new(pad, prompt_y),
@@ -271,7 +286,7 @@ impl ConnectController {
             ));
             self.json_label.setFrame(NSRect::new(
                 NSPoint::new(pad, pad + card_h + 4.0),
-                NSSize::new(content_w, 16.0),
+                NSSize::new(content_w, label_h),
             ));
             self.json_scroll.setFrame(NSRect::new(
                 NSPoint::new(pad, pad),

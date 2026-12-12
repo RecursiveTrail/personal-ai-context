@@ -4,9 +4,19 @@ All notable changes are documented here. This project follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.4.23] - 2026-12-12
+
+### Added
+
+- Markdown files in Terminal, Shelves, and Skills render like a GitHub document: headings, paragraphs, emphasis, code, quotes, lists, task lists, tables, rules, and links. A local image next to the note is shown. A remote image stays as its alt text.
+- Preferences has a **Font size** popup on Workbench (11–18), Editor (11–24), and Terminal (10–32). Save applies that layer only. A terminal color preset keeps the terminal font size.
+
 ### Changed
 
-- The public GitHub project is `RecursiveTrail/paiku-app`. The GitHub Pages site opens on a Paiku landing page; Capture is at `#capture`.
+- The public GitHub project is `RecursiveTrail/paiku-app`. The GitHub Pages site opens on a Paiku landing page, set in IBM Plex Sans, with a screenshot of the app behind the title. The page does not link to Capture.
+- If the open Terminal folder was deleted or renamed, Paiku stays open and asks which folder to open. The folder panel starts in the nearest directory that still exists.
+
+Pack format: **unchanged**.
 
 ## [0.4.22] - 2026-12-12
 

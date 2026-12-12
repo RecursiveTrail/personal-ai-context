@@ -64,6 +64,9 @@ pub struct AppState {
     pub picker_resume_tabs: Mutex<std::collections::HashSet<String>>,
     /// Every resume command actually typed into a PTY this process (`tab_id`, command) — QA.
     pub injected_resumes: Mutex<Vec<(String, String)>>,
+    /// Saved Terminal folder that is no longer on disk. Launch shows the open-folder
+    /// sheet once, then clears this. None when the user never chose a folder.
+    pub missing_workspace: Mutex<Option<PathBuf>>,
 }
 
 impl AppState {
@@ -184,12 +187,35 @@ impl AppState {
                 )
             };
 
-        let prefs = paiku_host::terminal_prefs::load_prefs();
+        let mut prefs = paiku_host::terminal_prefs::load_prefs();
+        // A deleted or renamed Terminal folder must not be reused: the open panel
+        // fails if it is pointed at a path that is not a directory.
+        let saved = paiku_host::session::resolve_saved_workspace(
+            workspace.as_ref().map(|p| p.display().to_string()).as_deref(),
+        );
+        let workspace = saved.open;
+        let missing_workspace = saved.missing;
+        let home = home_cwd();
+        let mut tabs = tabs;
+        for tab in &mut tabs {
+            if !tab.cwd.is_dir() {
+                tab.cwd = home.clone();
+            }
+        }
+        let (open_previews, active_preview) = if missing_workspace.is_some() {
+            (Vec::new(), None)
+        } else {
+            (open_previews, active_preview)
+        };
+        if missing_workspace.is_some() {
+            prefs.workspace_cwd = None;
+            let _ = paiku_host::terminal_prefs::save_prefs(&prefs);
+        }
         // Explorer always present; Collapse/Expand changes width (Tree nav removed).
         let tree_open = true;
         let _ = prefs;
 
-        Arc::new(Self {
+        let state = Arc::new(Self {
             host,
             route: Mutex::new(route),
             workspace_cwd: Mutex::new(workspace),
@@ -203,7 +229,12 @@ impl AppState {
             resumed_agent_keys: Mutex::new(std::collections::HashSet::new()),
             picker_resume_tabs: Mutex::new(std::collections::HashSet::new()),
             injected_resumes: Mutex::new(Vec::new()),
-        })
+            missing_workspace: Mutex::new(missing_workspace),
+        });
+        if state.missing_workspace.lock().is_some() {
+            state.save_session();
+        }
+        state
     }
 
     /// Queue a one-shot resume command for `tab_id` if not already resumed this process.

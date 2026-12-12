@@ -938,6 +938,8 @@ struct TermIvars {
     rows: Cell<u16>,
     cell_w: Cell<f64>,
     cell_h: Cell<f64>,
+    /// Menlo point size. Stock Paiku Soft stores 15.
+    font_px: Cell<f64>,
     ascender: Cell<f64>,
     fg: Cell<[u8; 3]>,
     bg: Cell<[u8; 3]>,
@@ -1152,6 +1154,7 @@ impl TermView {
             rows: Cell::new(24),
             cell_w: Cell::new(8.0),
             cell_h: Cell::new(16.0),
+            font_px: Cell::new(15.0),
             ascender: Cell::new(12.0),
             fg: Cell::new([0xD0, 0xD4, 0xDC]),
             bg: Cell::new([0x1E, 0x24, 0x2E]),
@@ -1361,7 +1364,12 @@ impl TermView {
     }
 
     fn sync_font(&self) {
-        let font = font_named("Menlo", 13.0);
+        let size = self
+            .ivars()
+            .font_px
+            .get()
+            .clamp(paiku_host::terminal_prefs::MIN_FONT_SIZE as f64, paiku_host::terminal_prefs::MAX_FONT_SIZE as f64);
+        let font = font_named("Menlo", size);
         let sample = NSString::from_str("M");
         let attrs = text_attrs(&font, &color_rgb([255, 255, 255]));
         let measured = unsafe { sample.sizeWithAttributes(Some(&attrs)) };
@@ -1371,7 +1379,7 @@ impl TermView {
         let natural_h = (ascender - descender + leading)
             .max(measured.height)
             .max(1.0);
-        let max_w = (13.0_f64 * 0.85).max(1.0);
+        let max_w = (size * 0.85).max(1.0);
         self.ivars()
             .cell_w
             .set(measured.width.max(1.0).min(max_w));
@@ -1431,7 +1439,8 @@ impl TermView {
         for vt in self.ivars().grids.borrow_mut().values_mut() {
             let _ = vt.resize(cols, rows, cell_w_px, cell_h_px);
         }
-        if let Some(id) = self.ivars().active.borrow().clone() {
+        let ids: Vec<String> = self.ivars().grids.borrow().keys().cloned().collect();
+        for id in ids {
             let _ = self.ivars().hub.resize(&id, cols, rows);
         }
     }
@@ -1518,8 +1527,9 @@ impl TermView {
         let scrolled_up = !vt.viewport_active();
         drop(grids);
 
-        let font = font_named("Menlo", 13.0);
-        let bold = font_named("Menlo-Bold", 13.0);
+        let size = self.ivars().font_px.get();
+        let font = font_named("Menlo", size);
+        let bold = font_named("Menlo-Bold", size);
         let cell_w = self.ivars().cell_w.get();
         let cell_h = self.ivars().cell_h.get();
         let text_y_nudge =
@@ -1823,6 +1833,8 @@ pub struct TermViewHost {
     view: Mutex<Option<Retained<TermView>>>,
     mtm: MainThreadMarker,
     hub: Arc<PtyHub>,
+    /// Applied when the grid view is created, and on Preferences Save.
+    font_px: Mutex<f64>,
 }
 
 impl TermViewHost {
@@ -1831,14 +1843,17 @@ impl TermViewHost {
             view: Mutex::new(None),
             mtm,
             hub,
+            font_px: Mutex::new(15.0),
         }
     }
 
     pub fn show_in_parent(&self, parent: &NSView, session_id: &str) {
         let bounds = parent.bounds();
+        let px = *self.font_px.lock();
         let mut slot = self.view.lock();
         if slot.is_none() {
             let view = TermView::create(self.mtm, self.hub.clone());
+            view.ivars().font_px.set(px);
             unsafe {
                 parent.addSubview(view.ns());
             }
@@ -1913,6 +1928,22 @@ impl TermViewHost {
         if let Some(c) = parse_hex(cursor) {
             view.ivars().cursor.set(c);
         }
+        view.ns().setNeedsDisplay(true);
+    }
+
+    /// Menlo point size for every live tab. Remeasures cells and updates PTY winsize.
+    pub fn apply_font_size(&self, size: u32) {
+        let px = f64::from(size.clamp(
+            paiku_host::terminal_prefs::MIN_FONT_SIZE,
+            paiku_host::terminal_prefs::MAX_FONT_SIZE,
+        ));
+        *self.font_px.lock() = px;
+        let slot = self.view.lock();
+        let Some(view) = slot.as_ref() else {
+            return;
+        };
+        view.ivars().font_px.set(px);
+        view.resize_grid();
         view.ns().setNeedsDisplay(true);
     }
 

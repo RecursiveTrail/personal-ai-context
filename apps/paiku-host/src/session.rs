@@ -164,6 +164,56 @@ pub fn upsert_hook_session(agent: &str, entry: HookSessionEntry) -> Result<(), S
     save_hook_sessions(agent, &file)
 }
 
+/// A saved Terminal folder, after checking that it is still on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedWorkspace {
+    /// Directory Paiku can reopen.
+    pub open: Option<PathBuf>,
+    /// Saved path that is no longer a directory. The folder picker should open
+    /// at its nearest existing parent.
+    pub missing: Option<PathBuf>,
+}
+
+/// `saved` is the Terminal folder from session or prefs.
+/// An empty value means the user has not chosen one. A path that is not a
+/// directory (deleted or renamed) is `missing`, so the app can ask again.
+pub fn resolve_saved_workspace(saved: Option<&str>) -> SavedWorkspace {
+    let Some(raw) = saved.map(str::trim).filter(|s| !s.is_empty()) else {
+        return SavedWorkspace {
+            open: None,
+            missing: None,
+        };
+    };
+    let path = PathBuf::from(raw);
+    if path.is_dir() {
+        SavedWorkspace {
+            open: Some(path),
+            missing: None,
+        }
+    } else {
+        SavedWorkspace {
+            open: None,
+            missing: Some(path),
+        }
+    }
+}
+
+/// Directory the open panel can show. Uses `path` when it exists, otherwise
+/// the nearest existing parent. Never returns a path that is not a directory.
+pub fn picker_start_directory(path: &Path) -> Option<PathBuf> {
+    let mut current = Some(path);
+    while let Some(candidate) = current {
+        if candidate.as_os_str().is_empty() {
+            break;
+        }
+        if candidate.is_dir() {
+            return Some(candidate.to_path_buf());
+        }
+        current = candidate.parent().filter(|parent| *parent != candidate);
+    }
+    None
+}
+
 /// Build the shell one-liner that resumes an agent (cmux-style).
 ///
 /// Claude and Codex only (0.4.18). Cursor / `cursor-agent` auto-resume is disabled:
@@ -242,6 +292,41 @@ mod tests {
         );
         assert!(resume_command("cursor-agent", "y").is_none());
         assert!(resume_command("vim", "z").is_none());
+    }
+
+    #[test]
+    fn missing_saved_folder_asks_again() {
+        let dir = tempdir().unwrap();
+        let live = dir.path().join("live");
+        std::fs::create_dir(&live).unwrap();
+        let gone = dir.path().join("renamed-away");
+
+        let kept = resolve_saved_workspace(Some(live.to_str().unwrap()));
+        assert_eq!(kept.open.as_deref(), Some(live.as_path()));
+        assert!(kept.missing.is_none());
+
+        let missing = resolve_saved_workspace(Some(gone.to_str().unwrap()));
+        assert!(missing.open.is_none());
+        assert_eq!(missing.missing.as_deref(), Some(gone.as_path()));
+
+        let unset = resolve_saved_workspace(None);
+        assert!(unset.open.is_none());
+        assert!(unset.missing.is_none());
+        assert!(resolve_saved_workspace(Some("  ")).open.is_none());
+    }
+
+    #[test]
+    fn picker_starts_in_an_existing_directory() {
+        let dir = tempdir().unwrap();
+        let gone = dir.path().join("old-name");
+        assert_eq!(
+            picker_start_directory(&gone).as_deref(),
+            Some(dir.path())
+        );
+        assert_eq!(
+            picker_start_directory(dir.path()).as_deref(),
+            Some(dir.path())
+        );
     }
 
     #[test]

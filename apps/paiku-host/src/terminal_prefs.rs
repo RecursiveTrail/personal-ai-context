@@ -9,6 +9,12 @@ pub const DEFAULT_FONT_FAMILY: &str =
     "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 pub const MIN_FONT_SIZE: u32 = 10;
 pub const MAX_FONT_SIZE: u32 = 32;
+pub const MIN_WORKBENCH_FONT_SIZE: u32 = 11;
+pub const MAX_WORKBENCH_FONT_SIZE: u32 = 18;
+pub const DEFAULT_WORKBENCH_FONT_SIZE: u32 = 13;
+pub const MIN_EDITOR_FONT_SIZE: u32 = 11;
+pub const MAX_EDITOR_FONT_SIZE: u32 = 24;
+pub const DEFAULT_EDITOR_FONT_SIZE: u32 = 14;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +42,12 @@ pub struct TerminalPrefs {
     /// File preview / editor theme preset id.
     #[serde(default = "default_theme_id")]
     pub editor_theme_id: String,
+    /// Chrome type size (nav, trees, tabs, Shelves, Skills, MCP). Points.
+    #[serde(default = "default_workbench_font_size")]
+    pub workbench_font_size: u32,
+    /// File preview type size. Points.
+    #[serde(default = "default_editor_font_size")]
+    pub editor_font_size: u32,
     /// `ask`, `allow`, or `deny`. Ask prompts on paste and on program clipboard requests.
     #[serde(default = "default_clipboard_access")]
     pub clipboard_access: String,
@@ -56,6 +68,92 @@ fn default_true() -> bool {
 
 fn default_theme_id() -> String {
     "paiku-soft".into()
+}
+
+fn default_workbench_font_size() -> u32 {
+    DEFAULT_WORKBENCH_FONT_SIZE
+}
+
+fn default_editor_font_size() -> u32 {
+    DEFAULT_EDITOR_FONT_SIZE
+}
+
+pub fn clamp_workbench_font_size(size: u32) -> u32 {
+    size.clamp(MIN_WORKBENCH_FONT_SIZE, MAX_WORKBENCH_FONT_SIZE)
+}
+
+pub fn clamp_editor_font_size(size: u32) -> u32 {
+    size.clamp(MIN_EDITOR_FONT_SIZE, MAX_EDITOR_FONT_SIZE)
+}
+
+/// Chrome sizes derived from the workbench point size. 13pt matches today's chrome.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChromeTypeScale {
+    pub ui: f64,
+    pub tree: f64,
+    pub small: f64,
+    pub row_h: f64,
+    pub tab_h: f64,
+    pub nav_h: f64,
+}
+
+pub fn chrome_type_scale(size: u32) -> ChromeTypeScale {
+    let ui = clamp_workbench_font_size(size) as f64;
+    let factor = ui / 13.0;
+    ChromeTypeScale {
+        ui,
+        tree: (ui - 1.0).max(10.0),
+        small: (ui - 2.0).max(10.0),
+        row_h: (22.0 * factor).round().max(22.0),
+        tab_h: (30.0 * factor).round().max(30.0),
+        nav_h: (36.0 * factor).round().max(36.0),
+    }
+}
+
+/// Preview sizes. Heading and code sizes keep the current ratios against a 13.5pt body.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EditorTypeScale {
+    pub body: f64,
+    pub h1: f64,
+    pub h2: f64,
+    pub h3: f64,
+    pub code: f64,
+    pub small: f64,
+}
+
+pub fn editor_type_scale(size: u32) -> EditorTypeScale {
+    let body = clamp_editor_font_size(size) as f64;
+    let factor = body / 13.5;
+    EditorTypeScale {
+        body,
+        h1: 18.0 * factor,
+        h2: 15.5 * factor,
+        h3: 14.0 * factor,
+        code: 12.5 * factor,
+        small: 11.5 * factor,
+    }
+}
+
+/// Copy a preset's colors and id onto `current`, keeping font size and family.
+pub fn apply_terminal_preset(current: &TerminalTheme, preset_id: &str) -> TerminalTheme {
+    let Some(preset) = preset_theme(preset_id) else {
+        return current.clone();
+    };
+    TerminalTheme {
+        preset: preset.preset,
+        font_family: current.font_family.clone(),
+        font_size: current.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE),
+        foreground: preset.foreground,
+        background: preset.background,
+        cursor: preset.cursor,
+    }
+}
+
+fn normalize_loaded(mut prefs: TerminalPrefs) -> TerminalPrefs {
+    prefs.workbench_font_size = clamp_workbench_font_size(prefs.workbench_font_size);
+    prefs.editor_font_size = clamp_editor_font_size(prefs.editor_font_size);
+    prefs.theme.font_size = prefs.theme.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+    prefs
 }
 
 pub fn default_terminal_tree_frac() -> f64 {
@@ -137,6 +235,8 @@ pub fn default_prefs() -> TerminalPrefs {
         file_tree_open: true,
         workbench_theme_id: default_theme_id(),
         editor_theme_id: default_theme_id(),
+        workbench_font_size: DEFAULT_WORKBENCH_FONT_SIZE,
+        editor_font_size: DEFAULT_EDITOR_FONT_SIZE,
         clipboard_access: default_clipboard_access(),
         terminal_tree_frac: default_terminal_tree_frac(),
         terminal_preview_frac: default_terminal_preview_frac(),
@@ -166,6 +266,7 @@ pub fn load_prefs_from(path: &Path) -> TerminalPrefs {
     fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str::<TerminalPrefs>(&s).ok())
+        .map(normalize_loaded)
         .unwrap_or_else(default_prefs)
 }
 
@@ -331,6 +432,61 @@ mod tests {
         ] {
             assert!(preset_theme(id).is_some(), "{id}");
         }
+    }
+
+    #[test]
+    fn missing_layer_font_sizes_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        fs::write(
+            &path,
+            "{\"theme\":{\"preset\":\"paiku-soft\",\"fontFamily\":\"Menlo\",\"fontSize\":15,\"foreground\":\"#4c4f69\",\"background\":\"#eff1f5\",\"cursor\":\"#dc8a78\"}}",
+        )
+        .unwrap();
+        let prefs = load_prefs_from(&path);
+        assert_eq!(prefs.workbench_font_size, 13);
+        assert_eq!(prefs.editor_font_size, 14);
+        assert_eq!(prefs.theme.font_size, 15);
+    }
+
+    #[test]
+    fn layer_font_sizes_clamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        fs::write(
+            &path,
+            "{\"workbenchFontSize\":99,\"editorFontSize\":1,\"theme\":{\"preset\":\"paiku-soft\",\"fontFamily\":\"Menlo\",\"fontSize\":99,\"foreground\":\"#4c4f69\",\"background\":\"#eff1f5\",\"cursor\":\"#dc8a78\"}}",
+        )
+        .unwrap();
+        let prefs = load_prefs_from(&path);
+        assert_eq!(prefs.workbench_font_size, 18);
+        assert_eq!(prefs.editor_font_size, 11);
+        assert_eq!(prefs.theme.font_size, 32);
+        let scale = chrome_type_scale(16);
+        assert_eq!(scale.ui, 16.0);
+        assert_eq!(scale.tree, 15.0);
+        assert_eq!(scale.small, 14.0);
+        assert!(scale.row_h > 22.0);
+        assert_eq!(chrome_type_scale(11).small, 10.0);
+        let editor = editor_type_scale(14);
+        assert_eq!(editor.body, 14.0);
+        assert!((editor.h1 - 18.0 * 14.0 / 13.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn apply_terminal_preset_keeps_font() {
+        let mut theme = preset_theme("paiku-soft").unwrap();
+        theme.font_size = 20;
+        theme.font_family = "Menlo".into();
+        let next = apply_terminal_preset(&theme, "monokai");
+        assert_eq!(next.preset, "monokai");
+        assert_eq!(next.font_size, 20);
+        assert_eq!(next.font_family, "Menlo");
+        assert_eq!(next.background, "#272822");
+        assert_eq!(next.foreground, "#f8f8f2");
+        let same = apply_terminal_preset(&theme, "not-a-preset");
+        assert_eq!(same.font_size, 20);
+        assert_eq!(same.preset, "paiku-soft");
     }
 
     #[test]

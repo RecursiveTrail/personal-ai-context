@@ -1,6 +1,6 @@
 # Paiku
 
-Public page: [https://recursivetrail.github.io/paiku-app/](https://recursivetrail.github.io/paiku-app/). Capture is at `#capture`.
+Public page: [https://recursivetrail.github.io/paiku-app/](https://recursivetrail.github.io/paiku-app/).
 
 **Paiku** is a local AI workbench: a desktop app for your personal context pack, plus a terminal, skills, and MCP so agents can read and write that context on your machine.
 

@@ -200,10 +200,17 @@ impl ActionBanner {
             editor.editor.foreground,
         );
         unsafe {
+            self.summary
+                .setFont(Some(&NSFont::boldSystemFontOfSize(tokens::font_ui())));
+            self.details
+                .setFont(Some(&NSFont::systemFontOfSize(tokens::font_tree())));
+            let mono = NSFont::userFixedPitchFontOfSize(tokens::font_tree())
+                .unwrap_or_else(|| NSFont::systemFontOfSize(tokens::font_tree()));
+            self.cmd_view.setFont(Some(&mono));
             self.btn_copy
-                .setFont(Some(&NSFont::boldSystemFontOfSize(tokens::FONT_UI)));
+                .setFont(Some(&NSFont::boldSystemFontOfSize(tokens::font_ui())));
             self.btn_terminal
-                .setFont(Some(&NSFont::systemFontOfSize(tokens::FONT_UI)));
+                .setFont(Some(&NSFont::systemFontOfSize(tokens::font_ui())));
         }
         tint_chrome_button(&self.btn_copy, workbench.workbench.surface);
         paint_pill_styled(

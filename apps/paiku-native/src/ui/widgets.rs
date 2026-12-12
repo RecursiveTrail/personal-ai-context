@@ -165,13 +165,13 @@ pub fn style_pill_tab(btn: &NSButton, selected: bool, ink: Rgb, muted: Rgb, surf
     let view: &NSView = btn;
     if selected {
         unsafe {
-            btn.setFont(Some(&super::fonts::ui_font_bold(tokens::FONT_UI)));
+            btn.setFont(Some(&super::fonts::ui_font_bold(tokens::font_ui())));
         }
         tint_chrome_button(btn, surface);
         paint_pill_styled(view, ink, None, h);
     } else {
         unsafe {
-            btn.setFont(Some(&super::fonts::ui_font(tokens::FONT_UI)));
+            btn.setFont(Some(&super::fonts::ui_font(tokens::font_ui())));
         }
         tint_chrome_button(btn, muted);
         let quiet = Rgb {
@@ -190,7 +190,7 @@ pub fn style_session_pill(btn: &NSButton, selected: bool, ink: Rgb, muted: Rgb, 
     let view: &NSView = btn;
     if selected {
         unsafe {
-            btn.setFont(Some(&super::fonts::ui_font_bold(tokens::FONT_TREE)));
+            btn.setFont(Some(&super::fonts::ui_font_bold(tokens::font_tree())));
         }
         tint_chrome_button(btn, ink);
         let fill = Rgb {
@@ -206,7 +206,7 @@ pub fn style_session_pill(btn: &NSButton, selected: bool, ink: Rgb, muted: Rgb, 
         paint_pill_styled(view, fill, Some(border), h);
     } else {
         unsafe {
-            btn.setFont(Some(&super::fonts::ui_font(tokens::FONT_TREE)));
+            btn.setFont(Some(&super::fonts::ui_font(tokens::font_tree())));
         }
         tint_chrome_button(btn, muted);
         let quiet = Rgb {

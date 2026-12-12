@@ -5,6 +5,7 @@
 
 use objc2::rc::Retained;
 use objc2_app_kit::NSColor;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Cream workbench chrome ≈ `#F5F0E6`.
 pub const CREAM_HEX: &str = "#F5F0E6";
@@ -45,10 +46,46 @@ pub const SPACE_3: f64 = 12.0;
 pub const SPACE_4: f64 = 16.0;
 pub const SPACE_5: f64 = 24.0;
 
-/// Type sizes (points).
+/// Type sizes (points) at the default workbench size. Preferences chrome stays on these.
 pub const FONT_UI: f64 = 13.0;
 pub const FONT_TREE: f64 = 12.0;
 pub const FONT_SMALL: f64 = 11.0;
+
+static WORKBENCH_FONT: AtomicU32 = AtomicU32::new(13);
+
+/// Remember the saved workbench size so chrome built after Preferences Save uses it.
+pub fn set_workbench_font_size(size: u32) {
+    let scale = paiku_host::terminal_prefs::chrome_type_scale(size);
+    WORKBENCH_FONT.store(scale.ui as u32, Ordering::Relaxed);
+}
+
+fn chrome_scale() -> paiku_host::terminal_prefs::ChromeTypeScale {
+    paiku_host::terminal_prefs::chrome_type_scale(WORKBENCH_FONT.load(Ordering::Relaxed))
+}
+
+pub fn font_ui() -> f64 {
+    chrome_scale().ui
+}
+
+pub fn font_tree() -> f64 {
+    chrome_scale().tree
+}
+
+pub fn font_small() -> f64 {
+    chrome_scale().small
+}
+
+pub fn row_h() -> f64 {
+    chrome_scale().row_h
+}
+
+pub fn tab_h() -> f64 {
+    chrome_scale().tab_h
+}
+
+pub fn nav_h() -> f64 {
+    chrome_scale().nav_h
+}
 
 /// Control metrics.
 pub const ROW_H: f64 = 22.0;

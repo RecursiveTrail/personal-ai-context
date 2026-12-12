@@ -84,11 +84,12 @@ describe("App companion status", () => {
 });
 
 describe("landing page", () => {
-  it("shows Paiku, the latest-install command, and a Capture link", () => {
+  it("shows Paiku and the latest-install command", () => {
     act(() => root.render(<App />));
     expect(document.title).toBe("Paiku");
     expect(container.querySelector("h1")?.textContent).toBe("Paiku");
-    expect(container.textContent).toContain("local desktop app");
+    expect(container.querySelector("img")?.getAttribute("alt")).toContain("Paiku window");
+    expect(container.textContent).toContain("already know how you work");
     expect(container.textContent).toContain(
       "curl -fsSL https://raw.githubusercontent.com/RecursiveTrail/paiku-app/main/scripts/install-paiku.sh | bash"
     );
@@ -100,7 +101,7 @@ describe("landing page", () => {
     expect(container.textContent).toContain("p-ceo");
     expect(container.textContent).toContain("p-feature-skill");
     expect(container.textContent).toContain("personal-os-mcp");
-    expect(container.querySelector('a[href="#capture"]')?.textContent).toBe("Capture");
+    expect(container.querySelector('a[href="#capture"]')).toBeNull();
     expect(container.textContent).not.toContain("Quick capture");
   });
 });

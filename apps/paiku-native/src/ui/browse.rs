@@ -204,6 +204,12 @@ impl PackBrowseController {
         paint_rgb(&self.header_line, workbench.workbench.outline_or_line());
         apply_label_ink(&self.header, workbench.workbench.ink);
         apply_label_ink(&self.empty_hint, workbench.workbench.ink_muted);
+        unsafe {
+            self.header
+                .setFont(Some(&NSFont::boldSystemFontOfSize(tokens::font_ui())));
+            self.empty_hint
+                .setFont(Some(&NSFont::systemFontOfSize(tokens::font_ui())));
+        }
         self.file_tree
             .apply_theme(workbench.workbench.surface, workbench.workbench.ink);
         unsafe {
@@ -220,6 +226,7 @@ impl PackBrowseController {
             self.open_file(&abs);
         }
         self.split.paint(workbench.workbench.outline_or_line());
+        self.relayout();
     }
 
     pub fn toggle_collapse(&mut self) {
@@ -290,11 +297,11 @@ impl PackBrowseController {
         self.preview_abs = Some(abs_path.to_path_buf());
         match std::fs::read_to_string(abs_path) {
             Ok(text) => {
-                let name = abs_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("file");
-                preview_text::set_text_file_preview(&self.preview, name, &text);
+                preview_text::set_text_file_preview(
+                    &self.preview,
+                    &abs_path.to_string_lossy(),
+                    &text,
+                );
             }
             Err(e) => {
                 preview_text::set_plain_preview(&self.preview, &format!("(unreadable: {e})"));
@@ -347,7 +354,7 @@ impl PackBrowseController {
         let w = bounds.size.width;
         let h = bounds.size.height;
         let pad = tokens::SPACE_3;
-        let top = 36.0;
+        let top = tokens::nav_h();
         let body_h = (h - top - pad).max(40.0);
         let tw = if self.collapsed {
             COLLAPSED_W
@@ -361,9 +368,10 @@ impl PackBrowseController {
         };
         let preview_w = (w - preview_x - pad).max(120.0);
         unsafe {
+            let header_h = (tokens::font_ui() + 8.0).max(20.0);
             self.header.setFrame(NSRect::new(
-                NSPoint::new(pad, h - 28.0),
-                NSSize::new((tw - pad).max(40.0), 20.0),
+                NSPoint::new(pad, h - header_h - 8.0),
+                NSSize::new((tw - pad).max(40.0), header_h),
             ));
             self.header.setHidden(self.collapsed);
             self.header_line.setFrame(NSRect::new(

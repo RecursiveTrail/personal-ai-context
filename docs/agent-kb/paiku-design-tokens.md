@@ -18,7 +18,7 @@ In-repo mini design system for **`apps/paiku-native`**. Not a third-party DS —
 
 ## Type (pt)
 
-`FONT_UI` 13 · `FONT_TREE` 12 · `FONT_SMALL` 11
+Defaults: `FONT_UI` 13 · `FONT_TREE` 12 · `FONT_SMALL` 11. Preferences **Workbench** font size (11–18) replaces these at runtime: tree is base−1, small is base−2, and neither goes below 10. Row, tab, and nav heights grow from the 13pt metrics and stay at least 22 / 30 / 36.
 
 **UI face (0.4.21):** **IBM Plex Sans** (Regular / SemiBold / Bold OTFs under `apps/paiku-native/resources/fonts/`, OFL). Registered at launch via Core Text; chrome labels use `ui::fonts::ui_font` / `ui_font_bold`. TermView / code preview mono stay on Menlo / fixed-pitch prefs.
 

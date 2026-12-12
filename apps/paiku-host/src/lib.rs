@@ -7,6 +7,7 @@ pub mod agent_subagents;
 pub mod clipboard;
 pub mod fs_write;
 pub mod http;
+pub mod markdown_preview;
 pub mod mcp_connect;
 pub mod pack;
 pub mod paiku_config;

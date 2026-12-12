@@ -70,6 +70,12 @@ struct AppIvars {
     /// Prevents RefCell panic when setFrame → windowDidResize re-enters layout.
     layouting: Cell<bool>,
     bootstrapping: Cell<bool>,
+    /// Open-folder sheet is up because the saved folder is gone.
+    workspace_prompt_open: Cell<bool>,
+    /// Missing folder to ask about after the pack chooser sheet closes.
+    pending_workspace_prompt: RefCell<Option<PathBuf>>,
+    /// The next directory sheet is the pack picker; ask for the Terminal folder after it closes.
+    prompt_after_directory_sheet: Cell<bool>,
     /// Monotonic millis of last hook-file poll (debounce ≥250ms, PR1).
     last_hook_poll_ms: Cell<u64>,
     /// Hook poll timer already scheduled.
@@ -136,6 +142,7 @@ define_class!(
             if self.ivars().bootstrapping.get() {
                 return;
             }
+            self.reprompt_if_workspace_missing();
             self.focus_terminal_if_active();
         }
     }
@@ -149,15 +156,16 @@ define_class!(
                 .borrow()
                 .as_ref()
                 .and_then(|s| s.host.pack_path());
-            self.pick_directory_ex(
-                "Choose Pack Folder",
-                "Use Folder",
-                true,
-                initial,
-                |this, path| {
-                    this.apply_pack_folder(path);
-                },
-            );
+        self.pick_directory_ex(
+            "Choose Pack Folder",
+            "Use Folder",
+            true,
+            initial,
+            None,
+            |this, path| {
+                this.apply_pack_folder(path);
+            },
+        );
         }
 
         #[unsafe(method(packChooserChooseExisting:))]
@@ -178,23 +186,7 @@ define_class!(
         #[unsafe(method(openTerminalFolder:))]
         fn open_terminal_folder(&self, _sender: Option<&AnyObject>) {
             self.pick_directory(|this, path| {
-                // Drop terminal borrow before show_route (layout + nav rebuild).
-                let applied = if let Ok(mut slot) = this.ivars().terminal.try_borrow_mut() {
-                    if let Some(term) = slot.as_mut() {
-                        term.set_workspace(path);
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
-                if !applied {
-                    show_alert("Workspace", "Could not apply folder (UI busy). Try again.");
-                    return;
-                }
-                // Land on Terminal so header + tree reflect immediately (no extra Terminal click).
-                this.show_route(Route::Terminal);
+                this.apply_terminal_folder(path);
             });
         }
 
@@ -1368,6 +1360,18 @@ impl AppDelegate {
             self.show_pack_chooser_sheet();
         }
 
+        // Deleted or renamed Terminal folder: ask again. Do not point the open
+        // panel at the missing path (that dialog is "The file can't be found.").
+        if let Some(missing) = state.missing_workspace.lock().take() {
+            if !smoke_mode {
+                if state.host.pack_path().is_none() && !other_smoke {
+                    *self.ivars().pending_workspace_prompt.borrow_mut() = Some(missing);
+                } else {
+                    self.prompt_missing_terminal_folder(missing);
+                }
+            }
+        }
+
         // Alerts only after the window is up — modal alerts during launch break open(1).
         // Skip modals during automated smokes (would block main until dismissed).
         if !smoke_mode {
@@ -1401,7 +1405,7 @@ impl AppDelegate {
 
         let workspace = std::env::var("PAIKU_DEV_SMOKE_WORKSPACE")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("/Volumes/T7/ex-work/work/personal-ai-context"));
+            .unwrap_or_else(|_| PathBuf::from("/Volumes/T7/ex-work/work/paiku-app"));
         let preview_file = workspace.join("AGENTS.md");
 
         self.show_route(Route::Terminal);
@@ -2348,7 +2352,7 @@ for w in info {{
         if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
             if let Some(t) = slot.as_mut() {
                 let ws = std::env::var("PAIKU_DEV_SMOKE_WORKSPACE").unwrap_or_else(|_| {
-                    "/Volumes/T7/ex-work/work/personal-ai-context".into()
+                    "/Volumes/T7/ex-work/work/paiku-app".into()
                 });
                 t.set_workspace(PathBuf::from(&ws));
                 t.open_or_focus_preview("Cargo.toml");
@@ -2461,7 +2465,7 @@ for w in info {{
             .unwrap_or_else(|| PathBuf::from("/Users/abhisheksingh/.personal-os/personal-os"));
         let workspace = PathBuf::from(
             std::env::var("PAIKU_DEV_SMOKE_WORKSPACE")
-                .unwrap_or_else(|_| "/Volumes/T7/ex-work/work/personal-ai-context".into()),
+                .unwrap_or_else(|_| "/Volumes/T7/ex-work/work/paiku-app".into()),
         );
         let skill_md = std::env::var("PAIKU_DEV_SMOKE_SKILL_MD")
             .map(PathBuf::from)
@@ -3320,6 +3324,7 @@ for w in info {{
     }
 
     fn apply_theme_prefs(&self, prefs: &terminal_prefs::TerminalPrefs) {
+        tokens::set_workbench_font_size(prefs.workbench_font_size);
         let workbench = get_preset(&prefs.workbench_theme_id);
         let editor = get_preset(&prefs.editor_theme_id);
         let dark_term = is_dark_preset(&prefs.theme.preset);
@@ -3369,6 +3374,7 @@ for w in info {{
                 .unwrap_or(Route::Terminal);
             rebuild_nav_highlight(nav, route, MainThreadMarker::from(self), self);
         }
+        self.layout_chrome();
     }
 
     fn layout_chrome(&self) {
@@ -3380,7 +3386,7 @@ for w in info {{
                 return;
             };
             let bounds = content.bounds();
-            let nav_h = 36.0;
+            let nav_h = tokens::nav_h();
             let body = NSRect::new(
                 NSPoint::new(0.0, 0.0),
                 NSSize::new(bounds.size.width, (bounds.size.height - nav_h).max(100.0)),
@@ -4018,10 +4024,12 @@ for w in info {{
             DispatchQueue::main().exec_async(move || {
                 let app = unsafe { &*(this as *const AppDelegate) };
                 if response == PACK_RESP_CHOOSE_EXISTING {
+                    app.ivars().prompt_after_directory_sheet.set(true);
                     app.pick_directory_ex(
                         "Choose Pack Folder",
                         "Choose",
                         true,
+                        None,
                         None,
                         |this, path| {
                             this.apply_pack_folder(path);
@@ -4032,6 +4040,7 @@ for w in info {{
                         Ok(default) => app.apply_pack_folder(default),
                         Err(err) => show_alert("Pack folder", &err),
                     }
+                    app.continue_pending_workspace_prompt();
                 } else {
                     if let Ok(mut slot) = app.ivars().shelves.try_borrow_mut() {
                         if let Some(shelves) = slot.as_mut() {
@@ -4048,6 +4057,7 @@ for w in info {{
                             connect.reload();
                         }
                     }
+                    app.continue_pending_workspace_prompt();
                 }
             });
         });
@@ -4065,6 +4075,80 @@ for w in info {{
         }
     }
 
+    fn apply_terminal_folder(&self, path: PathBuf) {
+        // Drop terminal borrow before show_route (layout + nav rebuild).
+        let applied = if let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() {
+            if let Some(term) = slot.as_mut() {
+                term.set_workspace(path);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !applied {
+            show_alert("Workspace", "Could not apply folder (UI busy). Try again.");
+            return;
+        }
+        // Land on Terminal so header + tree reflect immediately (no extra Terminal click).
+        self.show_route(Route::Terminal);
+    }
+
+    /// Saved Terminal folder was deleted or renamed. Ask which folder to open.
+    /// The sheet starts in the nearest directory that still exists.
+    fn prompt_missing_terminal_folder(&self, missing: PathBuf) {
+        if self.ivars().workspace_prompt_open.get() {
+            return;
+        }
+        self.ivars().workspace_prompt_open.set(true);
+        self.pick_directory_ex(
+            "Open Terminal Folder",
+            "Open",
+            false,
+            Some(missing),
+            Some("The selected folder is gone. Choose a folder to open."),
+            |this, path| {
+                this.apply_terminal_folder(path);
+            },
+        );
+    }
+
+    fn continue_pending_workspace_prompt(&self) {
+        let pending = self.ivars().pending_workspace_prompt.borrow_mut().take();
+        if let Some(missing) = pending {
+            self.prompt_missing_terminal_folder(missing);
+        }
+    }
+
+    /// While the app is open, a deleted or renamed folder should ask again
+    /// instead of keeping a path the open panel cannot show.
+    fn reprompt_if_workspace_missing(&self) {
+        if self.ivars().workspace_prompt_open.get() {
+            return;
+        }
+        let Some(state) = self.ivars().state.borrow().clone() else {
+            return;
+        };
+        let Some(missing) = state
+            .workspace_cwd
+            .lock()
+            .clone()
+            .filter(|path| !path.is_dir())
+        else {
+            return;
+        };
+        let Ok(mut slot) = self.ivars().terminal.try_borrow_mut() else {
+            return;
+        };
+        let Some(term) = slot.as_mut() else {
+            return;
+        };
+        term.clear_workspace();
+        drop(slot);
+        self.prompt_missing_terminal_folder(missing);
+    }
+
     fn pick_directory(&self, then: impl FnOnce(&AppDelegate, PathBuf) + 'static) {
         let initial = self
             .ivars()
@@ -4077,6 +4161,7 @@ for w in info {{
             "Open",
             false,
             initial,
+            None,
             then,
         );
     }
@@ -4087,10 +4172,12 @@ for w in info {{
         prompt: &str,
         can_create: bool,
         initial_dir: Option<PathBuf>,
+        message: Option<&str>,
         then: impl FnOnce(&AppDelegate, PathBuf) + 'static,
     ) {
         let mtm = MainThreadMarker::from(self);
         let Some(window) = self.ivars().window.borrow().clone() else {
+            self.ivars().workspace_prompt_open.set(false);
             show_alert("Workspace", "Window not ready.");
             return;
         };
@@ -4102,9 +4189,16 @@ for w in info {{
             panel.setCanCreateDirectories(can_create);
             panel.setTitle(Some(&NSString::from_str(title)));
             panel.setPrompt(Some(&NSString::from_str(prompt)));
-            if let Some(cwd) = initial_dir {
-                let url =
-                    NSURL::fileURLWithPath(&NSString::from_str(&cwd.display().to_string()));
+            if let Some(message) = message {
+                let text = NSString::from_str(message);
+                let _: () = msg_send![&*panel, setMessage: &*text];
+            }
+            // A missing path makes the panel fail with "The file can't be found."
+            if let Some(start) = initial_dir
+                .as_deref()
+                .and_then(paiku_host::session::picker_start_directory)
+            {
+                let url = NSURL::fileURLWithPath(&NSString::from_str(&start.display().to_string()));
                 let _: () = msg_send![&*panel, setDirectoryURL: &*url];
             }
         }
@@ -4115,7 +4209,12 @@ for w in info {{
         let panel_retained = panel.clone();
         let then = RefCell::new(Some(then));
         let handler = RcBlock::new(move |response: NSModalResponse| {
+            let this_ref = unsafe { &*this };
+            this_ref.ivars().workspace_prompt_open.set(false);
             if response != NSModalResponseOK {
+                if this_ref.ivars().prompt_after_directory_sheet.replace(false) {
+                    this_ref.continue_pending_workspace_prompt();
+                }
                 return;
             }
             let path = panel_retained
@@ -4143,6 +4242,9 @@ for w in info {{
             };
             let this = unsafe { &*this };
             cb(this, path);
+            if this.ivars().prompt_after_directory_sheet.replace(false) {
+                this.continue_pending_workspace_prompt();
+            }
         });
         panel.beginSheetModalForWindow_completionHandler(&window, &handler);
     }
@@ -4152,15 +4254,16 @@ fn content_body_frame(content: &NSView) -> NSRect {
     let bounds = unsafe { content.bounds() };
     NSRect::new(
         NSPoint::new(0.0, 0.0),
-        NSSize::new(bounds.size.width, (bounds.size.height - 36.0).max(100.0)),
+        NSSize::new(bounds.size.width, (bounds.size.height - tokens::nav_h()).max(100.0)),
     )
 }
 
 fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate, route: Route) -> Retained<NSView> {
+    let nav_h = tokens::nav_h();
     let nav = unsafe {
         let v = NSView::alloc(mtm);
         let v: Retained<NSView> =
-            msg_send![v, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1280.0, 36.0))];
+            msg_send![v, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1280.0, nav_h))];
         paint_cream(&v);
         v
     };
@@ -4187,7 +4290,7 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate, route: Route) -> Ret
         NSRect::new(NSPoint::new(12.0, 6.0), NSSize::new(160.0, 22.0)),
     );
     unsafe {
-        folder.setFont(Some(&NSFont::boldSystemFontOfSize(tokens::FONT_UI)));
+        folder.setFont(Some(&crate::ui::fonts::ui_font_bold(tokens::font_ui())));
         folder.sizeToFit();
     }
     let fitted = unsafe { folder.frame().size.width };
@@ -4212,10 +4315,12 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate, route: Route) -> Ret
     let mut x = 12.0 + folder_w + 10.0;
     for (label, action, item_route) in items {
         let selected = item_route == route;
+        let pill_h = (nav_h - 10.0).max(26.0);
+        let pill_y = ((nav_h - pill_h) * 0.5).max(0.0);
         let btn = pill_button(
             mtm,
             label,
-            NSRect::new(NSPoint::new(x, 5.0), NSSize::new(80.0, 26.0)),
+            NSRect::new(NSPoint::new(x, pill_y), NSSize::new(80.0, pill_h)),
         );
         style_pill_tab(
             &btn,
@@ -4229,7 +4334,7 @@ fn build_nav(mtm: MainThreadMarker, delegate: &AppDelegate, route: Route) -> Ret
         }
         let w = unsafe { btn.frame().size.width + 24.0 }.max(56.0);
         unsafe {
-            btn.setFrame(NSRect::new(NSPoint::new(x, 5.0), NSSize::new(w, 26.0)));
+            btn.setFrame(NSRect::new(NSPoint::new(x, pill_y), NSSize::new(w, pill_h)));
             btn.setTarget(Some(delegate));
             btn.setAction(Some(action));
             nav.addSubview(&btn);
@@ -5293,6 +5398,9 @@ pub fn run() {
         runtime: RefCell::new(None),
         layouting: Cell::new(false),
         bootstrapping: Cell::new(false),
+        workspace_prompt_open: Cell::new(false),
+        pending_workspace_prompt: RefCell::new(None),
+        prompt_after_directory_sheet: Cell::new(false),
         last_hook_poll_ms: Cell::new(0),
         hook_poll_scheduled: Cell::new(false),
     });
